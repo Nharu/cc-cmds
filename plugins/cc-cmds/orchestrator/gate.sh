@@ -525,7 +525,9 @@
 # (`gate_chain_halt_import`), and refuses that dispatch with 3: the answer goes
 # on through `--carry-answer`. An answer carried over twice keeps the run the
 # person answered in as `출처 런`/`출처 기록`, and names the copy it came
-# through as `경유 기록`; the attachment copy is `<record copy>.answer.md`.
+# through as `경유 기록` (a `승인 이월` row of an approval from a run further back
+# names every such copy, joined with `,`, the nearest run's first); the
+# attachment copy is `<record copy>.answer.md`.
 # Both record names are written as tails under the run root,
 # `<run id>/halt/<file>.md` with no leading `/`; a value starting with `/` is an
 # absolute path an older row wrote and is read as it is. When the row an answer
@@ -17507,14 +17509,27 @@ EOF
 gate_carry_already_imported() {
   # gate_carry_already_imported <earlier record> — whether some ledger in this
   # directory already brought in the answer to <earlier record>: a row names it
-  # as `출처 기록` (a first carry) or as `경유 기록` (a carry of a copy, whose
+  # as `출처 기록` (a first carry) or as one of the `,`-joined `경유 기록` items
+  # (a carry of a copy, whose
   # `출처 기록` is the record the person answered). Carrying it twice would hand
   # one answer to two stages. Both spellings are looked for: the tail a row
   # writes now (`gate_carry_tail`) and the absolute path an older row wrote.
   local t
   t=$(gate_carry_tail "$1")
-  grep -qlF -e "| 출처 기록=$1 |" -e "| 경유 기록=$1 |" \
-    -e "| 출처 기록=$t |" -e "| 경유 기록=$t |" "$(dirname "$LEDGER")"/*.md 2>/dev/null
+  if grep -qlF -e "| 출처 기록=$1 |" -e "| 경유 기록=$1 |" \
+    -e "| 출처 기록=$t |" -e "| 경유 기록=$t |" "$(dirname "$LEDGER")"/*.md 2>/dev/null; then
+    return 0
+  fi
+  { grep -hF '| 경유 기록=' "$(dirname "$LEDGER")"/*.md 2>/dev/null || true; } \
+    | AI_A="$1" AI_T="$t" LC_ALL=C awk '
+        { n = split($0, f, / \| /)
+          for (i = 2; i <= n; i++) {
+            if (index(f[i], "경유 기록=") != 1) continue
+            v = substr(f[i], length("경유 기록=") + 1); sub(/[ \t|]+$/, "", v)
+            m = split(v, a, ",")
+            for (j = 1; j <= m; j++) if (a[j] == ENVIRON["AI_A"] || a[j] == ENVIRON["AI_T"]) hit = 1
+          } }
+        END { exit !hit }'
 }
 
 gate_carry_tail_shape() {
@@ -18298,16 +18313,34 @@ gate_chain_approval_screen_records() {
         END { if (p != "") print p "\t" s }'
 }
 
+gate_chain_approval_source_key() {
+  # gate_chain_approval_source_key <earlier ledger> — the visual publish step id
+  # an earlier run used, or nothing: `gate_chain_source_key`'s, and for a run
+  # that brought approvals in and ended before that step ran, the one its
+  # `승인 이월` rows name.
+  local k
+  k=$(gate_chain_source_key "$1" visual-publish)
+  if [ -z "$k" ]; then
+    k=$( { grep '^- `승인 이월` ' "$1" 2>/dev/null || true; } | tail -1)
+    k=$(gate_row_field "$k" '스테이지')
+  fi
+  printf '%s' "$k"
+}
+
 gate_chain_approval_source() {
   # gate_chain_approval_source <earlier run id> <design document, absolute>
-  # <this run's visual publish step id, or `-`> — the approvals a person gave
-  # in the earlier run of a re-kickoff that this run can rest a dispatch on.
-  # One line for the class `디자인-시스템-판정`, and for `시각-판정` one line,
-  # or over a sidecar of per-screen lines one per record some screen's approval
-  # still rests on (`gate_chain_approval_screen_records`), the latest first:
-  #   들임<TAB><부류><TAB><출처 기록><TAB><출처 줄>
-  #   못 들임<TAB><부류><TAB><출처 기록><TAB><까닭>
-  # `출처 기록` is the tail `gate_carry_tail` writes. Writes nothing.
+  # <this run's visual publish step id, or `-`> [<records to pass over>] — the
+  # approvals a person gave in that one earlier run that this run can rest a
+  # dispatch on; `gate_chain_approval_lineage` asks it of each run behind this
+  # one. One line for the class `디자인-시스템-판정`, and for `시각-판정` one
+  # line, or over a sidecar of per-screen lines one per record some screen's
+  # approval still rests on (`gate_chain_approval_screen_records`), the latest
+  # first:
+  #   들임<TAB><부류><TAB><출처 기록><TAB><출처 줄><TAB><화면 목록>
+  #   못 들임<TAB><부류><TAB><출처 기록><TAB><까닭><TAB><화면 목록>
+  # `출처 기록` is the tail `gate_carry_tail` writes, and `화면 목록` the
+  # comma-joined screens whose approval rests on the record, `-` when the
+  # approval is not read by screen. Writes nothing.
   #
   # WHETHER THE ANSWER WAS SPENT OR DEFERRED IS NOT ASKED. An approval here is
   # the ground a later dispatch stands on, not an answer to hand to a session,
@@ -18323,11 +18356,11 @@ gate_chain_approval_source() {
   # approval, while the screens are made anew on it, so the approval of a screen
   # drawn before does not come back with it.
   #
-  # NO LINE for a class the earlier run has no record of, or whose last answer
+  # NO LINE for a class the earlier run has no record of, one it only brought
+  # in itself included, or whose last answer
   # is not an approval. A record whose file is gone is not such a class when an
   # approval line still names it (`gate_chain_approval_lost_name`): that is
-  # `기록 파일 없음`. A class it only brought in itself, from a run before
-  # it, is `두 단 이상 앞 런의 승인`: one run back is as far as this looks. A
+  # `기록 파일 없음`. A
   # state that cannot be read is `출처 판정 실패` for both classes, with `-`
   # for the record. The other reasons are `경로가 halt 밖`, `기록 파일 없음`,
   # `기록이 닫히지 않음`, `다이제스트 다름`, `설계 문서 다름`, `출처 스테이지
@@ -18339,50 +18372,36 @@ gate_chain_approval_source() {
   # (`gate_chain_answer_outdated`), and so leaves it to this reader, which
   # asks the same and gives `지금 시안의 답이 아님`.
   #
-  # THE RECORD THE CHAIN CARRY BRINGS IN ON <step id> IS LEFT TO IT, before
-  # and after it does: one record is not copied twice into one run. `-`, the
-  # re-kickoff that has no such run yet, compares nothing.
-  local src="$1" doc="$2" key="$3" sledger sdir sman skey st cls name names hit row ln rec why crec='' opt t
+  # THE RECORD THE CHAIN CARRY BRINGS IN IS LEFT TO IT, before and after it
+  # does: one record is not copied twice into one run. Before, the caller names
+  # it in the last argument, absolute paths one per line
+  # (`gate_chain_approval_carried_next`); after, this run's `중단 답` rows do.
+  # With the step id `-`, the re-kickoff that has no such run yet, no row is
+  # compared.
+  local src="$1" doc="$2" key="$3" skip="${4:-}" sledger sdir sman skey st cls name names hit row ln rec why opt t scr
   sledger=$(gate_source_run_ledger "$src")
   sdir="$(dirname "$RUN_DIR")/$src"
   sman="$(dirname "$sledger")/$src.plan.md"
   [ -f "$sledger" ] || return 0
-  skey=$(gate_chain_source_key "$sledger" visual-publish)
-  if [ -z "$skey" ]; then
-    # A run that brought approvals in and ended before its publish step ran
-    # names that step on its `승인 이월` rows alone.
-    skey=$( { grep '^- `승인 이월` ' "$sledger" 2>/dev/null || true; } | tail -1)
-    skey=$(gate_row_field "$skey" '스테이지')
-  fi
+  skey=$(gate_chain_approval_source_key "$sledger")
   [ -n "$skey" ] || return 0
   if [ ! -r "$sman" ] \
      || ! st=$(bash "$GATE_DIR/visual-check.sh" run-state "$doc" --run-dir "$sdir" \
                  --ledger "$sledger" --manifest "$sman" 2>/dev/null); then
-    printf '못 들임\t%s\t-\t출처 판정 실패\n' '시각-판정' '디자인-시스템-판정'
+    printf '못 들임\t%s\t-\t출처 판정 실패\t-\n' '시각-판정' '디자인-시스템-판정'
     return 0
-  fi
-  if [ "$key" != "-" ]; then
-    crec=$(if gate_chain_halt_source "$key" visual-publish "$src" >/dev/null 2>&1; then
-             printf '%s' "$GATE_CARRY_REC"; fi)
   fi
   for cls in '시각-판정' '디자인-시스템-판정'; do
     name=$(sed -n "s/^$cls 기록 //p" <<< "$st" | sed -n 1p)
     t=$(gate_chain_approval_lost_name "$src" "$sdir" "$sledger" "$skey" "$doc" "$cls" "$name")
     [ -z "$t" ] || name=$t
-    if [ -z "$name" ] || [ "$name" = '없음' ]; then
-      row=$( { grep '^- `승인 이월` ' "$sledger" 2>/dev/null || true; } \
-             | { grep -F "| 판정 부류=$cls |" || true; } | { grep -F '| 결과=들임 |' || true; } | tail -1)
-      if [ -n "$row" ]; then
-        t=$(gate_row_field "$row" '출처 기록')
-        printf '못 들임\t%s\t%s\t두 단 이상 앞 런의 승인\n' "$cls" "${t:--}"
-      fi
-      continue
-    fi
-    names=$name
+    if [ -z "$name" ] || [ "$name" = '없음' ]; then continue; fi
+    names="$name"$'\t'-
     if [ "$cls" = '시각-판정' ] && visual_sidecar_per_screen "$doc"; then
-      names=$(gate_chain_approval_screen_records "$src" "$sdir" "$sledger" "$sman" "$skey" "$doc" | cut -f1)
+      names=$(gate_chain_approval_screen_records "$src" "$sdir" "$sledger" "$sman" "$skey" "$doc")
     fi
-    for name in $names; do
+    while IFS=$'\t' read -r name scr; do
+      [ -n "$name" ] || continue
       hit=$(gate_chain_approval_answer_row "$sledger" "$name")
       [ -n "$hit" ] || continue
       ln=${hit%%:*}; row=${hit#*:}
@@ -18394,8 +18413,8 @@ gate_chain_approval_source() {
       esac
       rec=$(gate_row_field "$row" '중단 기록')
       t=$(gate_carry_tail "$rec")
+      case $'\n'"$skip"$'\n' in *$'\n'"$rec"$'\n'*) continue ;; esac
       if [ "$key" != "-" ]; then
-        [ "$rec" != "$crec" ] || continue
         if { grep '^- `중단 답` ' "$LEDGER" 2>/dev/null || true; } \
              | grep -F -e "| 출처 기록=$rec |" -e "| 출처 기록=$t |" >/dev/null; then
           continue
@@ -18424,12 +18443,336 @@ gate_chain_approval_source() {
         why='출처 런에서 디자인 시스템을 다시 열기로 함'
       fi
       if [ -n "$why" ]; then
-        printf '못 들임\t%s\t%s\t%s\n' "$cls" "$t" "$why"
+        printf '못 들임\t%s\t%s\t%s\t%s\n' "$cls" "$t" "$why" "$scr"
       else
-        printf '들임\t%s\t%s\t%s\n' "$cls" "$t" "$ln"
+        printf '들임\t%s\t%s\t%s\t%s\n' "$cls" "$t" "$ln" "$scr"
       fi
-    done
+    done <<EOF
+$names
+EOF
   done
+}
+
+gate_chain_approval_carried_next() {
+  # gate_chain_approval_carried_next <this run's visual publish step id> <the
+  # run before this one> — the records behind the answer the chain carry is
+  # about to bring in from that run (`gate_chain_halt_source`), absolute paths,
+  # one per line: the record there, and when that is itself a copy, the record
+  # of the run the person answered in, which the copy's row names. That run lies
+  # further back, and its approval would otherwise come in a second time under
+  # its own name. Nothing when no answer is about to come in. Writes nothing.
+  gate_chain_halt_source "$1" visual-publish "$2" >/dev/null 2>&1 || return 0
+  printf '%s\n' "$GATE_CARRY_REC"
+  [ -z "$(gate_row_field "$GATE_CARRY_ROW" '출처 기록')" ] \
+    || printf '%s\n' "$(gate_carry_abs "$(gate_row_field "$GATE_CARRY_ROW" '출처 기록')")"
+}
+
+gate_chain_approval_settled() {
+  # gate_chain_approval_settled <earlier run id> <design document> <the screens
+  # still open, comma-joined, or `-`> <names of the records that run's lines
+  # name, space-joined> — what a judgment of its own in that run settles without
+  # an approval, so that no run before it is asked. One per line: a class name,
+  # `화면 <id>`, or `출처 판정 실패` when the run's state cannot be read.
+  # Writes nothing.
+  #
+  # THE NEAREST JUDGMENT WINS, ANSWERED OR NOT. A question the run asked again
+  # is one a person was to judge anew, so a record of the class settles it, by
+  # screen over a sidecar of per-screen lines. A copy brought in from a run
+  # before it and a `승인 이월` row are that run's judgment and settle nothing,
+  # and neither does an answer of another class (`금지-후보`, `발행-실패`).
+  #
+  # AN ANSWER WHOSE RECORD FILE IS GONE STILL SETTLES, read from its row: one
+  # with `화면 판정`, or an option only a `시각-판정` record offers, settles that
+  # class, the screens it names alone when it names them; an option only another
+  # class offers settles nothing; the rest could be of either class and settle
+  # both. A record the run's own lines already name is left out.
+  #
+  # `디자인 시스템 다시 열기` settles both classes, and so does a standing
+  # refusal, as far as it voids an approval (`gate_chain_approval_refused`).
+  # A run whose step id cannot be read is still asked for its records.
+  local src="$1" doc="$2" open="$3" names=" $4 " sledger sdir sman skey st v d row f n sv id
+  sledger=$(gate_source_run_ledger "$src")
+  sdir="$(dirname "$RUN_DIR")/$src"
+  sman="$(dirname "$sledger")/$src.plan.md"
+  # Files that are not there are the link check's to name.
+  { [ -r "$sledger" ] && [ -r "$sman" ] && [ -d "$sdir" ]; } || return 0
+  if ! st=$(bash "$GATE_DIR/visual-check.sh" run-state "$doc" --run-dir "$sdir" \
+              --ledger "$sledger" --manifest "$sman" 2>/dev/null); then
+    printf '출처 판정 실패\n'
+    return 0
+  fi
+  skey=$(gate_chain_approval_source_key "$sledger")
+  v=$(sed -n 's/^시각-판정 기록 //p' <<< "$st" | sed -n 1p)
+  d=$(sed -n 's/^디자인-시스템-판정 기록 //p' <<< "$st" | sed -n 1p)
+  [ "$v" != '없음' ] || v=''
+  [ "$d" != '없음' ] || d=''
+  [ -z "$d" ] || printf '디자인-시스템-판정\n'
+  if [ -z "$skey" ]; then skey=${v:-$d}; skey=${skey%#*}; fi
+  if [ -n "$v" ]; then
+    if [ "$open" = "-" ]; then
+      printf '시각-판정\n'
+    else
+      for id in ${open//,/ }; do
+        n=$(DOC="$doc" gate_latest_screen_record "$sdir" "$skey" "$id")
+        [ -z "$n" ] || printf '화면 %s\n' "$id"
+      done
+    fi
+  fi
+  [ -n "$skey" ] || return 0
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    f=$(gate_row_field "$row" '중단 기록'); f=${f##*/}
+    case "$f" in "$skey#"*.md) ;; *) continue ;; esac
+    n=${f#"$skey#"}; n=${n%.md}
+    case "$n" in ''|*[!0-9]*) continue ;; esac
+    [ ! -f "$sdir/halt/$f" ] || continue
+    case "$names" in *" $f "*) continue ;; esac
+    [ "$(gate_halt_answered_by "$row")" = '사람' ] || continue
+    sv=$(gate_row_field "$row" '화면 판정' | tr -d ' \t')
+    if [ -n "$sv" ]; then
+      if [ "$open" = "-" ]; then
+        printf '시각-판정\n'
+      else
+        tr ',' '\n' <<< "$sv" | sed -n 's/^\([^:]*\):.*$/화면 \1/p'
+      fi
+      continue
+    fi
+    case "$(gate_row_field "$row" '선택지')" in
+      거절|나중에|'다시 발행'|'발행하지 않음'|'다른 계정으로 이동') ;;
+      '화면별 판정'|'옛 코멘트 없이 수정') printf '시각-판정\n' ;;
+      *) printf '시각-판정\n디자인-시스템-판정\n' ;;
+    esac
+  done <<EOF
+$( { grep '^- `중단 답` ' "$sledger" 2>/dev/null || true; })
+EOF
+  if gate_chain_approval_reopened "$sledger" "$skey" 0; then
+    printf '시각-판정\n디자인-시스템-판정\n'
+  fi
+  for v in '시각-판정' '디자인-시스템-판정'; do
+    if gate_chain_approval_refused "$src" "$sdir" "$sledger" "$sman" "$doc" "$v"; then
+      printf '%s\n' "$v"
+    fi
+  done
+}
+
+gate_chain_approval_via() {
+  # gate_chain_approval_via <run ids, the nearest first, space-joined> <출처
+  # 기록> — the copies those runs made of that record, `<run id>/halt/<file>.md`
+  # joined with `,` in that order: the `중단 기록` of each `승인 이월` row of
+  # `결과=들임` and each `중단 답` row whose `출처 기록` is the record. An
+  # approval line one of those runs wrote names its copy. `-` when there is none.
+  local want run row f out='' led
+  want=$(gate_carry_abs "$2")
+  for run in $1; do
+    led=$(gate_source_run_ledger "$run")
+    while IFS= read -r row; do
+      [ -n "$row" ] || continue
+      case "$row" in
+        '- `승인 이월` | '*) [ "$(gate_row_field "$row" '결과')" = '들임' ] || continue ;;
+      esac
+      [ "$(gate_carry_abs "$(gate_row_field "$row" '출처 기록')")" = "$want" ] || continue
+      f=$(gate_row_field "$row" '중단 기록'); f="$run/halt/${f##*/}"
+      gate_carry_tail_shape "$f" || continue
+      case ",$out," in *",$f,"*) ;; *) out="${out:+$out,}$f" ;; esac
+    done <<EOF
+$( { grep -E '^- `(승인 이월|중단 답)` ' "$led" 2>/dev/null || true; } | { grep -F '| 출처 기록=' || true; })
+EOF
+  done
+  printf '%s' "${out:--}"
+}
+
+gate_chain_approval_link() {
+  # gate_chain_approval_link <run id> <매니페스트 sha256, or `-`> <인가 기록
+  # sha256, or `-`> <file to copy its manifest to> — whether the run a `이어받은
+  # 런` row names is still the run that row was written over: its manifest, its
+  # authorization record, its ledger and its run directory are there and can be
+  # read, the first two hash to the row's values, and the manifest's header and
+  # body both carry the run id. Prints the 까닭 on 1. A `-` skips that hash
+  # alone. The hash is taken of the copy, and the next link's row is read from
+  # the same copy.
+  #
+  # A RUN WHOSE DIRECTORY IS GONE STOPS THE WALK. A run directory is reclaimed
+  # whole while the ledger stays, and nothing else says whether the run had
+  # asked a question nobody answered.
+  local led man grant
+  led=$(gate_source_run_ledger "$1")
+  man="$(dirname "$led")/$1.plan.md"
+  grant="$(dirname "$(dirname "$led")")/pipeline-grant/$1.md"
+  if [ ! -f "$led" ] || [ ! -r "$led" ] || [ ! -f "$grant" ] || [ ! -r "$grant" ] \
+     || [ ! -d "$(dirname "$RUN_DIR")/$1" ] || [ -z "${4%/*}" ] || ! cp "$man" "$4" 2>/dev/null; then
+    printf '계보 기록 없음'
+    return 1
+  fi
+  if { [ "$2" != "-" ] && [ "$(shasum -a 256 "$4" | cut -d' ' -f1)" != "$2" ]; } \
+     || { [ "$3" != "-" ] && [ "$(shasum -a 256 "$grant" | cut -d' ' -f1)" != "$3" ]; }; then
+    printf '계보 해시 다름'
+    return 1
+  fi
+  if [ "$(MANIFEST="$4" manifest_hdr_field 'run-id')" != "$1" ] \
+     || [ "$(MANIFEST="$4" manifest_field '런 정체' '런 id')" != "$1" ]; then
+    printf '계보 출처 행 이상'
+    return 1
+  fi
+  return 0
+}
+
+gate_chain_approval_link_row() {
+  # gate_chain_approval_link_row <manifest copy> — `<run id><TAB><매니페스트
+  # sha256><TAB><인가 기록 sha256>` of its one `이어받은 런` row, nothing when it
+  # has none, the root of the lineage. 1 when there are several, or the row is
+  # neither the four-field one a person's re-kickoff writes nor the seven-field
+  # one of the seat's; the fields are checked as `rk_carry_parse` checks them.
+  MANIFEST="$1" manifest_preauth_rows \
+    | { grep -E '^- `사전 인가` \| 이어받은 런=' || true; } \
+    | LC_ALL=C awk '
+        function hex(v) { return v ~ /^[0-9a-f]+$/ && length(v) == 64 }
+        function idok(v) { return v ~ /^[A-Za-z0-9._-]+$/ && v != "." && v != ".." }
+        {
+          if (++rows > 1) { bad = 1; exit }
+          n = split($0, f, / \| /)
+          if ((n != 4 && n != 7) || f[1] != "- `사전 인가`") { bad = 1; exit }
+          split("이어받은 런,매니페스트 sha256,인가 기록 sha256,좌석 연쇄,뿌리 런,원인", want, ",")
+          for (i = 2; i <= n; i++) {
+            p = index(f[i], "=")
+            if (p == 0 || substr(f[i], 1, p - 1) != want[i - 1]) { bad = 1; exit }
+            v[i - 1] = substr(f[i], p + 1)
+          }
+          if (!idok(v[1]) || !hex(v[2]) || !hex(v[3])) { bad = 1; exit }
+          if (n == 7 && (v[4] !~ /^[1-9][0-9]*$/ || !idok(v[5]) || v[6] == "" || v[6] ~ /[ \t]/)) { bad = 1; exit }
+          out = v[1] "\t" v[2] "\t" v[3]
+        }
+        END { if (bad) exit 1; if (out != "") print out }'
+}
+
+readonly GATE_CHAIN_APPROVAL_DEPTH_MAX=8
+
+gate_chain_approval_lineage() {
+  # gate_chain_approval_lineage <the run before this one> <its 매니페스트
+  # sha256, or `-`> <its 인가 기록 sha256, or `-`> <design document, absolute>
+  # <this run's visual publish step id, or `-`> — the approvals a person gave in
+  # the runs behind this one, following the `이어받은 런` rows back, one line
+  # each:
+  #   들임|못 들임<TAB><부류><TAB><출처 기록><TAB><출처 줄 or 까닭><TAB><출처 런>
+  #     <TAB><화면 목록, or `-`><TAB><경유 기록, or `-`>
+  # the nearest run's first, and within a run the latest first. Writes nothing
+  # that stays.
+  #
+  # EACH CLASS IS THE NEAREST RUN'S THAT JUDGED IT, and over a sidecar of
+  # per-screen lines each screen is. A run's own line settles it, one that
+  # cannot be brought in included (`gate_chain_approval_source`), and so does a
+  # judgment that leaves no line (`gate_chain_approval_settled`): an older
+  # approval is not taken over a later look at the same screens. A state that
+  # cannot be read settles both classes. What is still open is asked of the run
+  # before.
+  #
+  # THE FIRST RUN'S OWN APPROVALS ARE NOT HELD TO THE HASHES. Going past it is:
+  # every link from this run on is checked (`gate_chain_approval_link`), so the
+  # authorization this run holds reaches the run an approval is taken from. A
+  # link that does not hold ends the walk and leaves one `못 들임` line, with `-`
+  # for the record, per class still open, its `출처 런` the last run judged and
+  # its 까닭 one of `계보 기록 없음`, `계보 해시 다름`, `계보 출처 행 이상` and
+  # `계보 상한 초과`; the last is a ninth link, this run's own counted first. A
+  # manifest with no such row is the root and ends the walk with no line. A
+  # document without a visual sidecar has no approval to find further back.
+  local d rc=0
+  d=$(mktemp -d "${TMPDIR:-/tmp}/cc-approval-lineage.XXXXXX") || d=''
+  gate_chain_approval_walk "$d" "$@" || rc=$?
+  [ -z "$d" ] || rm -rf "$d"
+  return "$rc"
+}
+
+gate_chain_approval_walk() {
+  # gate_chain_approval_walk <scratch directory> <the arguments of
+  # `gate_chain_approval_lineage`> — its body.
+  local tmp="$1" cur="$2" msha="$3" gsha="$4" doc="$5" key="$6"
+  local skip='' passed='' seen depth=1 sc deep='' per='' open='-' vis=1 ds=1 lines names fail man='' why link
+  local res cls trec val scr id keep s
+  seen=" $cur ${RUN_ID:-} "
+  if [ "$key" != "-" ]; then skip=$(gate_chain_approval_carried_next "$key" "$cur"); fi
+  if sc=$(visual_sidecar_path "$doc" 2>/dev/null) && [ -f "$sc" ]; then deep=1; fi
+  if visual_sidecar_per_screen "$doc"; then
+    per=1
+    open=$(visual_sidecar_screen_ids "$doc" | paste -sd, -)
+  fi
+  while :; do
+    names=''; fail=''; why=''
+    lines=$(gate_chain_approval_source "$cur" "$doc" "$key" "$skip")
+    while IFS=$'\t' read -r res cls trec val scr; do
+      [ -n "$res" ] || continue
+      names="$names${trec##*/} "
+      [ "$val" != '출처 판정 실패' ] || fail=1
+      if [ "$cls" = '시각-판정' ]; then
+        [ -n "$vis" ] || continue
+        if [ "$scr" != "-" ]; then
+          keep=''
+          for id in ${scr//,/ }; do
+            case ",$open," in *",$id,"*) keep="${keep:+$keep,}$id" ;; esac
+          done
+          [ -n "$keep" ] || continue
+          scr=$keep
+          open=$(gate_chain_approval_screens_less "$open" "$scr")
+        else
+          vis=''
+        fi
+      else
+        [ -n "$ds" ] || continue
+        ds=''
+      fi
+      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$res" "$cls" "$trec" "$val" "$cur" "$scr" \
+        "$(if [ "$trec" = "-" ]; then printf -- '-'; else gate_chain_approval_via "$passed" "$trec"; fi)"
+    done <<EOF
+$lines
+EOF
+    [ -z "$fail" ] && [ -n "$deep" ] || return 0
+    [ -z "$per" ] || [ -n "$open" ] || vis=''
+    [ -n "$vis$ds" ] || return 0
+    while IFS= read -r s; do
+      case "$s" in
+        '출처 판정 실패') why=$s ;;
+        '시각-판정') vis='' ;;
+        '디자인-시스템-판정') ds='' ;;
+        '화면 '*) open=$(gate_chain_approval_screens_less "$open" "${s#화면 }") ;;
+      esac
+    done <<EOF
+$(gate_chain_approval_settled "$cur" "$doc" "$open" "$names")
+EOF
+    [ -z "$per" ] || [ -n "$open" ] || vis=''
+    [ -n "$vis$ds" ] || return 0
+    if [ -z "$why" ] && [ -z "$man" ]; then
+      man="$tmp/$depth.plan.md"
+      why=$(gate_chain_approval_link "$cur" "$msha" "$gsha" "$man") || true
+    fi
+    if [ -z "$why" ]; then
+      if ! link=$(gate_chain_approval_link_row "$man"); then
+        why='계보 출처 행 이상'
+      elif [ -z "$link" ]; then
+        return 0
+      else
+        IFS=$'\t' read -r id msha gsha <<< "$link"
+        depth=$((depth + 1))
+        man="$tmp/$depth.plan.md"
+        case "$seen" in *" $id "*) why='계보 출처 행 이상' ;; esac
+        if [ -z "$why" ] && [ "$depth" -gt "$GATE_CHAIN_APPROVAL_DEPTH_MAX" ]; then why='계보 상한 초과'; fi
+        [ -n "$why" ] || why=$(gate_chain_approval_link "$id" "$msha" "$gsha" "$man") || true
+      fi
+    fi
+    if [ -n "$why" ]; then
+      [ -z "$vis" ] || printf '못 들임\t시각-판정\t-\t%s\t%s\t%s\t-\n' "$why" "$cur" "$open"
+      [ -z "$ds" ] || printf '못 들임\t디자인-시스템-판정\t-\t%s\t%s\t-\t-\n' "$why" "$cur"
+      return 0
+    fi
+    passed="${passed:+$passed }$cur"; seen="$seen$id "; cur=$id
+  done
+}
+
+gate_chain_approval_screens_less() {
+  # gate_chain_approval_screens_less <screens, comma-joined> <screens> — the
+  # first list without the second's, in its own order.
+  local id out=''
+  for id in ${1//,/ }; do
+    case ",$2," in *",$id,"*) ;; *) out="${out:+$out,}$id" ;; esac
+  done
+  printf '%s' "$out"
 }
 
 gate_chain_approval_verdicts() {
@@ -18471,11 +18814,16 @@ gate_chain_approval_orphans() {
 gate_chain_approval_import() {
   # gate_chain_approval_import <visual publish step id> <verb> — on a
   # re-kickoff's follow-up run, bring in the approvals a person gave in the
-  # earlier run (`gate_chain_approval_source`) as `승인 이월` rows, one per
+  # runs behind it (`gate_chain_approval_lineage`) as `승인 이월` rows, one per
   # record, each naming the copy of its record under this run's `halt/`:
-  # `<step id>#approved-<earlier run>-v.md` for the latest `시각-판정` brought
-  # in, `-v-<n>.md` for an older one, <n> its attempt in the earlier run, and
-  # `-ds.md` for a `디자인-시스템-판정`. Returns GATE_EXIT_RULE when an approval was
+  # `<step id>#approved-<이어받은 런>-v.md` for the latest `시각-판정` brought
+  # in, `<step id>#approved-<the run it was given in>-v-<n>.md` for any other,
+  # <n> its attempt there, and `<step id>#approved-<이어받은 런>-ds.md` for a
+  # `디자인-시스템-판정`. The first and the last carry the run before this one
+  # whichever run the approval is from, since the router names the first before
+  # anything is brought in; the row's `출처 런` and `출처 기록` say where it is
+  # from, and `경유 기록` the copies the runs in between made of it. Returns
+  # GATE_EXIT_RULE when an approval was
   # brought in by `act`, or would be by `plan`, which writes nothing; 0 when
   # none was, and the dispatch goes on to its own judgment.
   #
@@ -18492,20 +18840,23 @@ gate_chain_approval_import() {
   # what the carry act hands on and what a `stage-result` spends by position;
   # an approval written there would hide the answer the chain carry brings in.
   #
-  # MEASURED, COPIED, THEN WRITTEN. A row over GATE_ROW_MAX is `행 상한 초과`
+  # MEASURED, COPIED, THEN WRITTEN. A row over GATE_ROW_MAX first loses the
+  # `경유 기록` items of the farthest runs, with a warning that counts them, and
+  # one still over it without any is `행 상한 초과`
   # before a copy exists, and a copy that fails is `복사 실패`. An act cut off
   # between the copies and the rows leaves a copy no row names; the next
   # dispatch runs this again, removes that copy first — the record that takes
   # its name now may be another one — keeps the rows there are and writes the
   # missing ones.
   #
-  # THE OLDEST `시각-판정` ROW FIRST, so a reader that takes the last row gets
-  # the latest record. A row over a sidecar of per-screen lines carries the
+  # THE OLDEST `시각-판정` ROW FIRST, the farthest run's before a nearer one's,
+  # so a reader that takes the last row gets
+  # the latest record of the nearest run. A row over a sidecar of per-screen lines carries the
   # `승인` of the screens whose approval rests on its own record and of no other
   # (`gate_chain_approval_verdicts`): a screen a later record asked again is that
   # record's, or nobody's.
   local key="$1" verb="$2" src lines res cls trec tail4 ab dst rec row sv opt dig att adst adig n fresh='' new='' had hada
-  local sled valid line vfresh='' vname=''
+  local sled line vfresh='' vname='' osrc nsrc scr via cut msha gsha from
   [ -z "${GATE_RESUME:-}" ] || return 0
   src=$(manifest_provenance_field '이어받은 런' 2>/dev/null) || return 0
   [ -n "$src" ] || return 0
@@ -18513,8 +18864,10 @@ gate_chain_approval_import() {
      && [ -z "$(gate_chain_approval_orphans "$key")" ]; then
     return 0
   fi
-  lines=$(gate_chain_approval_source "$src" "${DOC:-}" "$key")
-  sled=$(gate_source_run_ledger "$src")
+  # A row without a hash matches no file, so nothing past that run is taken.
+  msha=$(manifest_provenance_field '매니페스트 sha256' 2>/dev/null) || msha='없음'
+  gsha=$(manifest_provenance_field '인가 기록 sha256' 2>/dev/null) || gsha='없음'
+  lines=$(gate_chain_approval_lineage "$src" "$msha" "$gsha" "${DOC:-}" "$key")
   if [ "$verb" = "act" ]; then
     while IFS= read -r dst; do
       [ -n "$dst" ] || continue
@@ -18528,7 +18881,7 @@ EOF
        | grep -F "| 중단 기록=$RUN_DIR/halt/$key#approved-$src-v.md |" >/dev/null; then
     vname=1
   fi
-  while IFS=$'\t' read -r res cls trec tail4; do
+  while IFS=$'\t' read -r res cls trec tail4 osrc scr via; do
     [ -n "$res" ] || continue
     # `출처 기록` is the last field of a `못 들임` row, so each row is closed
     # with a separator before the whole field is looked for.
@@ -18539,30 +18892,34 @@ EOF
     sv=''; opt=''; dig=''; dst=''; att=''; adst=''; adig=''; row=''
     if [ "$res" = '들임' ]; then
       rec=$(gate_carry_abs "$trec")
+      sled=$(gate_source_run_ledger "$osrc")
       row=$(sed -n "${tail4}p" "$sled")
-      ab=ds
+      ab=ds; nsrc=$src
       if [ "$cls" = '시각-판정' ]; then
         ab=v
-        if [ -n "$vname" ]; then ab=${rec##*#}; ab="v-${ab%.md}"; fi
+        if [ -n "$vname" ]; then ab=${rec##*#}; ab="v-${ab%.md}"; nsrc=$osrc; fi
       fi
-      dst="$RUN_DIR/halt/$key#approved-$src-$ab.md"
+      dst="$RUN_DIR/halt/$key#approved-$nsrc-$ab.md"
       opt=$(gate_row_field "$row" '선택지')
       sv=$(gate_row_field "$row" '화면 판정')
-      if [ "$cls" = '시각-판정' ] && visual_sidecar_per_screen "${DOC:-}"; then
-        valid=${rec##*/}
-        valid=$(gate_chain_approval_screen_records "$src" "$(dirname "$RUN_DIR")/$src" "$sled" \
-                  "$(dirname "$sled")/$src.plan.md" "${valid%#*}" "$DOC" \
-                | AV_NAME="$valid" awk -F '\t' '$1 == ENVIRON["AV_NAME"] { print $2 }')
-        [ -n "$valid" ] || continue
-        sv=$(gate_chain_approval_verdicts "$row" "$rec" "$valid")
-      fi
+      [ "$scr" = "-" ] || sv=$(gate_chain_approval_verdicts "$row" "$rec" "$scr")
+      [ "$via" != "-" ] || via=''
+      cut=0
       dig=$(gate_row_field "$row" '기록 다이제스트')
       att=$(gate_row_field "$row" '첨부')
       adig=$(gate_row_field "$row" '첨부 다이제스트')
       [ -z "$att" ] || adst="${dst%.md}.answer.md"
-      n=$(gate_row_projected_bytes '승인 이월' "세그먼트=-" "스테이지=$key" "판정 부류=$cls" "결과=들임" \
-        "중단 기록=$dst" "기록 다이제스트=$dig" ${adst:+"첨부=$adst"} ${adst:+"첨부 다이제스트=$adig"} \
-        "선택지=$opt" ${sv:+"화면 판정=$sv"} "답한 주체=사람" "출처 런=$src" "출처 기록=$trec" "출처 줄=$tail4")
+      while :; do
+        n=$(gate_row_projected_bytes '승인 이월' "세그먼트=-" "스테이지=$key" "판정 부류=$cls" "결과=들임" \
+          "중단 기록=$dst" "기록 다이제스트=$dig" ${adst:+"첨부=$adst"} ${adst:+"첨부 다이제스트=$adig"} \
+          "선택지=$opt" ${sv:+"화면 판정=$sv"} "답한 주체=사람" "출처 런=$osrc" "출처 기록=$trec" \
+          ${via:+"경유 기록=$via"} "출처 줄=$tail4")
+        [ "$n" -gt "$GATE_ROW_MAX" ] && [ -n "$via" ] || break
+        case "$via" in *,*) via=${via%,*} ;; *) via='' ;; esac
+        cut=$((cut + 1))
+      done
+      [ "$cut" = 0 ] || [ "$n" -gt "$GATE_ROW_MAX" ] \
+        || warn "${cls} 승인(${trec##*/})의 이월 행이 행 상한에 들지 않아 경유 기록을 먼 런의 것부터 ${cut}개 뺐습니다 — 그 사본을 이름 댄 승인 줄은 이 행의 기록으로 읽히지 않습니다"
       if [ "$n" -gt "$GATE_ROW_MAX" ]; then
         res='못 들임'; tail4='행 상한 초과'
       elif [ "$verb" = "act" ]; then
@@ -18579,7 +18936,7 @@ EOF
       fi
     fi
     [ "$res" != '들임' ] || new=1
-    line="${res}"$'\037'"${cls}"$'\037'"${trec}"$'\037'"${tail4}"$'\037'"${dst}"$'\037'"${dig}"$'\037'"${adst}"$'\037'"${adig}"$'\037'"${opt}"$'\037'"${sv}"$'\n'
+    line="${res}"$'\037'"${cls}"$'\037'"${trec}"$'\037'"${tail4}"$'\037'"${dst}"$'\037'"${dig}"$'\037'"${adst}"$'\037'"${adig}"$'\037'"${opt}"$'\037'"${sv}"$'\037'"${osrc}"$'\037'"${via}"$'\n'
     if [ "$cls" = '시각-판정' ]; then
       [ "$res" != '들임' ] || vname=1
       vfresh="${line}${vfresh}"
@@ -18590,20 +18947,26 @@ EOF
 $lines
 EOF
   fresh="${vfresh}${fresh}"
-  while IFS=$'\037' read -r res cls trec tail4 dst dig adst adig opt sv; do
+  while IFS=$'\037' read -r res cls trec tail4 dst dig adst adig opt sv osrc via; do
     [ -n "$res" ] || continue
+    from="이어받은 런 ${src}"
+    [ "$osrc" = "$src" ] || from="${from} 보다 앞선 런 ${osrc}"
     if [ "$res" = '들임' ]; then
       [ "$verb" = "act" ] || continue
       gate_append '승인 이월' "세그먼트=-" "스테이지=$key" "판정 부류=$cls" "결과=들임" \
         "중단 기록=$dst" "기록 다이제스트=$dig" ${adst:+"첨부=$adst"} ${adst:+"첨부 다이제스트=$adig"} \
-        "선택지=$opt" ${sv:+"화면 판정=$sv"} "답한 주체=사람" "출처 런=$src" "출처 기록=$trec" "출처 줄=$tail4"
-      log "승인 이월 — $key ← 이어받은 런 $src ($cls)"
+        "선택지=$opt" ${sv:+"화면 판정=$sv"} "답한 주체=사람" "출처 런=$osrc" "출처 기록=$trec" \
+        ${via:+"경유 기록=$via"} "출처 줄=$tail4"
+      log "승인 이월 — $key ← ${from} ($cls)"
       continue
     fi
-    warn "이어받은 런 ${src} 의 ${cls} 승인(${trec##*/})을 이 런으로 들이지 못했습니다 — ${tail4}"
+    case "$trec:$tail4" in
+      '-:계보 '*) warn "${from} 앞의 계보를 따라가지 못해 ${cls} 승인을 더 찾지 않았습니다 — ${tail4}" ;;
+      *) warn "${from} 의 ${cls} 승인(${trec##*/})을 이 런으로 들이지 못했습니다 — ${tail4}" ;;
+    esac
     [ "$verb" != "act" ] \
       || gate_append '승인 이월' "세그먼트=-" "스테이지=$key" "판정 부류=$cls" "결과=못 들임" \
-           "까닭=$tail4" "출처 런=$src" "출처 기록=$trec"
+           "까닭=$tail4" "출처 런=$osrc" "출처 기록=$trec"
   done <<EOF
 $fresh
 EOF
