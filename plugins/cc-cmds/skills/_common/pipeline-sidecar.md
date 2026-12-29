@@ -1371,6 +1371,7 @@ conforming with no migration.
 ## 시각 방향
 **브랜드**: <답의 실질> | 없음
 **톤**: <답의 실질> | 없음
+**특징**: <한 줄> | 저자 제안
 **레퍼런스**: <레포 경로나 공개 URL> | 없음
 **디자인 시스템**: 레포 기존 | claude.ai 기존 | 신규
 **대상 화면**: <화면 목록> | 설계에 위임
@@ -1378,6 +1379,13 @@ conforming with no migration.
 **테마**: <답의 실질>
 **문구 언어**: <답의 실질>
 **Recraft 상한**: <0 이상의 정수>장
+
+### 의도한 표현
+```
+- <id> — <이유>
+…
+```
+| 없음
 
 ### Recraft 자리
 ```
@@ -1482,6 +1490,14 @@ such as the approval row a provenance check anchors on.
 
 **`## 시각 방향` is always written.** When the run's plan carries a `visual`
 step it holds the direction the person gave at kickoff, then the sub-blocks.
+`**특징**` is the one line that says what this product makes its feature, or
+`저자 제안` when the person left it to the design system author.
+`### 의도한 표현` holds the widely used looks the person said they want on
+purpose, one `- <id> — <이유>` line each or the one line `없음`; the `<id>` is a
+표현 item of the ban list, by the reading order of
+`plugins/cc-cmds/skills/visual/references/contract.md` §5, and only what the
+person said is written. **A record without the line or the block reads as
+`저자 제안` and `없음`** — a record frozen before them asked neither.
 `### Recraft 자리` holds the places the person named for generated images, one
 `- <화면 id> · <종류> · <설명 한 줄>` line each or the one line `없음`; the
 `<종류>` is one of `로고·브랜드 마크`, `아이콘`, `일러스트·삽화`, `사진풍 이미지`
