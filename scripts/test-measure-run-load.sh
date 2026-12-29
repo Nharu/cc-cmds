@@ -193,13 +193,16 @@ EOF
   # measurer's window, and the first run's next beat waits for the observer and
   # the child that reads master to have done their share of this one, so that no
   # lap spills into another however slow the host is. The first beat waits until
-  # that child is set up.
+  # that child is set up. The second run's first beat always comes late: the
+  # measurer takes what the observer does before every run has beaten for a cost
+  # of starting, so the observer begins its laps only after that beat.
   cat > "$t/orchestrator/watch.sh" <<'EOF'
 #!/usr/bin/env bash
 while [ $# -gt 0 ]; do case "$1" in --run-dir) rd=$2 ;; esac; shift 2; done
 mkfifo "$rd/watch.fifo"; exec 9<> "$rd/watch.fifo"
 python3 "${0%/*}/observer.py" start
 while [ ! -e "$rd/master.done" ]; do read -r -t 1 _ <&9; done
+case "$rd" in *02) read -r -t 2 _ <&9 ;; esac
 n=0
 while :; do
   # Appended, so that a beat is one change of the file and not two.
@@ -225,7 +228,10 @@ home, pidfile = state + "/observer", state + "/observer/observer.pid"
 
 
 def beat():
-    """(the first run's directory, the number of its last beat)"""
+    """(the first run's directory, the number of its last beat), once every run has one"""
+    runs = glob.glob(state + "/run/*/plugin-pin")
+    if len(glob.glob(state + "/run/*/watch.heartbeat")) < len(runs):
+        return "", ""
     for path in sorted(glob.glob(state + "/run/*01/watch.heartbeat")):
         with open(path) as f:
             return os.path.dirname(path), (f.read().split() or [""])[-1]
