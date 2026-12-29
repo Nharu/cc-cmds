@@ -5,4 +5,4 @@ argv	main	50
 argv	main	1
 argv	main	green
 argv	main	1
-minus	pause-cycles	1 arg 1 limit 180
+minus	pause-cycles	1 arg 3 limit 180

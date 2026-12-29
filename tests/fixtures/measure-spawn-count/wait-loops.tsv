@@ -29,7 +29,7 @@ plugins/cc-cmds/orchestrator/fleet.sh	fleet_shift_chain	제외	폴링 대기가 
 plugins/cc-cmds/orchestrator/fleet.sh	fleet_job_wait_repairs	제외	살아 있는 스테이지를 기다리지 않는다 — 잡 끝에서 수리 런이 끝나기를 FLEET_REPAIR_WAIT_MAX_SECONDS 안에서 1초마다 본다
 plugins/cc-cmds/orchestrator/fleet.sh	fleet_lane_census	제외	살아 있는 스테이지를 기다리지 않는다 — 레인 조사 자식을 정해진 예산(밀리초) 안에서 0.1초마다 본다
 plugins/cc-cmds/orchestrator/fleet.sh	fleet_backlog_lock	제외	살아 있는 스테이지를 기다리지 않는다 — 백로그 락을 FLEET_BACKLOG_LOCK_WAIT_SECONDS 초 안에서 다시 시도한다
-plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_gh	제외	살아 있는 스테이지를 기다리지 않는다 — gh 호출 자식 하나를 FLEET_MASTER_GH_SECONDS 초 안에서 0.2초마다 본다
+plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_gh	제외	살아 있는 스테이지를 기다리지 않는다 — gh 호출 자식 하나를 FLEET_MASTER_GH_SECONDS 초 안에서 기다리고, 끝났다는 알림이 오면 바로, 오지 않으면 1초마다 본다
 plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_watch_stop	제외	살아 있는 스테이지를 기다리지 않는다 — 잡 끝에서 관측 자식이 끝나고 수리 기동이 넘겨지기를 횟수 상한 안에서 0.2초마다 본다
 plugins/cc-cmds/orchestrator/fleet.sh	fleet_launch_spawn	제외	살아 있는 스테이지를 기다리지 않는다 — 떼어 띄운 실행기의 표지를 FLEET_LAUNCH_MARKER_WAIT_SECONDS 초 안에서 0.2초마다 본다
 plugins/cc-cmds/orchestrator/run.sh	pr_checks_settle	제외	살아 있는 스테이지를 기다리지 않는다 — PR 체크가 대기 상태를 벗어나기를 시도 횟수 상한 안에서 원격 조회로 폴링한다
