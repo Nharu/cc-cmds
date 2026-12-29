@@ -8305,7 +8305,7 @@ surface_of_argv0() {
   case "$cmd" in
     clickup-create.py|clickup-relate.py|base-split.py|similar-items.py|doc-tidy.py|lead-read-set.sh|external-state.py)
       gate_own_helper "$1" || { printf '등급 미상'; return 0; } ;;
-    visual-config.sh|visual-check.sh|visual-capture.sh|visual-tokens.py)
+    visual-config.sh|visual-check.sh|visual-capture.sh|visual-tokens.py|visual-motion.py)
       gate_own_helper "$1" || { printf '등급 미상'; return 0; } ;;
     # The stage rules helper is reached by its path only. A bare name is
     # whatever the act's PATH puts first, and nothing tells the person who runs
@@ -8510,7 +8510,7 @@ surface_of_argv0() {
         status) printf '읽기' ;;
         *)      printf '등급 미상' ;;
       esac ;;
-    # The four visual helpers, graded by their subcommand. `visual-config.sh
+    # The five visual helpers, graded by their subcommand. `visual-config.sh
     # snapshot` reads the run's copy of the visual settings, `lane` reads the
     # pinned lane from the host file and `allowed` the allow list. `account`
     # logs the publishing account in the host file and `record` writes the
@@ -8547,6 +8547,11 @@ surface_of_argv0() {
     # `tokens.css` and `tokens.md` into the `--out` directory the publish stage
     # keeps under the run directory, so it is declared `런로컬`, whose cell
     # opens `트리밖쓰기`. It never writes a repository file.
+    # `visual-motion.py` `check`, `system` and `table` read the screens and the
+    # token files and print; `frames` and `compare` play a screen or a build in
+    # a headless browser with a throwaway profile and write the scenes into an
+    # `--out` directory the helper refuses inside a git tree, so they are
+    # declared `런로컬` too.
     visual-config.sh)
       case "${1:-}" in
         snapshot|lane|allowed) printf '읽기' ;;
@@ -8603,6 +8608,12 @@ surface_of_argv0() {
         build|report|verify) printf '읽기' ;;
         takeback)            printf '트리밖쓰기' ;;
         *)                   printf '등급 미상' ;;
+      esac ;;
+    visual-motion.py)
+      case "${1:-}" in
+        check|system|table) printf '읽기' ;;
+        frames|compare)     printf '트리밖쓰기' ;;
+        *)                  printf '등급 미상' ;;
       esac ;;
     # A HEADLESS CHROME SCREENSHOT, AND NOTHING ELSE CHROME DOES. Rendering a
     # local page to an image file is how an unattended review compares a screen,
@@ -45648,10 +45659,10 @@ gate_physical_path() {
 }
 
 gate_own_visual_helper() {
-  # gate_own_visual_helper <argv0> — 0 when argv0 is one of the four visual
+  # gate_own_visual_helper <argv0> — 0 when argv0 is one of the five visual
   # helpers beside this gate (`gate_own_helper`).
   case "${1##*/}" in
-    visual-config.sh|visual-check.sh|visual-capture.sh|visual-tokens.py) gate_own_helper "$1" ;;
+    visual-config.sh|visual-check.sh|visual-capture.sh|visual-tokens.py|visual-motion.py) gate_own_helper "$1" ;;
     *) return 1 ;;
   esac
 }
@@ -45669,7 +45680,7 @@ gate_argv_visual_helper() {
   [ -n "$w" ] || return 0
   shift
   case "${w##*/}" in
-    visual-config.sh|visual-check.sh|visual-capture.sh|visual-tokens.py) printf '%s' "$w" ;;
+    visual-config.sh|visual-check.sh|visual-capture.sh|visual-tokens.py|visual-motion.py) printf '%s' "$w" ;;
     env) gate_unwrap_env gate_argv_visual_helper '' '' "$@" ;;
     timeout|nice|nohup|stdbuf) gate_unwrap_wrapper "${w##*/}" gate_argv_visual_helper '' '' "$@" ;;
     time) gate_unwrap_time gate_argv_visual_helper '' '' "$@" ;;
