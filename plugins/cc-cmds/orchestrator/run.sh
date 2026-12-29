@@ -13200,6 +13200,15 @@ merge_checks_steady() {
     END { if (f) exit 1; if (c) exit 2; exit 0 }'
 }
 
+merge_authorized() {
+  # merge_authorized <segment> <slug> <branch> — 0 when the grant reaches the
+  # merge, else 1 with the act parked. The merge loop asks it before it stands
+  # in the line or pushes, and `merge_gate` right before the merge.
+  if authorized 머지; then return 0; fi
+  park "$1" act 막힘 "인가 한도" "권한 절단점이 머지를 인가하지 않음" "gh -R $2 pr merge $3"
+  return 1
+}
+
 merge_gate() {
   # merge_gate <segment> <branch> — 0 merged, 1 and 2 parked (the segment, the
   # act). 3 and 4 are the merge guard's and park nothing: 3 is a refusal the
@@ -13211,10 +13220,7 @@ merge_gate() {
   al=$(seg_alias "$seg") || al=""
   [ -n "$al" ] || { park "$seg" cone 무효화 "게이트 park" "세그먼트의 레포가 매니페스트에 선언되지 않음"; return 1; }
   slug=$(alias_slug "$al")
-  if ! authorized 머지; then
-    park "$seg" act 막힘 "인가 한도" "권한 절단점이 머지를 인가하지 않음" "gh -R $slug pr merge $branch"
-    return 2
-  fi
+  merge_authorized "$seg" "$slug" "$branch" || return 2
   grc=0; pr=$(gh_q "$slug" pr list --head "$branch" --json number --jq '.[0].number') || grc=$?
   if [ "$grc" = "$GH_READ_CUT" ]; then merge_unknown_retry "$seg" "PR 조회가 ${GH_Q_SECS}초를 넘었다" || return $?; fi
   [ -n "$pr" ] || {
@@ -16979,19 +16985,32 @@ driver_check_workflows() {
   pr_checks_list "$1" "$2" 0 '.[] | if (.workflow // "") == "" then "-" else .workflow end'
 }
 
+driver_head_run_workflows() {
+  # driver_head_run_workflows <slug> <sha> — the workflows with a run on that
+  # commit whatever its state, one a line. A run held back by a concurrency
+  # group is here before any check of it is on the pull request. 1 when the list
+  # could not be read.
+  local GH_Q_SECS="$MERGE_TURN_REMOTE_SECS"
+  gh_q "$1" run list --commit "$2" --limit 100 --json workflowName --jq '.[].workflowName'
+}
+
 DRIVER_WAIT_MISSING=""
 driver_wait_pushed_head() {
   # driver_wait_pushed_head <slug> <branch> <sha> <workflows> — 0 once the pull
   # request reads <sha> as its head and every one of <workflows>, those the
   # previous head had checks from, has a check on it; with none named, one check
-  # is enough. 1 past MERGE_TURN_REGISTER_SECS, the workflows still missing in
-  # DRIVER_WAIT_MISSING. Without this the previous head's checks would be read as
-  # the new one's, and a head some workflow has not reached yet as a passed one.
-  # Workflows and not check names: a job that needs another registers only when
-  # that one is done. The `-` of a check outside a workflow is not waited for: a
-  # service may post it only once the jobs it reports on are over. A passed
-  # deadline is 0: the loop's next lap ends on it.
-  local GH_Q_SECS="$MERGE_TURN_REMOTE_SECS" start ph names
+  # is enough. Past MERGE_TURN_REGISTER_SECS the workflows still missing are in
+  # DRIVER_WAIT_MISSING, and it is 2 when some workflow has a check on <sha> and
+  # none of the missing ones has a run on it: the push did not start them — they
+  # run on the pull request's opening, a label or by hand, or the base renamed or
+  # dropped them — so no check of theirs is coming. Anything else, a run list
+  # that could not be read included, is 1. Without this the previous head's
+  # checks would be read as the new one's, and a head some workflow has not
+  # reached yet as a passed one. Workflows and not check names: a job that needs
+  # another registers only when that one is done. The `-` of a check outside a
+  # workflow is not waited for: a service may post it only once the jobs it
+  # reports on are over. A passed deadline is 0: the loop's next lap ends on it.
+  local GH_Q_SECS="$MERGE_TURN_REMOTE_SECS" start ph names runs
   start=$(date -u +%s)
   while :; do
     if past_deadline; then return 0; fi
@@ -17002,7 +17021,13 @@ driver_wait_pushed_head() {
     fi
     DRIVER_WAIT_MISSING=$(printf '%s\n' "$4" | grep -vxF -e "$names" -e - | grep . || true)
     if [ -n "$names" ] && [ -z "$DRIVER_WAIT_MISSING" ]; then return 0; fi
-    [ $(( $(date -u +%s) - start )) -lt "$MERGE_TURN_REGISTER_SECS" ] || return 1
+    if [ $(( $(date -u +%s) - start )) -ge "$MERGE_TURN_REGISTER_SECS" ]; then
+      [ -n "$(printf '%s\n' "$names" | grep -vxF -e - || true)" ] || return 1
+      runs=$(driver_head_run_workflows "$1" "$3") || return 1
+      [ -n "$runs" ] || return 1
+      [ -z "$(printf '%s\n' "$DRIVER_WAIT_MISSING" | grep -xF -e "$runs" || true)" ] || return 1
+      return 2
+    fi
     sleep "$(checks_poll_sec)"
   done
 }
@@ -17042,10 +17067,12 @@ driver_merge_fresh_loop() {
   # driver_merge_fresh_loop <segment> <worktree> <alias> <branch> <repo dir> —
   # 0 when this segment holds the merge turn on a base that reads fresh and the
   # pull request carries the worktree HEAD, the turn left held for `merge_gate`.
-  # Otherwise the caller's disposition: 1 a conflict park, 2 an act park (a HEAD
-  # moved past the review, the rejoin cap), 4 unmerged with no park, 5 the
-  # deadline. Waiting for the turn is bounded by the deadline alone; what could
-  # not be read spends the budget the checks wait spends.
+  # Otherwise the caller's disposition: 1 a conflict park, 2 an act park (a grant
+  # below the merge, a HEAD moved past the review, the rejoin cap), 4 unmerged
+  # with no park, 5 the deadline. A grant below the merge stops before the line,
+  # the rejoin and the push, all of which serve the merge alone. Waiting for the
+  # turn is bounded by the deadline alone; what could not be read spends the
+  # budget the checks wait spends.
   local seg=$1 wt=$2 al=$3 branch=$4 rd=$5 slug v fr t st row why head ph want rc
   driver_merge_identity
   slug=$(alias_slug "$al")
@@ -17053,6 +17080,10 @@ driver_merge_fresh_loop() {
     if past_deadline; then
       driver_merge_turn_release "$seg" "$rd" '마감'
       return 5
+    fi
+    if ! merge_authorized "$seg" "$slug" "$branch"; then
+      driver_merge_turn_release "$seg" "$rd" '인가 한도'
+      return 2
     fi
     v='미상'; fr=''; t=''; why=''
     if target_has_origin "$al" \
@@ -17125,7 +17156,12 @@ driver_merge_fresh_loop() {
       if run_gate_call gate_metrics_timed "$MERGE_TURN_PUSH_SECS" env GIT_TERMINAL_PROMPT=0 \
            git -C "$wt" push --quiet origin "HEAD:refs/heads/$branch" >&2; then
         log "$seg: 베이스를 합친 HEAD 를 push 했습니다 ($head) — 새 HEAD 의 검사를 기다립니다"
-        if driver_wait_pushed_head "$slug" "$branch" "$head" "$want"; then continue; fi
+        rc=0; driver_wait_pushed_head "$slug" "$branch" "$head" "$want" || rc=$?
+        if [ "$rc" = 2 ]; then
+          warn "$seg: 새 HEAD 에서 돌지 않은 워크플로가 있습니다 (${DRIVER_WAIT_MISSING//$'\n'/, }) — push 로 시작되지 않는 워크플로로 보고, 등록된 검사로 계속합니다"
+          rc=0
+        fi
+        [ "$rc" != 0 ] || continue
         warn "$seg: push 한 HEAD 의 검사가 ${MERGE_TURN_REGISTER_SECS}초 안에 등록되지 않았습니다${DRIVER_WAIT_MISSING:+ (없는 워크플로: ${DRIVER_WAIT_MISSING//$'\n'/, })} — 머지하지 않고 런을 계속합니다"
         driver_merge_turn_release "$seg" "$rd" '검사 등록 대기 상한'
         return 4
@@ -17940,17 +17976,16 @@ EOF
     pr_cutpoint_terminal_row "$seg" "$branch"
     return 4
   fi
-  # 4 is a merge whose base or turn could not be read within the checks budget,
-  # or a pushed head no check registered for. Nothing is blocked and nobody is
-  # asked, so there is no park row and no terminal row: the segment stays
-  # unmerged and the run goes on.
-  [ "$mrc" != "4" ] || return 4
   # 2 is the ACT arm: the merge is blocked, everything the segment produced
   # survives, and the run keeps going. Collapsing it into 1 is the eight-site
   # defect this slice exists to fix — one cutpoint typo used to park every
   # segment even though each had reached PR. The apply arm's return 4 below
   # writes no terminal row: the `머지됨` row is already the slice's last.
-  if [ "$mrc" = "2" ]; then
+  # 4 is a merge whose base or turn could not be read within the checks budget,
+  # or a pushed head whose checks did not all register. Nothing is blocked and
+  # nobody is asked, so there is no park row; a slice declared to end at its PR
+  # has delivered all the same, so its terminal row is written here too.
+  if [ "$mrc" = "2" ] || [ "$mrc" = "4" ]; then
     pr_cutpoint_terminal_row "$seg" "$branch"
     return 4
   fi

@@ -3848,12 +3848,12 @@ check "34: 이전 런의 PR 이 머지돼 머지 커밋이 베이스에 있으�
 check "34: 머지된 PR 로 들인 SA 와 이번 런의 SB 로 끝난 런은 종료 행에 종료 부류=완료 를 쓴다" \
   "$(sed -n 's/^all=//p' "$r34m/out")/$( { grep -F '종료 부류=완료' "$r34m/ledgers/r34merged.md" 2>/dev/null || true; } | grep -c . || true)" "1/1"
 
-# 부르는 자리는 마감 경과(머지 루프의 5)와 머지 게이트의 2 둘이고, 적용 거부의 4 는
+# 부르는 자리는 마감 경과(머지 루프의 5)와 머지하지 않은 2·4 둘이고, 적용 거부의 4 는
 # 부르지 않는다 — 그때의 마지막 행은 이미 `머지됨` 이다. 판정을 얻지 못해 머지하지 않은
-# 4 도 부르지 않는다 — 막힌 것이 없어 종단이 아니다.
+# 4 에서도 PR 에서 끝나기로 선언한 슬라이스는 이미 인도됐다.
 r34_sc=$(sed -n '/^segment_cycle()/,/^}/p' "$DRIVER")
-check "34: segment_cycle 은 마감 경과와 머지 게이트 2 의 반환 4 앞에서만 종단 행을 쓴다" \
-  "$(printf '%s\n' "$r34_sc" | grep -c 'pr_cutpoint_terminal_row "\$seg" "\$branch"' || true)/$(printf '%s\n' "$r34_sc" | grep -A1 'pr_cutpoint_terminal_row "\$seg"' | grep -c 'return 4' || true)/$(printf '%s\n' "$r34_sc" | grep -B4 'pr_cutpoint_terminal_row "\$seg"' | grep -cE 'if \[ "\$mrc" = "5" \]; then|if \[ "\$mrc" = "2" \]; then' || true)/$(printf '%s\n' "$r34_sc" | grep -c '\[ "\$arc" = "2" \] && return 4' || true)" \
+check "34: segment_cycle 은 마감 경과와 머지하지 않은 2·4 의 반환 4 앞에서만 종단 행을 쓴다" \
+  "$(printf '%s\n' "$r34_sc" | grep -c 'pr_cutpoint_terminal_row "\$seg" "\$branch"' || true)/$(printf '%s\n' "$r34_sc" | grep -A1 'pr_cutpoint_terminal_row "\$seg"' | grep -c 'return 4' || true)/$(printf '%s\n' "$r34_sc" | grep -B4 'pr_cutpoint_terminal_row "\$seg"' | grep -cE 'if \[ "\$mrc" = "5" \]; then|if \[ "\$mrc" = "2" \] \|\| \[ "\$mrc" = "4" \]; then' || true)/$(printf '%s\n' "$r34_sc" | grep -c '\[ "\$arc" = "2" \] && return 4' || true)" \
   "2/2/2/1"
 
 # ---------------------------------------------------------------------------
@@ -4839,7 +4839,7 @@ r35_lrc=$(r35_loop exhaust 1 11 -- "$R35BOK")
 check "35: 수렴하지 못하고 사이클을 다 쓴 세그먼트는 머지하지 않고 상한 park 한다" \
   "$r35_lrc/$(r35_n '^merge S2')/$(r35_n '사이클 예산 소진')" "1/0/1"
 
-# --- 머지 루프의 종료 코드 — 가드의 거절은 돌아가고, 판정 미상은 park 도 종단 행도 없다 ---
+# --- 머지 루프의 종료 코드 — 가드의 거절은 돌아가고, 판정 미상은 park 가 없다 ---
 r35_mloop() {  # r35_mloop <이름> <루프 코드> <머지 게이트 코드> — 종료 코드/루프/머지/놓음/park/종단 행
   local rc
   rc=$(R35_FL="$2" R35_MG="$3" r35_loop "$1" 1 0 -- "$R35BOK")
@@ -4848,10 +4848,12 @@ r35_mloop() {  # r35_mloop <이름> <루프 코드> <머지 게이트 코드> �
 }
 check "35: 머지 가드의 거절(3)은 park 하지 않고 신선도 루프로 돌아가 다시 머지한다" \
   "$(r35_mloop mg3 '0 0' '3 0')/$(r35_n '^release S2 머지 뒤$')" "0/2/2/1/0/0/1"
-check "35: 신선도 루프의 4 는 머지·park·종단 행 없이 4 로 끝나고 차례를 놓는다" \
-  "$(r35_mloop fl4 4 '')/$(r35_n '^release S2 머지하지 않음$')" "4/1/0/1/0/0/1"
-check "35: 머지 게이트의 4 도 park 와 종단 행 없이 4 로 끝난다" \
-  "$(r35_mloop mg4 0 4)" "4/1/1/1/0/0"
+check "35: 신선도 루프의 4 는 머지와 park 없이 PR 절단점 종단 행을 부르고 4 로 끝나며 차례를 놓는다" \
+  "$(r35_mloop fl4 4 '')/$(r35_n '^release S2 머지하지 않음$')" "4/1/0/1/0/1/1"
+check "35: 머지 게이트의 4 도 park 없이 PR 절단점 종단 행을 부르고 4 로 끝난다" \
+  "$(r35_mloop mg4 0 4)" "4/1/1/1/0/1"
+check "35: 신선도 루프의 2 는 머지 게이트를 부르지 않고 PR 절단점 종단 행을 부르고 4 로 끝난다" \
+  "$(r35_mloop fl2 2 '')" "4/1/0/1/0/1"
 check "35: 신선도 루프의 5 는 마감 park 와 종단 행을 쓰고 4 로 끝난다" \
   "$(r35_mloop fl5 5 '')/$(r35_n '벽시계 마감 경과')/$(r35_n '^deadline_end')" "4/1/0/1/1/1/1/1"
 check "35: 신선도 루프의 1 은 그 세그먼트만 1 로 끝낸다" \
@@ -5357,6 +5359,7 @@ r37_in() {  # r37_in <이름> <명령…> — 그 픽스처의 런 상태와 스
     RUN_ID=r37; RUN_DIR="$R37D/run"; LEDGER="$R37D/ledger.md"; SLUG=r37
     DRIVER_MERGE_PID=""; DRIVER_MERGE_FP=""; CHECKS_TRIES_SPENT=0; GATE_MERGE_REJOIN_MAX=3
     CC_ORCH_CHECKS_POLL_SEC=0; CC_ORCH_CHECKS_WAIT_SEC=2
+    GRANT="$R37D/grant.md"; printf '## 인가 r37\n**권한 절단점**: %s\n' "${R37CUT:-머지}" > "$GRANT"
     R37RD=$(merge_turn_repo_dir o/r "$R37D/wt")
     log() { :; }; warn() { printf '%s\n' "$*" >> "$R37D/warns"; }; sleep() { :; }
     park() { printf '%s\n' "$*" >> "$R37D/parks"; }
@@ -5374,6 +5377,9 @@ r37_in() {  # r37_in <이름> <명령…> — 그 픽스처의 런 상태와 스
         *"pr list"*) printf '77\n' ;;
         *"pr view"*) git --git-dir="$R37D/origin.git" rev-parse seg ;;
         *"pr checks"*) r37_checks ;;
+        # runs 파일은 새 HEAD 에 실행이 있는 워크플로다. 없으면 조회 실패다.
+        *"run list --commit $(git --git-dir="$R37D/origin.git" rev-parse seg) "*) cat "$R37D/runs" 2>/dev/null ;;
+        *) return 1 ;;
       esac
     }
     # 검사 목록은 checks 파일의 줄을 부른 차례대로 낸다 — 워크플로를 쉼표로 잇거나 `없음`·`실패`.
@@ -5484,6 +5490,20 @@ check "37: HEAD 가 리뷰한 그대로인데 판정 행이 없으면 읽기 실
 check "37: HEAD 가 리뷰한 변경을 벗어났으면 리뷰 HEAD 대조 로 park 한다" \
   "$(R37PATCH=1 r37_loop refuse '거절 -')|$(r37_n refuse parks 'S act 막힘 머지 직전 리뷰 HEAD 대조')" "2/0/줄 밖|1"
 
+# 머지를 인가하지 않은 런은 베이스가 낡아도 줄에 서지도, 합치지도, push 하지도 않는다.
+r37_cut() {  # r37_cut <이름> <절단점> — 원격에 세그먼트 브랜치가 없는 채로 돈 루프의 결과
+  local o
+  r37_repo "$1"; git --git-dir="$R37/$1/origin.git" update-ref -d refs/heads/seg
+  o=$(R37CUT="$2" r37_loop "$1" '이동 실제')
+  printf '%s|%s|%s|%s|%s' "$o" "$(r37_n "$1" parks 'S act 막힘 인가 한도')" "$(r37_acts "$1")" \
+    "$(git --git-dir="$R37/$1/origin.git" for-each-ref --format='%(refname:short)' refs/heads | tr '\n' ' ')" \
+    "$( [ "$(cd "$R37/$1/wt" && git rev-parse HEAD)" = "$(cat "$R37/$1/rv")" ] && printf 그대로)"
+}
+check "37: 절단점이 커밋 이면 낡은 베이스에서도 push 없이 인가 한도 로 park 한다" \
+  "$(r37_cut cutc 커밋)" "2/0/줄 밖|1||main |그대로"
+check "37: 절단점이 PR 이면 줄에 서지 않고 PR 을 그대로 둔 채 인가 한도 로 park 한다" \
+  "$(r37_cut cutp PR)" "2/0/줄 밖|1||main |그대로"
+
 # push 는 처음 한 번 거절된다. 합친 커밋은 워크트리에 남아 다음 바퀴에 신선하다고 읽히므로,
 # 다시 합치지 않고 push 만 다시 해야 한다.
 r37_repo push
@@ -5499,10 +5519,21 @@ check "37: 실패한 push 는 재합류를 더하지 않고 예산 안에서 다
 r37_repo reg; printf 'W1,W2\nW1\nW1,W2\n' > "$R37/reg/checks"
 check "37: push 한 HEAD 에 앞 HEAD 의 워크플로가 모두 나타날 때까지 기다린다" \
   "$(r37_loop reg '이동 실제')|$(cat "$R37/reg/checked")|$(r37_has reg)" "0/0/쥠|3|합침"
-r37_repo short; printf 'W1,W2\nW1\n' > "$R37/short/checks"
-check "37: 워크플로 하나가 끝내 나타나지 않으면 그 이름을 경고하고 차례를 놓고 park 없이 4 다" \
+r37_repo short; printf 'W1,W2\nW1\n' > "$R37/short/checks"; printf 'W1\nW2\n' > "$R37/short/runs"
+check "37: 새 HEAD 에 실행이 있는데 검사가 끝내 나타나지 않은 워크플로는 이름을 경고하고 차례를 놓고 park 없이 4 다" \
   "$(MERGE_TURN_REGISTER_SECS=0 r37_loop short '이동 실제')|$(r37_acts short)|$(r37_n short ledger.md '사유=검사 등록 대기 상한')|$(r37_n short warns '(없는 워크플로: W2)')|$(r37_n short parks '')" \
   "4/0/줄 밖|줄섬,잡음,재합류,놓음|1|1|0"
+# PR 을 열 때만 도는 워크플로처럼 push 로 시작되지 않은 것은 새 HEAD 에 실행이 없다.
+r37_repo gone; printf 'W1,W2\nW1\n' > "$R37/gone/checks"; printf 'W1\n' > "$R37/gone/runs"
+check "37: 새 HEAD 에 실행이 없는 워크플로는 상한 뒤 이름을 경고하고, 차례를 쥔 채 0 으로 머지에 간다" \
+  "$(MERGE_TURN_REGISTER_SECS=0 r37_loop gone '이동 실제')|$(r37_acts gone)|$(r37_n gone warns '돌지 않은 워크플로가 있습니다 (W2)')|$(r37_has gone)|$(r37_n gone parks '')" \
+  "0/0/쥠|줄섬,잡음,재합류|1|합침|0"
+r37_repo norun; printf 'W1,W2\nW1\n' > "$R37/norun/checks"
+check "37: 새 HEAD 의 실행 목록을 읽지 못하면 빠진 워크플로를 넘기지 않고 4 다" \
+  "$(MERGE_TURN_REGISTER_SECS=0 r37_loop norun '이동 실제')|$(r37_n norun warns '(없는 워크플로: W2)')" "4/0/줄 밖|1"
+r37_repo svc; printf -- '-,W1\n-\n' > "$R37/svc/checks"; printf 'W9\n' > "$R37/svc/runs"
+check "37: 새 HEAD 에 워크플로 밖의 검사만 있으면 빠진 워크플로를 넘기지 않고 4 다" \
+  "$(MERGE_TURN_REGISTER_SECS=0 r37_loop svc '이동 실제')" "4/0/줄 밖"
 r37_repo nochk; printf '없음\n없음\nW1\n' > "$R37/nochk/checks"
 check "37: 앞 HEAD 에 검사가 없었으면 새 HEAD 의 검사 하나로 등록이 끝난다" \
   "$(r37_loop nochk '이동 실제')|$(cat "$R37/nochk/checked")" "0/0/쥠|3"
