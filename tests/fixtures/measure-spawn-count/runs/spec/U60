@@ -1,0 +1,8 @@
+# Both screens of a session whose run has ended, drawn.
+include	spec-part/session
+fixture	copy	session-state/index/E1 state/cc-cmds/session
+fixture	copy	session/state/cc-cmds/run/E1 state/cc-cmds/run/E1
+fixture	chain	state/cc-cmds/run/E1/ledger.md E1
+argv	sl	@ORCH@/statusline.sh
+argv	pane	@ORCH@/run-pane.sh
+argv	pane	SID1

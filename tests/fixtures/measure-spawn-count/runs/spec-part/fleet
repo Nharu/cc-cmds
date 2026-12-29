@@ -1,0 +1,10 @@
+env	FLEET_PACE_ROOT	@ROOT@/pace
+env	XDG_STATE_HOME	@ROOT@/state
+env	XDG_CONFIG_HOME	@ROOT@/config
+env	GH_CONFIG_DIR	@ROOT@/gh-offline
+env	GH_HOST	invalid.invalid
+env	GH_TOKEN
+env	TMPDIR	@ROOT@/tmp
+fixture	mkdir	tmp
+fixture	mkdir	fleet/wt
+fixture	copy	fleet fleet

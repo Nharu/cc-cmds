@@ -63,7 +63,7 @@ The field key is the single literal **`검증 등급`** everywhere (no `상태` 
 | 2 | `반증됨(실패)` | ledger `### V<n>` | design-session verifier / review main session (run-now) | same as #1; `영향 결정` cites the decision **changed** by the refutation (preserved as refutation evidence) |
 | 2′ | `반증됨(실패)` | residual `### R<n>` flip | implement only (W1) | W2 note line + failure-surface utterance |
 | 3 | `미검증` | Step-3 inter-agent messages only | teammate / lead | none — **MUST NOT appear in a saved document** (sweep pass condition: both the full-line and inline-tag literal forms are document-wide grep 0; the absence-proof exception of the detection grammar in §3.4) |
-| 4 | `구현 시 검증` | at `### R<n>` creation (the only save-time residual token) | design/design-lite lead (via the transformation move) / review main session (`잔여 항목으로 기록` disposition) | `주장` `분류` `잔여 사유` `차단 사유` `검증 레시피` `기대 결과` `실패 시 영향`; optional: `필요한 것` `차단 부류` `검증 시점` `실행 주의` `예상 소요` `관측 시점` `반증 시 처리` |
+| 4 | `구현 시 검증` | at `### R<n>` creation (the only save-time residual token) | design/design-lite lead (via the transformation move) / review main session (`잔여 항목으로 기록` disposition) | `주장` `분류` `잔여 사유` `차단 사유` `검증 레시피` `기대 결과` `실패 시 영향`; optional: `필요한 것` `차단 부류` `검증 시점` `실행 주의` `예상 소요` `관측 시점` `반증 시 처리` `실행 범위` `CI 대안` |
 | 5 | `검증불가(드리프트)` | residual `### R<n>` flip | implement only (Rung 3) | W2 note line (drift cause) + failure-surface utterance |
 
 > **Enumeration ≠ rendering.** This table (and the §4/§5 field lists, and bulleted field/value enumerations such as §3.1) fixes *which* fields exist and *what bytes* each token is; it does NOT prescribe the markdown *line rendering*. The one normative line rendering is the CANON form **`**key**: value`** — bold key, no leading bullet `- `, exactly one ASCII space after the colon — shown as a verbatim example block in §4 and §5. A markdown bullet used to enumerate a field/value in this contract's prose is a documentation device, not a rendering template; do not copy the bullet (or drop the bold) into an emitted V/R field line.
@@ -83,7 +83,7 @@ The free-prose `차단 사유` is ALWAYS mandatory alongside — it is the audit
 
 ### 3.2 `실행 주의` — closed class of 4 values
 
-`유료/외부 변이` / `머신 상태 변이` / `장시간(>10분)` / `파괴적`. Marks a recipe that requires prior user consent even under an unbounded budget — the recipe outlives the session, so the flag travels with the recipe.
+`유료/외부 변이` / `머신 상태 변이` / `장시간(>10분)` / `파괴적`. Marks a recipe that requires prior user consent even under an unbounded budget — the recipe outlives the session, so the flag travels with the recipe. An item flagged `장시간(>10분)` and still `구현 시 검증` also needs `실행 범위` and `CI 대안` (§5.4).
 
 ### 3.3 Terminal-token reuse
 
@@ -161,7 +161,8 @@ An unnumbered heading, placed after `## 미해결 이슈 / 트레이드오프` a
     - `필요한 것` = the environment / credentials / data needed to clear the block (same meaning as the reproduction blocker field of the same name).
     - `차단 부류` — §3.1.
     - `관측 시점` = external-environment residuals only — the date of the external observation referenced when the recipe was authored (distinct from the ledger's `관측 일시`, which is the date a verification was performed); an input to implement's drift-ladder staleness/flake judgment.
-    - `실행 주의` / `예상 소요` = per §3.2 / free-form duration estimate.
+    - `실행 주의` / `예상 소요` = per §3.2 / free-form estimate of the total time, repeats included.
+    - `실행 범위` = `전량` | `전량 아님`; `CI 대안` = `있음 — <check name>` | `없음 — <what was looked at>` (§5.4).
     - `반증 시 처리` = `재수렴` | `파킹`, closed; an item without the line reads `재수렴`. `파킹` is a design decision: when this item's claim is graded `반증됨(실패)` during implementation, the run does not measure it again — the segment is pushed, a pull request is opened, and the segment is parked for a person. It does not act on `검증불가(드리프트)`, which goes to re-convergence whatever the value: a recipe that lost its location is not an observation that the claim is wrong. Write `파킹` only when the design decided that a refutation ends the item without a re-measurement, and state the same decision in `**실패 시 영향**` in words a person reads; when the field and the prose disagree, the machine follows the field. Whether a failure was caused by an implementation defect is not this field's value — that is known only when the failure is observed, and the implementation stage carries it in its halt record.
 - 0 items → omit the section; the consumer treats absence as "no gate".
 - The heading contains neither `미해결` nor `이슈`, so it can NEVER match the walkthrough parse regex (which requires the literal `미해결\s+이슈`) — under the LAST-match doctrine a non-matching heading is inert. `## 검증 기록` proves the same.
@@ -180,7 +181,7 @@ An unnumbered heading, placed after `## 미해결 이슈 / 트레이드오프` a
 **검증 등급**: 구현 시 검증
 ```
 
-(Optional fields — `필요한 것` / `차단 부류` / `검증 시점` / `실행 주의` / `예상 소요` / `관측 시점` / `반증 시 처리` — render with the same `**key**: value` form. On flip, `implement` rewrites the `검증 등급` line to a terminal token and appends `**구현 시 검증 기록**: …` directly after it.)
+(Optional fields — `필요한 것` / `차단 부류` / `검증 시점` / `실행 주의` / `예상 소요` / `관측 시점` / `반증 시 처리` / `실행 범위` / `CI 대안` — render with the same `**key**: value` form. On flip, `implement` rewrites the `검증 등급` line to a terminal token and appends `**구현 시 검증 기록**: …` directly after it.)
 
 ### 5.1 The three birth paths of a residual item
 
@@ -194,13 +195,33 @@ The ledger holds only performed-and-completed entries; a blocked attempt lives i
 
 ### 5.2 Well-formedness predicate
 
-An R-item is MALFORMED if any of: a required field is missing / it contains a `/tmp` literal / `실패 시 영향` is an unresolved anchor / it uses a token or enum value outside this vocabulary / its `차단 부류` breaks §3.1's pairing / its `반증 시 처리` value is outside the closed `재수렴` | `파킹` vocabulary / it carries a terminal token (`검증됨(통과)`/`반증됨(실패)`/`검증불가(드리프트)`) without an adjacent `**구현 시 검증 기록**:` line (per §3.3).
+An R-item is MALFORMED if any of: a required field is missing / it contains a `/tmp` literal / `실패 시 영향` is an unresolved anchor / it uses a token or enum value outside this vocabulary / its `차단 부류` breaks §3.1's pairing / its `반증 시 처리` value is outside the closed `재수렴` | `파킹` vocabulary / its `실행 범위` or `CI 대안` value breaks §5's form / it reads `장시간(>10분)` and `구현 시 검증` without both of those lines / it carries a terminal token (`검증됨(통과)`/`반증됨(실패)`/`검증불가(드리프트)`) without an adjacent `**구현 시 검증 기록**:` line (per §3.3).
 
 **Line rendering (the bullet/bold axes) is NOT a malformedness axis.** §3.4's grammar and the tolerant W1 lookup read all four renderings, so a bullet/no-bold line is cosmetic drift: at most a **trivial** style note on lines the reading pass edited, never via this predicate, never a retro-flag.
 
 ### 5.3 기계 검사
 
 `gate.sh residual-check --document <문서>` (a read) prints one line per violation of §5.2 a machine decides; exit 1 if any — fix in place, rerun until 0 — and 2 when it cannot run: note `잔여 검사: 판정불가` and go on.
+
+### 5.4 로컬 전량 실행
+
+This section governs every run a design document or an implementation plan names as completion evidence, not residual items alone.
+
+- **Covered**: a local run of a whole suite whose total time, repeats included, exceeds 10 minutes. The model reading the recipe judges whether it is a whole suite; a missing flag exempts nothing. A whole suite done within 10 minutes and a longer run that is not a whole suite are not covered.
+- **CI first**: when a CI job yields the same evidence, that check's result is the evidence, and nothing runs locally.
+- **No CI job**: run only the changed axes locally. A design raises no residual item for the whole suite; it adds this entry to `## 미해결 이슈 / 트레이드오프`, and the run does not stop for it:
+
+    ```
+    ### <스위트 이름> 전량 미판정
+    **상태**: 보류
+    **사유**: 전량 미판정 — CI 잡 없음(<확인한 것>)
+    **구현 처분**: 구현 무관
+    ```
+
+- **Consent**: a covered run starts only after a person agreed to the seat's question showing the command, the repeat count, the expected total time and whether a CI alternative exists. A declared field, a sentence in a document or a stage's own judgment is not consent, and the seat never consents for the person.
+- **Repeats**: `--repeat-each` and its like apply only to tests this change adds or edits. Repeating a whole suite needs the consent above.
+- **Reruns**: rerun only the failed tests and the newly changed axes; an earlier pass of what a new commit did not touch stands. Never write completion evidence that ties a whole-suite pass to an attempt count or to a condition like "void once a test file changes".
+- **Declaration**: an item flagged `장시간(>10분)` and graded `구현 시 검증` carries both `실행 범위` and `CI 대안`; write `없음` only with what you looked at. When a stage that runs `residual-check` opens an already frozen document lacking them, it adds the two lines and leaves the recipe as it is.
 
 ---
 
