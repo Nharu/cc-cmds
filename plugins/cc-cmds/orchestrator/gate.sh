@@ -40532,7 +40532,7 @@ gate_base_tip() {
       warn "git ls-remote origin did not answer for refs/heads/$br within ${GATE_MERGE_REMOTE_SECONDS}s"
       return 1
     fi
-    sha=$(printf '%s\n' "$out" | GATE_FEQ_V="refs/heads/$br" awk '$2 == ENVIRON["GATE_FEQ_V"] { n++; s = $1 } END { if (n == 1) print s }')
+    sha=$(GATE_FEQ_V="refs/heads/$br" awk '$2 == ENVIRON["GATE_FEQ_V"] { n++; s = $1 } END { if (n == 1) print s }' <<<"$out")
   else
     sha=$(gate_commit_in "$dir" "refs/heads/$br" || true)
   fi

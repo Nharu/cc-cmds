@@ -76302,7 +76302,7 @@ fr_c="$fr_c/$(fr_chk gh pr comment 1 --body x)/$(fr_chk git push origin "$SA_SEG
 check "88fr: 이슈·코멘트·브랜치 push 는 가드에 걸리지 않는다" \
   "$fr_c|$(( $(fr_n '머지 신선도') - fr_r0 ))" "안 걸림/안 걸림/안 걸림/안 걸림|0"
 
-fr_c1="$(fr_chk gh pr merge 1 --squash)|$(fr_last '머지 신선도' 판정 HEAD 사유 | cut -c1-24)"
+fr_c1="$(fr_chk gh pr merge 1 --squash)|$(fr_last '머지 신선도' 판정 HEAD 사유)"
 fr_c2="$(fr_chk find . -maxdepth 0 -exec git push origin "$FR_LM:main" \; -exec git push origin "$FR_LM:main" \;)|$(fr_last '머지 신선도' 판정 HEAD)"
 case "$(fr_last '머지 신선도' 사유)" in '한 행위에 push 가 여럿이다'*) fr_c2="$fr_c2|여럿" ;; esac
 fr_s=$(fr_state)
