@@ -697,8 +697,14 @@ class Round:
     def play_time(self):
         # What an earlier event left running is not part of this window.
         self.observer(self.runs[0], "stop")
-        over = threading.Event()
-        t = threading.Thread(target=self.watch_loose, args=(over,), daemon=True)
+        over, bad = threading.Event(), []
+
+        def loose():
+            try:
+                self.watch_loose(over)
+            except Exception as e:  # noqa: BLE001 — every failure ends the round
+                bad.append(e)
+        t = threading.Thread(target=loose, daemon=True)
         if not self.count:
             t.start()
         try:
@@ -706,6 +712,8 @@ class Round:
         finally:
             over.set()
         self.end_watch()
+        if bad:
+            raise Discard("떼어 낸 프로세스의 CPU 를 읽지 못했습니다 — %s: %s" % (type(bad[0]).__name__, bad[0]))
 
     def play_window(self):
         laps, interval = self.ev["흐른 시간"][1]
@@ -725,7 +733,8 @@ class Round:
                 r["watchers"].append(self.spawn("watch", argv, r["env"], r["wt"]))
             # A run started on a lane also has the child that reads master for
             # as long as the run's job lives; the job here is the run's sleeper.
-            # A tree from before that child has none.
+            # A tree from before that child has none; the table says how many
+            # were started and how many ended, so that a missing one shows.
             if "master-watch)" in self.text(o + "fleet.sh"):
                 p, c = self.spawn("watch", ["bash", o + "fleet.sh", "master-watch", "a%d" % r["i"]]
                                   + list(r["job"]), r["env"], r["wt"])
@@ -777,7 +786,8 @@ class Round:
         # an act or a shift, so those are mixed in: one in every `every` calls,
         # as near to the hour's share as a whole number comes. The window is a
         # multiple of that many calls, so it holds the same share wherever it
-        # opens. Act and shift take turns as often as the hour has each.
+        # opens. Act and shift take turns as often as the hour has each, over
+        # the runs together: the window of one run may hold acts alone.
         acts, shifts = self.ev["원장 행"][0], self.ev["교대"][0]
         loud, rows = acts + shifts, acts + shifts + self.ev["Bash"][0]
         every = max(1, round(rows / loud)) if loud else 1
@@ -854,6 +864,8 @@ class Round:
                 else:
                     total += c["cpu"] if ended else r["first"][1][i] + (z[1][i] - a[1][i]) * k
         self.cost["watch"], self.cost["daemon"] = total, daemon
+        masters = [c for r in self.runs for _, c in r["watchers"] if "master" in c]
+        self.masters = [len(masters), sum(1 for c in masters if "cpu" in c)]
 
     def end_watch(self):
         self.observer(self.runs[0], "stop")
@@ -978,8 +990,8 @@ class Round:
         if misses:
             say("응답이 없는 gh 호출 %d번" % misses)
         return {"runs": self.n, "cost": self.cost, "copy": self.copy_cost, "late": len(self.late),
-                "window": self.window, "beats": self.beats, "load": self.load_path() if self.trace else "",
-                "played": self.played}
+                "window": self.window, "beats": self.beats, "masters": self.masters,
+                "load": self.load_path() if self.trace else "", "played": self.played}
 
 
 def drive(argv):
@@ -1054,7 +1066,7 @@ def report(argv):
     missing = dict(x.split(":") for x in o["missing"].split(",") if x)
     kinds = {"count": "프로세스 수", "cpu": "CPU"}
     # A run count without a value ended on a round that was discarded twice.
-    table, windows, copies, late, load, discarded = [], [], [], [], "", 2 * len(missing)
+    table, windows, masters, copies, late, load, discarded = [], [], [], [], [], "", 2 * len(missing)
     for n in o["runs"].split(","):
         got = {}
         for mode in ("count", "cpu"):
@@ -1081,6 +1093,8 @@ def report(argv):
             windows.append("%s개 %s %.1f초×%.1f · 심박 %s번" % (
                 n, kinds[m], w, HOUR / w,
                 num(statistics.median(x["beats"] for x in got[m]))))
+        seen = [x["masters"] for m in got for x in got[m]]
+        masters.append("%s개 재생 %d · 먼저 끝남 %d" % (n, min(x[0] for x in seen), max(x[1] for x in seen)))
         copies.append("%s개 프로세스 %s · CPU %s ms" % (
             n, num(statistics.median(x["copy"] for x in got["count"])),
             num(statistics.median(x["copy"] for x in got["cpu"]))))
@@ -1097,6 +1111,7 @@ def report(argv):
     print("# bash 버전\t" + o["bash_version"])
     print("# 적재 경로\t" + load)
     print("# 창\t" + " / ".join(windows))
+    print("# master 관측 자식\t" + " / ".join(masters))
     print("# 사본 비용\t" + " / ".join(copies))
     print("# 떨어진 프로세스\t" + " / ".join(late))
     head = ["런 수", "축", "프로세스 총합", "런당 프로세스", "CPU ms 총합", "런당 CPU ms"]

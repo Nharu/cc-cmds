@@ -180,7 +180,7 @@ if [ -e "$src/ticks-to" ]; then
   [ -e "$FLEET_PACE_ROOT/warm.$*" ] || { : > "$FLEET_PACE_ROOT/warm.$*"; cat /dev/null; cat /dev/null; }
 fi
 case "$1" in
-  dispatch) bash "${0%/*}/successor.sh" scan ;;
+  dispatch) [ ! -e "$src/hang" ] || sleep 600; bash "${0%/*}/successor.sh" scan ;;
   sensor) launchctl list; gh api rate_limit 2> /dev/null || : ;;
 esac
 EOF
@@ -362,6 +362,7 @@ group_count() {
   near "계수 — 공용 데몬" "$(cell "$d/out" 1 '공용 데몬' 3)" 0 2 "$k"
   near "계수 — 합계는 모든 축의 합" "$(cell "$d/out" 1 합계 3)" 49 6 "$k"
   check "계수 — 머리의 사본 비용" "$(grep -c '^# 사본 비용	1개 프로세스 3 · CPU ' "$d/out")" 1
+  check "계수 — 머리의 master 관측 자식" "$(sed -n 's/^# master 관측 자식	//p' "$d/out")" "1개 재생 1 · 먼저 끝남 0"
   check "계수 — 떨어진 프로세스 없음" "$(sed -n 's/^# 떨어진 프로세스	//p' "$d/out")" "1개 0"
   check "계수 — 적재 경로는 원본" "$(sed -n 's/^# 적재 경로	//p' "$d/out")" 원본
   check "계수 — CPU 가 0 인 축은 미분류뿐" \
@@ -519,6 +520,9 @@ group_real() {
     "훅/게이트 exec/act/snapshot/교대/감시/파견/스캔/대기/공용 데몬/미분류/합계/"
   check "실제 트리 — 사본 게이트를 지났다" "$(grep -cE '^# 적재 경로	(세트|원본)$' "$d/out")" 1
   check "실제 트리 — 사본을 만든 비용이 있다" "$(grep -cE '^# 사본 비용	1개 프로세스 [1-9]' "$d/out")" 1
+  # A tree that starts this child in another way has to be played that way: the
+  # load would otherwise go missing from the figure without a word.
+  check "실제 트리 — master 관측 자식을 재생한다" "$(grep -cE '^# master 관측 자식	1개 재생 1 · ' "$d/out")" 1
 }
 
 # ---------------------------------------------------------------------------
@@ -615,6 +619,8 @@ group_handed() {
   check "맡긴 일 — 데몬이 거두는 쪽 종료 0" "$rc" 0; show "$rc" "$WORK/handed-reaped/err"
   wait "$a"; rc=$?
   check "맡긴 일 — 떼어 내는 쪽 종료 0" "$rc" 0; show "$rc" "$WORK/handed-detached/err"
+  check "맡긴 일 — 일을 넘긴 자식은 먼저 끝났다고 적는다" \
+    "$(sed -n 's/^# master 관측 자식	//p' "$WORK/handed-detached/out")" "1개 재생 1 · 먼저 끝남 1"
   # A lap's work is the same in both, so its CPU per lap is too: without the
   # detached process hardly any of it would be left.
   for k in detached reaped; do
@@ -638,11 +644,12 @@ group_cut() {
   cut_start() {
     mkdir -p "$d/$1"
     make_tree "$d/$1.tree"
+    [ "$1" != stopped ] || : > "$d/$1.tree/hang"
     TMPDIR="$d/$1" bash "$MEASURE" "$d/$1.tree" --script "$SHORT" > "$d/$1.out" 2> "$d/$1.err" &
     p=$!
   }
   # shellcheck disable=SC2009 # the whole command line is what is searched
-  gone() { ls -A "$d/$1"; ps -axo command= | grep -F "$d/$1/" | grep -vF 'grep -F'; }
+  gone() { ls -A "$d/$1"; ps -axo command= | grep -F -e "$d/$1/" -e "$d/$1.tree/" | grep -vF 'grep -F'; }
 
   # A start that hangs: the hook's payload is a pipe here, read once by the
   # `cat` below. The driver then opens it with the lock in its hand, for ever.
@@ -662,12 +669,17 @@ group_cut() {
     check "끊기 — 그 구동기는 스스로 끝난다" "$(grep -c '강제로 끝냈습니다' "$d/hanging.err")" 0
     check "끊기 — 그 뒤에 아무것도 남지 않는다" "$(gone hanging)" ""
   }
-  # A driver that does nothing any more, with a sleeper and a call of its own.
+  # A driver that does nothing any more, with a sleeper and with a tick of the
+  # measured tree, whose command line does not name the scratch root.
   cut_stopped() {
     local p pid
     # shellcheck disable=SC2009
     has_seat() { ps -axo command= | grep -F "$d/stopped/" | grep -q '/seat 86400$'; }
+    # shellcheck disable=SC2009
+    has_tick() { ps -axo command= | grep -F "$d/stopped.tree/orchestrator/fleet.sh dispatch" | grep -qvF 'grep -F'; }
     cut_start stopped
+    wait_until has_tick
+    check "끊기 — 재는 트리의 틱이 돌고 있다" "$?" 0
     wait_until has_seat
     check "끊기 — 오래 자는 자식을 이름으로 찾을 수 있다" "$?" 0
     # shellcheck disable=SC2009

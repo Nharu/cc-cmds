@@ -43,6 +43,10 @@
 # hour's pace and in the hour's mix of Bash calls, acts and shifts. The event
 # script gives the least length of the window, which is made long enough to hold
 # that mix; the window, the factor and the heartbeats seen are in the header.
+# Acts and shifts share their part over the runs together, so the window of a
+# single run may hold acts alone. The `master 관측 자식` line says how many of the
+# children that read master were started, and how many ended before the window
+# did: such a child handed its work to the observer or found nothing to do.
 #
 # A CUT CALL IS TAKEN UP AGAIN. Finished rounds are kept under TMPDIR until the
 # table is out, and the same call (tree, event script, tool, --runs, --rounds)
@@ -142,16 +146,22 @@ leftovers() {
   ps -axo pid=,command= | WORK="$WORK" awk 'index($0, ENVIRON["WORK"]) { print }'
 }
 cleanup() {
-  local p i
+  local p i kids
   trap '' INT TERM HUP
   if [ -n "$DRIVER_PID" ]; then
     kill -TERM "$DRIVER_PID" 2>/dev/null
-    # What a driver that does not end leaves behind is found by name below.
     for ((i = 0; i < DRIVER_GRACE * 5; i++)); do
       kill -0 "$DRIVER_PID" 2>/dev/null || break
       sleep 0.2
     done
-    if kill -KILL "$DRIVER_PID" 2>/dev/null; then say "구동기가 ${DRIVER_GRACE}초 안에 끝나지 않아 강제로 끝냈습니다"; fi
+    # Each child of the driver leads a process group of its own. A call of the
+    # measured tree does not name the scratch root, so the children are read
+    # while the driver is still their parent.
+    kids=$(ps -axo pid=,ppid= | awk -v d="$DRIVER_PID" '$2 == d { print $1 }')
+    if kill -KILL "$DRIVER_PID" 2>/dev/null; then
+      say "구동기가 ${DRIVER_GRACE}초 안에 끝나지 않아 강제로 끝냈습니다"
+      for p in $kids; do kill -KILL -- "-$p" 2>/dev/null; done
+    fi
     wait "$DRIVER_PID" 2>/dev/null
   fi
   # A call cut while it wrote its fixture has children that go on writing, and
