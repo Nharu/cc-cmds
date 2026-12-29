@@ -398,6 +398,33 @@ expect_eq '뒤로 간 뒤 맨 앞은 g' '잡을 수 있음' "$(state_of "$RD" ru
 expect_eq '뒤로 간 항목의 잡을 수 있게 된 시각은 지워진다' '' "$(field "$RD" run-h2.s1 ready)"
 clear_rd
 
+# --- An expiry outranks urgency ---
+join_live "$RD" run-r s1
+join_live "$RD" run-s s1
+URGENT_DIRS="$WORK/runs/run-r"
+expect_eq '급한 r 이 잡는다' 0 "$(try_rc "$RD" run-r s1)"
+printf '%s\nrun-r.s1\t%s\n' "$FMT" "$(( $(date -u +%s) - 7201 ))" > "$RD/holder"
+merge_turn_sweep "$RD" mf_rec s9
+expect_eq '2시간 상한에 걸린 급한 런은 급하지 않은 대기자 뒤로 간다' '잡을 수 있음 기다림' \
+  "$(state_of "$RD" run-s s1) $(state_of "$RD" run-r s1)"
+join_live "$RD" run-t s1
+expect_eq '만료 뒤에 온 항목은 만료된 항목 뒤에 선다' "$(printf '기다림\t1\t 기다림\t2\t')" \
+  "$(merge_turn_state "$RD" run-r s1) $(merge_turn_state "$RD" run-t s1)"
+join_live "$RD" run-r s1
+expect_eq '줄에 선 채 다시 서도 만료 표시는 남는다' 1 "$(field "$RD" run-r.s1 expired)"
+expect_eq '급하지 않은 대기자가 잡는다' 0 "$(try_rc "$RD" run-s s1)"
+merge_turn_release "$RD" run-s s1 머지됨 mf_rec
+expect_eq '만료된 급한 런이 제 차례에 잡고 표시가 지워진다' '0 ' "$(try_rc "$RD" run-r s1) $(field "$RD" run-r.s1 expired)"
+merge_turn_release "$RD" run-r s1 머지됨 mf_rec
+join_live "$RD" run-r s1
+expect_eq '놓고 다시 서면 급함이 돌아온다' '잡을 수 있음' "$(state_of "$RD" run-r s1)"
+merge_turn__set "$RD/q/run-r.s1" ready "$(( $(date -u +%s) - 601 ))"
+merge_turn_sweep "$RD" mf_rec s9
+expect_eq '빈 차례를 600초 잡지 않은 급한 맨 앞도 뒤로 간다' '잡을 수 있음 기다림' \
+  "$(state_of "$RD" run-t s1) $(state_of "$RD" run-r s1)"
+URGENT_DIRS=""
+clear_rd
+
 # --- Going to the back is no evidence of life ---
 join_dead "$RD" run-q s1
 merge_turn__set "$RD/q/run-q.s1" dead "$((NOWS - 300))"

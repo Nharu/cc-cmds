@@ -164,7 +164,9 @@ EOF
 #   q/<run>.<seg>  an entry in line: the format line, then `run_id=`, `seg=`,
 #                  `run_dir=`, `seq=`, `joined=`, `ready=` (when it became
 #                  takeable), `dead=` (when no evidence of life was first
-#                  seen), `driver_pid=`, `driver_fp=`
+#                  seen), `expired=` (`1` once it was sent to the back for a
+#                  turn held too long or left untaken, until it takes the
+#                  turn), `driver_pid=`, `driver_fp=`
 #   holder         the format line, then `<run>.<seg>\t<epoch taken>` — one
 #                  file, changed only inside the critical section, so two runs
 #                  never hold at once
@@ -229,7 +231,7 @@ merge_turn__read() {
   # format, the rest unreadable) or `ok`. Builtin reads only.
   local l="" first=1
   MT_STATE=none; MT_RUN_ID=""; MT_SEG=""; MT_RUN_DIR=""; MT_SEQ=""; MT_JOINED=""
-  MT_READY=""; MT_DEAD=""; MT_DRIVER_PID=""; MT_DRIVER_FP=""
+  MT_READY=""; MT_DEAD=""; MT_EXPIRED=""; MT_DRIVER_PID=""; MT_DRIVER_FP=""
   [ -e "$1" ] || return 0
   MT_STATE=unknown
   {
@@ -248,6 +250,7 @@ merge_turn__read() {
         joined=*) MT_JOINED=${l#joined=} ;;
         ready=*) MT_READY=${l#ready=} ;;
         dead=*) MT_DEAD=${l#dead=} ;;
+        expired=*) MT_EXPIRED=${l#expired=} ;;
         driver_pid=*) MT_DRIVER_PID=${l#driver_pid=} ;;
         driver_fp=*) MT_DRIVER_FP=${l#driver_fp=} ;;
       esac
@@ -262,6 +265,7 @@ merge_turn__read() {
   merge_turn__is_num "$MT_SEQ" && merge_turn__is_num "$MT_JOINED" || return 0
   [ -z "$MT_READY" ] || merge_turn__is_num "$MT_READY" || return 0
   [ -z "$MT_DEAD" ] || merge_turn__is_num "$MT_DEAD" || return 0
+  case "$MT_EXPIRED" in ''|1) ;; *) return 0 ;; esac
   MT_STATE=ok
 }
 
@@ -281,7 +285,7 @@ merge_turn__write() {
   # line first.
   merge_turn__put "$1" "$MERGE_TURN_FORMAT" "run_id=$MT_RUN_ID" "seg=$MT_SEG" \
     "run_dir=$MT_RUN_DIR" "seq=$MT_SEQ" "joined=$MT_JOINED" "ready=$MT_READY" \
-    "dead=$MT_DEAD" "driver_pid=$MT_DRIVER_PID" "driver_fp=$MT_DRIVER_FP"
+    "dead=$MT_DEAD" "expired=$MT_EXPIRED" "driver_pid=$MT_DRIVER_PID" "driver_fp=$MT_DRIVER_FP"
 }
 
 merge_turn__set() {
@@ -293,6 +297,7 @@ merge_turn__set() {
     seq) MT_SEQ=$3 ;;
     ready) MT_READY=$3 ;;
     dead) MT_DEAD=$3 ;;
+    expired) MT_EXPIRED=$3 ;;
     driver_pid) MT_DRIVER_PID=$3 ;;
     driver_fp) MT_DRIVER_FP=$3 ;;
     *) return 1 ;;
@@ -412,14 +417,18 @@ merge_turn__urgent() {
 
 merge_turn__order() {
   # merge_turn__order <repo dir> <holder key> — the keys in line other than the
-  # holder, front first: urgent runs first, then the smaller sequence number.
+  # holder, front first: urgent runs first, then the smaller sequence number. An
+  # expired entry loses its urgency until it takes the turn: with it, the entry
+  # would come straight back to the front and hold up every other run. It stands
+  # behind whoever was in line when it expired and ahead of whoever came later,
+  # so it is not starved either.
   local f u
   for f in "$1"/q/*; do
     merge_turn__read "$f"
     [ "$MT_STATE" = ok ] || continue
     [ "${f##*/}" != "$2" ] || continue
     u=1
-    if merge_turn__urgent "$MT_RUN_DIR"; then u=0; fi
+    if [ -z "$MT_EXPIRED" ] && merge_turn__urgent "$MT_RUN_DIR"; then u=0; fi
     printf '%s\t%s\t%s\n' "$u" "$MT_SEQ" "${f##*/}"
   done | sort -t $'\t' -k1,1n -k2,2n | cut -f3
 }
@@ -506,14 +515,14 @@ merge_turn__life_into() {
 }
 
 merge_turn__requeue_into() {
-  # merge_turn__requeue_into <var> <repo dir> <key> — the entry under a new
-  # sequence number at the back of the line. The time no evidence of life was
-  # first seen stays: moving back is no evidence of life.
+  # merge_turn__requeue_into <var> <repo dir> <key> — the expired entry, marked
+  # so, under a new sequence number at the back of the line. The time no
+  # evidence of life was first seen stays: moving back is no evidence of life.
   local __mq_n
   merge_turn__next_seq_into __mq_n "$2" || return 1
   merge_turn__read "$2/q/$3"
   [ "$MT_STATE" = ok ] || return 1
-  MT_SEQ=$__mq_n; MT_READY=""
+  MT_SEQ=$__mq_n; MT_READY=""; MT_EXPIRED=1
   merge_turn__write "$2/q/$3" || return 1
   printf -v "$1" '%s' "$__mq_n"
 }
@@ -550,7 +559,8 @@ merge_turn__sweep_locked() {
   #   - a turn held for `MERGE_TURN_HOLD_MAX_SECONDS` expires and its entry
   #     goes to the back of the line — a rejoin or check in flight is not cut;
   #   - the front of the line that left an empty turn untaken for
-  #     `MERGE_TURN_FRONT_IDLE_SECONDS` goes to the back of the line;
+  #     `MERGE_TURN_FRONT_IDLE_SECONDS` goes to the back of the line; either
+  #     expiry holds for an urgent run too (`merge_turn__order`);
   #   - an entry, a holder or a `seq` that cannot be read is removed, and so is
   #     a holder whose entry is gone and a temporary file a dead writer left.
   local rd=$1 rec=$2 cseg=$3 f k s now life why hs hk ha front alien
@@ -639,7 +649,7 @@ merge_turn_join() {
     now=$(merge_turn__now)
     if ! merge_turn__next_seq_into s "$rd"; then merge_turn__unlock "$rd"; return 1; fi
     MT_RUN_ID=$id; MT_SEG=$seg; MT_RUN_DIR=$rdir; MT_SEQ=$s; MT_JOINED=$now
-    MT_READY=""; MT_DEAD=""
+    MT_READY=""; MT_DEAD=""; MT_EXPIRED=""
     MT_DRIVER_PID=${MERGE_TURN_DRIVER_PID:-}; MT_DRIVER_FP=${MERGE_TURN_DRIVER_FP:-}
     if ! merge_turn__write "$f"; then merge_turn__unlock "$rd"; return 1; fi
     merge_turn__record "$rec" "$seg" "$rd" 줄섬 '' '' "$s"
@@ -673,6 +683,7 @@ merge_turn_try() {
   if [ "$front" = "$k" ]; then
     if merge_turn__put "$rd/holder" "$MERGE_TURN_FORMAT" "$k"$'\t'"$(merge_turn__now)"; then
       merge_turn__read "$rd/q/$k"
+      if [ -n "$MT_EXPIRED" ]; then MT_EXPIRED=""; merge_turn__write "$rd/q/$k" || true; fi
       merge_turn__record "$rec" "$seg" "$rd" 잡음 '' '' "$MT_SEQ"
       merge_turn__mark_front "$rd"
       merge_turn__unlock "$rd"
