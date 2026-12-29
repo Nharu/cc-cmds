@@ -50,8 +50,18 @@
 # network, and `launchctl` and the notifiers are doubles that do nothing. After
 # every round the real state root is searched for the fixture's run ids.
 #
+# THE QUEUE'S LOCK IS WAITED FOR LONGER THAN IN A REAL RUN. A waiter that does
+# not get the queue's lock in 120 seconds runs its command without a lease, and
+# many runs at once come to that. A wait is then not the one the script asks
+# for, so the limit is raised in every round; the `큐 잠금 상한` line has it.
+#
+# A RUN COUNT WITHOUT A VALUE DOES NOT HOLD BACK THE OTHERS. When a round is
+# discarded twice, the rest of that run count is skipped, its rows hold `-`, and
+# the `값 없는 런 수` line says which round it was.
+#
 # The table goes to standard output, progress to standard error. Exit codes:
-# 0 measured, 1 could not measure, 2 usage.
+# 0 measured, 1 could not measure, 2 usage, 3 the table is out but some run
+# count has no value.
 
 set -uo pipefail
 
@@ -333,6 +343,7 @@ write_root() {
     "XDG_STATE_HOME=$root/state" "XDG_CONFIG_HOME=$root/config" "CLAUDE_CONFIG_DIR=$root/home/.claude-a1"
     "FLEET_PACE_ROOT=$root/pace" "FLEET_LAUNCH_AGENTS_DIR=$root/launch-agents"
     "FLEET_LAUNCHCTL=$root/doubles/launchctl" "CC_HOSTQ_DIR=$root/hostq"
+    "HOSTQ_TEST_LOCK_SECS=$LOCK_SECS"
     "CC_CMDS_ATTENTION_ROOT=/dev/null/cc-cmds-attention" "CC_CMDS_DASHBOARD=off"
     "CC_CMDS_NOTIFY_PATH_DISABLE_PREPEND=1"
     "GH_CONFIG_DIR=$root/gh" "GH_HOST=invalid.invalid" "GH_TOKEN=" "GITHUB_TOKEN="
@@ -396,6 +407,7 @@ take_up() {
 
 LANES=$(awk -F'\t' '$1 == "파견 틱" { split($4, a, "/"); print a[1] }' "$SCRIPT")
 [ "$LANES" -ge 1 ] || LANES=1
+LOCK_SECS=3600
 mkdir "$WORK/out"
 
 # no_strays — the fixture's run ids carry this call's token; none may be outside
@@ -407,7 +419,8 @@ no_strays() {
   [ -z "$strays" ] || die1 "실제 상태 루트에 픽스처 런이 남았습니다 — $strays"
 }
 
-# play <runs> <count|cpu> <round> — one round, played once more when discarded.
+# play <runs> <count|cpu> <round> — one round, played once more when discarded;
+# returns 1 when it was discarded both times.
 play() {
   local n=$1 mode=$2 r=$3 try root rc acc=$1 left name="$1.$2.$3.json"
   if [ -s "$WORK/out/$name" ]; then RESUMED=$((RESUMED + 1)); return 0; fi
@@ -441,23 +454,33 @@ play() {
       *) die1 "구동기가 종료 $rc 로 끝났습니다" ;;
     esac
   done
-  die1 "런 $n 개 회차가 두 번 어긋나 값을 내지 않습니다"
+  say "런 $n 개 회차가 두 번 어긋나 값을 내지 않습니다"
+  return 1
 }
 
 load_avg() { uptime | sed 's/.*load average[s]*: *//'; }
 LOAD_START=$(load_avg)
 RESUMED=0
 take_up
+# <runs>:<count|cpu> of every run count without a value, separated by commas.
+MISSING="" measured=0
 for n in ${RUNS//,/ }; do
   for ((r = 1; r <= ROUNDS; r++)); do
-    play "$n" count "$r"
-    play "$n" cpu "$r"
+    for mode in count cpu; do
+      play "$n" "$mode" "$r" || { MISSING="${MISSING:+$MISSING,}$n:$mode"; continue 3; }
+    done
   done
+  measured=$((measured + 1))
 done
+[ "$measured" -gt 0 ] || die1 "값을 낸 런 수가 없습니다"
 
 # shellcheck disable=SC2016 # expanded by the measured bash
 "$PY" -I "$DRIVER" report "dir=$WORK/out" "runs=$RUNS" "compare=$COMPARE" "commit=$COMMIT" \
   "script=$SCRIPT" "script_sha=$(sha256 < "$SCRIPT")" "rounds=$ROUNDS" "resumed=$RESUMED" \
+  "missing=$MISSING" "lock_secs=$LOCK_SECS" \
   "load_start=$LOAD_START" "load_end=$(load_avg)" \
   "bash_version=$("$BASH_BIN" -c 'printf %s "$BASH_VERSION"')" || die1 "표를 내지 못했습니다"
+# With a run count missing too: a second measurement that took up the first one's
+# rounds would not be one of its own.
 [ -z "$KEPT" ] || rm -f "$KEPT"/*.json
+[ -z "$MISSING" ] || exit 3

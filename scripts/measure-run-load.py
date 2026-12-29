@@ -889,13 +889,15 @@ def num(v):
 
 
 def read_result(path):
-    """(event script sha256, {(runs, axis): (per-run processes, per-run ms)})."""
+    """(event script sha256, {(runs, axis): (per-run processes, per-run ms)}).
+
+    A row without a value is left out, as if the output did not have it."""
     head, rows = "", {}
     for line in read_lines(path):
         if line.startswith("# 대본 sha256\t"):
             head = line.split("\t")[1]
         cells = line.split("\t")
-        if len(cells) >= 6 and cells[0].isdigit():
+        if len(cells) >= 6 and cells[0].isdigit() and "-" not in cells[2:6]:
             rows[cells[0], cells[1]] = (float(cells[3]), float(cells[5]))
     return head, rows
 
@@ -909,7 +911,10 @@ def report(argv):
     old = None
     if o.get("compare"):
         old = read_result(o["compare"])[1]
-    table, windows, copies, late, load, discarded = [], [], [], [], "", 0
+    missing = dict(x.split(":") for x in o["missing"].split(",") if x)
+    kinds = {"count": "프로세스 수", "cpu": "CPU"}
+    # A run count without a value ended on a round that was discarded twice.
+    table, windows, copies, late, load, discarded = [], [], [], [], "", 2 * len(missing)
     for n in o["runs"].split(","):
         got = {}
         for mode in ("count", "cpu"):
@@ -919,6 +924,9 @@ def report(argv):
                     got[mode].append(json.load(f))
         load = load or "".join(x["load"] for x in got["count"][:1])
         discarded += sum(x["discarded"] for m in got for x in got[m])
+        if n in missing:
+            table += [[n, name] + ["-"] * (4 if old is None else 6) for _, name in AXES + [("", "합계")]]
+            continue
         med = {m: {a: statistics.median(x["cost"][a] for x in got[m]) for a, _ in AXES} for m in got}
         rows = [(name, med["count"][a], med["cpu"][a]) for a, name in AXES]
         rows.append(("합계", sum(x[1] for x in rows), sum(x[2] for x in rows)))
@@ -931,7 +939,7 @@ def report(argv):
         for m in ("count", "cpu"):
             w = statistics.median(x["window"] for x in got[m])
             windows.append("%s개 %s %.1f초×%.1f · 심박 %s번" % (
-                n, "프로세스 수" if m == "count" else "CPU", w, HOUR / w,
+                n, kinds[m], w, HOUR / w,
                 num(statistics.median(x["beats"] for x in got[m]))))
         copies.append("%s개 프로세스 %s · CPU %s ms" % (
             n, num(statistics.median(x["copy"] for x in got["count"])),
@@ -941,8 +949,10 @@ def report(argv):
     print("# 대본 sha256\t" + o["script_sha"])
     print("# 회차 수\t" + o["rounds"])
     print("# 버린 회차\t%d" % discarded)
+    print("# 값 없는 런 수\t" + (" / ".join("%s개 %s" % (n, kinds[m]) for n, m in missing.items()) or "없음"))
     print("# 이어받은 회차\t" + o["resumed"])
     print("# 샘플\t" + sample_line(read_script(o["script"])))
+    print("# 큐 잠금 상한\t%s초" % o["lock_secs"])
     print("# 로드 평균\t시작 %s · 끝 %s" % (o["load_start"], o["load_end"]))
     print("# bash 버전\t" + o["bash_version"])
     print("# 적재 경로\t" + load)
