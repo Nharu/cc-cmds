@@ -30411,7 +30411,7 @@ gate_answered_halts_json() {
     local rgrp rid ropen=''
     rgrp=$(gate_shift_halt_group "$rrec")
     if [ -n "$rgrp" ]; then
-      for rid in $(printf '%s\n' "$rgrp" | gate_shift_halt_group_open); do
+      for rid in $(gate_shift_halt_group_open <<<"$rgrp"); do
         ropen="$ropen${ropen:+, }\"$(gate_json_escape "$rid")\""
       done
       ropen=", \"미정산 절\": [$ropen]"
@@ -30633,7 +30633,7 @@ EOF
   shrec=$(gate_row_field "$arow" '중단 기록')
   if [ "$1" = "${LEDGER:-}" ]; then shgrp=$(gate_shift_halt_group "$shrec"); fi
   if [ -n "$shgrp" ]; then
-    st=$(printf '%s\n' "$shgrp" | gate_shift_halt_group_spent_line)
+    st=$(gate_shift_halt_group_spent_line <<<"$shgrp")
     [ -z "$st" ] || sr="$st:$(sed -n "${st}p" "$1" 2>/dev/null)"
   elif [ "$1" = "${LEDGER:-}" ] && [ -n "$(gate_shift_halt_row_of "$shrec")" ]; then
     st=$(LC_ALL=C awk -v l="$3" -v k="$2" '
@@ -35506,10 +35506,10 @@ gate_halt_answer_route() {
       # something to carry out while one of them is unsettled and the parked
       # segment has not resumed.
       gopen=''
-      for gid in $(printf '%s\n' "$grp" | awk -F '\t' 'NR > 1 { print $1 }'); do
+      for gid in $(awk -F '\t' 'NR > 1 { print $1 }' <<<"$grp"); do
         case "$(gate_clause_last_state "$gid")" in 충족|불가능|이관) ;; *) gopen=1 ;; esac
       done
-      if [ "$(printf '%s\n' "$grp" | awk -F '\t' 'NR == 1 { print $2 }')" != "0" ]; then
+      if [ "$(awk -F '\t' 'NR == 1 { print $2 }' <<<"$grp")" != "0" ]; then
         why="이 요청이 물은 park 세그먼트가 재개돼 요청이 거둬졌습니다 — 교대가 이 답을 실행할 갈래가 없습니다"
       elif [ -z "$gopen" ]; then
         why="이 요청에 묶인 종료 절이 모두 이미 정산돼 교대가 이 답을 실행할 갈래가 없습니다"
@@ -36672,10 +36672,10 @@ gate_clause_answer_withdrawn() {
     case "$row" in '- `중단 답`'*) ;; *) continue ;; esac
     grp=$(gate_shift_halt_group "$(gate_row_field "$row" '중단 기록')")
     [ -n "$grp" ] || continue
-    if printf '%s\n' "$grp" | GATE_CAW_ID="$1" LC_ALL=C awk -F '\t' '
+    if GATE_CAW_ID="$1" LC_ALL=C awk -F '\t' '
          NR == 1 { wd = $2 + 0; next }
          $1 == ENVIRON["GATE_CAW_ID"] { hit = 1 }
-         END { exit !(hit && wd) }'; then
+         END { exit !(hit && wd) }' <<<"$grp"; then
       printf '%s' "$n"
       return 0
     fi
@@ -71328,10 +71328,10 @@ gate_clause_request_covers() {
   case "${2%/*}" in */halt/shift|halt/shift) ;; *) return 1 ;; esac
   grp=$(gate_shift_halt_group "$2")
   if [ -n "$grp" ]; then
-    printf '%s\n' "$grp" | GATE_CRC_ID="$1" LC_ALL=C awk -F '\t' '
+    GATE_CRC_ID="$1" LC_ALL=C awk -F '\t' '
       NR == 1 { wd = $2 + 0; next }
       $1 == ENVIRON["GATE_CRC_ID"] { hit = 1; at = $2 + 0 }
-      END { exit !(hit && !(wd && (!at || wd < at))) }'
+      END { exit !(hit && !(wd && (!at || wd < at))) }' <<<"$grp"
     return
   fi
   case "${2##*/}" in "clause-$1#"*) return 0 ;; esac
