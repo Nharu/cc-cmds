@@ -1185,6 +1185,26 @@ print(" ".join(sorted(os.path.basename(r[0] if isinstance(r, tuple) else r) for 
 check "T27b 그 수가 셸과 같다" \
   "$(bash -c '. "$1"; cc_unanswered_halts "$2" "$2/L.md"' _ "$LIVENESS" "$LA")" "2"
 
+# T27c — the copy of an earlier run's approval leaves the list once a `승인
+# 이월` row with `결과=들임` names it; a row that brought nothing in answers no
+# record.
+LC="$WORK/lc/lc-run"; mkdir -p "$LC"
+halt_rec "$LC/halt/S2P#approved-x-v.md" "이월한 질문" ""
+halt_rec "$LC/halt/S2P#1.md" "남는 질문" ""
+check "T27c 들임 행이 가리키는 승인 사본은 빠지고 못 들임 행의 기록은 남는다" \
+  "$(cd "$ORCH" && pyq -c '
+import os, sys
+import dashboard_read as m
+rd = sys.argv[1]; lp = os.path.join(rd, "L.md")
+with open(lp, "w") as f:
+    f.write("# 파이프라인 런 보고서\n\n"
+            "- `승인 이월` | 세그먼트=- | 스테이지=S2P | 판정 부류=시각-판정 | 결과=들임 | 중단 기록=%s/halt/S2P#approved-x-v.md | 선택지=승인 | 답한 주체=사람 | 출처 런=x\n"
+            "- `승인 이월` | 세그먼트=- | 스테이지=S2P | 판정 부류=디자인-시스템-판정 | 결과=못 들임 | 까닭=다이제스트 다름 | 출처 런=x | 출처 기록=x/halt/S2P#1.md\n" % rd)
+led = m.Ledger(lp); led.refresh()
+print(" ".join(sorted(os.path.basename(r[0] if isinstance(r, tuple) else r) for r in m.unanswered_halt_records(rd, led.numbered()))))' "$LC")" "S2P#1.md"
+check "T27c 그 수가 셸과 같다" \
+  "$(bash -c '. "$1"; cc_unanswered_halts "$2" "$2/L.md"' _ "$LIVENESS" "$LC")" "1"
+
 # T30 — the seat: a waiting run needs a person only while a session its lineage
 # names has a live snapshot. These runs sit in a run root of their own, so the
 # counts T19 asserts do not move.

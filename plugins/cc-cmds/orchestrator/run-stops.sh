@@ -345,17 +345,20 @@ run_stops_main() {
   # one backtick allowed before it, the path up to its `.md` — and only its
   # file name under `halt/shift/` is used, so a pointer elsewhere, or one at a
   # record of another site, leaves the column `-`. Every other record carries
-  # `-`. Two names
-  # in that directory are not this run's halt records: the copy an adopted
-  # segment carries over from the run that wrote it (`<seg>#adopted-<run>.md`),
-  # which that run reports under its own kind, and an attachment — the answer
-  # a seat wrote beside a record (`*.answer.md`) or the attachment an adopted
-  # copy carries (`*.attach.md`) — which is no halt record at all.
+  # `-`. Four names in that directory are not this run's halt records. Three
+  # are copies of a record another run wrote and reports under its own kind,
+  # each already answered there: the one an adopted segment carries over
+  # (`<seg>#adopted-<run>.md`), the one a re-kickoff's follow-up run brings an
+  # open answer in with (`<key>#chained-<run>.md`) and the ones it brings
+  # approvals in with (`<step>#approved-<run>-….md`). The fourth is an
+  # attachment — the answer a seat wrote beside a record (`*.answer.md`) or
+  # the attachment an adopted copy carries (`*.attach.md`) — which is no halt
+  # record at all.
   halts=""
   if [ -n "$run_dir" ] && [ -d "$run_dir/halt" ]; then
     for f in "$run_dir"/halt/*.md; do
       [ -f "$f" ] || continue
-      case "${f##*/}" in *'#adopted-'*|*.answer.md|*.attach.md) continue ;; esac
+      case "${f##*/}" in *'#adopted-'*|*'#chained-'*|*'#approved-'*|*.answer.md|*.attach.md) continue ;; esac
       id=${f##*/}; id=${id%.md}
       cls=$( { grep -m1 -E '^\*\*분류\*\*: ' "$f" 2>/dev/null || true; } \
              | sed 's/^\*\*분류\*\*: //; s/[[:space:]]*$//')
