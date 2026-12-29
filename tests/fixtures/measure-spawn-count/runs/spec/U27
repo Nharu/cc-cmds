@@ -1,0 +1,6 @@
+# One second of the fleet's observer child between two checks.
+include	spec-part/fleet
+argv	main	@ROOT@/fleet/watch.sh
+argv	main	@ORCH@/fleet.sh
+stop	pause-cycles	3 arg 1 limit 60
+minus	pause-cycles	2 arg 1 limit 60

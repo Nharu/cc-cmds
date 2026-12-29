@@ -90214,7 +90214,7 @@ unset S118 s118_goal s118_pr s118_want s118_files s118_rc
 
 # ---------------------------------------------------------------------------
 # 118m. 상주 작업 단위마다 띄우는 프로세스 수가 상한 이하다
-# --- section: 118m | group: static | covers: watch, checks, feed, statusline, run-pane, notify-focus, worktree-cleanup, exec, act, snapshot, supervise-stage, check_manifest, manifest_snapshot_take, run_row_body, gate_rows, gate_rows_field_eq, gate_segment_field, gate_stage_progress_vector, gate_surface_lines_raw, gate_check_grant, rundir_init, stage_wait_loop, stage_run_durations, stage_expected_duration, cc_failover_wait_resume, cc_failover_waiting_now, clause-run, gate_verb_clause_run, gate_verb_wait, rekick, rk_await_live, liveness, gate_relay_wait | anchors: 118m: 프로세스 셈 시험의 실행 단언이 통과한다, 118m: 모든 단위가 상한 이하 줄을 낸다, 118m: 런 수 쌍둥이 제외가 없는 단위가 모두 쌍둥이 줄을 낸다, 118m: 런 수 쌍둥이의 양성 대조 줄이 있다 ---
+# --- section: 118m | group: static | covers: watch, checks, feed, statusline, run-pane, notify-focus, worktree-cleanup, exec, act, snapshot, supervise-stage, check_manifest, manifest_snapshot_take, run_row_body, gate_rows, gate_rows_field_eq, gate_segment_field, gate_stage_progress_vector, gate_surface_lines_raw, gate_check_grant, rundir_init, stage_wait_loop, stage_run_durations, stage_expected_duration, cc_failover_wait_resume, cc_failover_waiting_now, clause-run, gate_verb_clause_run, gate_verb_wait, rekick, rk_await_live, liveness, gate_relay_wait, fleet_master_watch, hq_wait, stage-cache-keepalive | anchors: 118m: 프로세스 셈 시험의 실행 단언이 통과한다, 118m: 증가분의 모든 상태가 판정 줄을 낸다, 118m: 모든 단위가 상한 이하 줄을 낸다, 118m: 런 수 쌍둥이 제외가 없는 단위가 모두 쌍둥이 줄을 낸다, 118m: 런 수 쌍둥이의 양성 대조 줄이 있다 ---
 #
 # `scripts/test-measure-spawn-count.sh --runs` 가 `scripts/measure-spawn-count.sh` 로
 # 단위마다 잰다. 프로세스 셈 시험의 실행 단언은 기준선을 잰 호스트(darwin, bash 3.2)에서만 단언하고,
@@ -90222,7 +90222,10 @@ unset S118 s118_goal s118_pr s118_want s118_files s118_rc
 # 돈다. 단위마다 상한 이하 줄이 있는지 이름으로 세어, 단위가 빠지거나 측정이 조용히
 # 줄어도 초록이 나지 않게 한다. 상한 파일에 `no-runs-twin` 이 없는 단위는 살아 있는
 # 런을 셋 더해도 셈이 같다는 줄도 이름으로 센다. 더한 런을 읽는 양성 대조가 셋만큼 더
-# 센다는 줄도 센다. 통과하든 실패하든 단위마다의 셈 줄(`PASS: U<번호> `·`FAIL: U<번호> `
+# 센다는 줄도 센다. 단위에는 `plugins/cc-cmds/hooks/stage-cache-keepalive.sh` 의
+# 기다림도 든다. 세션과 런이 하나 더 있을 때 초당 느는 프로세스 수의 판정 줄은 상태마다
+# 이름으로 세는데, 정해 둔 수로 셈하므로 기준선과 다른 호스트에서도 Darwin 이면
+# 모두 있어야 한다. 통과하든 실패하든 단위마다의 셈 줄(`PASS: U<번호> `·`FAIL: U<번호> `
 # 로 시작하는 줄)을 표준 출력, 표준 오류 차례로 `    118m 셈: ` 을 붙여 로그에 낸다.
 # ---------------------------------------------------------------------------
 S118M="$WORK/s118m"; rm -rf "$S118M"; mkdir -p "$S118M"
@@ -90238,14 +90241,25 @@ for s118m_f in "$S118M/out" "$S118M/err"; do
 done
 check "118m: 프로세스 셈 시험의 실행 단언이 통과한다" "$s118m_rc" "0"
 [ "$s118m_rc" = 0 ] || sed 's/^/    /' "$S118M/err" | tail -n 20 >&2
-s118m_miss="" s118m_rmiss="" s118m_ctl=있음
+s118m_miss="" s118m_rmiss="" s118m_ctl=있음 s118m_imiss=""
+# The increment is judged on fixed numbers before the host is compared with the
+# baseline's, so only a host that is not Darwin may leave its lines out.
+if grep -q -x -F '증가분 건너뜀 — Darwin 이 아니다' "$S118M/out"; then
+  printf '    118m: Darwin 이 아니라 증가분을 단언하지 않는다\n'
+else
+  for s118m_s in session.none session.live session.ended session.idle session.account \
+      run.{approval,stage,ci,reset,account,base,recheck,confirm,queue}.{no-fifo,fifo}.{seat,fleet}; do
+    grep -q -x -F "PASS: 증가분 $s118m_s" "$S118M/out" || s118m_imiss="$s118m_imiss $s118m_s"
+  done
+fi
+check "118m: 증가분의 모든 상태가 판정 줄을 낸다" "${s118m_imiss:-없음}" "없음"
 if grep -q -x -F '측정 조건 다름 — 셈 단언 건너뜀' "$S118M/out"; then
   printf '    118m: 기준선과 다른 호스트라 단위별 셈을 단언하지 않는다\n'
 else
   # The positive control shows the twin can fail: without its line every
   # unit's twin could pass on runs nothing reads.
   grep -q -F "PASS: 런 수 쌍둥이의 양성 대조가 더한 런 셋만큼 더 센다 (" "$S118M/out" || s118m_ctl=없음
-  for s118m_u in U1 U2 U3 U4 U5 U6 U7 U8 U9 U10 U11 U12 U13 U14 U15 U16 U17 U18 U19 U20 U21 U22; do
+  for s118m_u in U1 U2 U3 U4 U5 U6 U7 U8 U9 U10 U11 U12 U13 U14 U15 U16 U17 U18 U19 U20 U21 U22 U23 U24 U25 U26 U27 U28 U29 U30 U31 U32 U33 U34 U35 U36 U37 U38 U39 U40 U41 U42 U43 U44 U45 U46 U47 U48 U49 U50 U51 U52 U53 U54 U55 U56 U57 U58 U59 U60 U61 U62; do
     grep -q -F "PASS: $s118m_u 셈이 상한 이하다 (" "$S118M/out" || s118m_miss="$s118m_miss $s118m_u"
     # A unit whose bound carries no `no-runs-twin` is measured beside three
     # further live runs too, and its count must not change.
@@ -90257,7 +90271,7 @@ fi
 check "118m: 모든 단위가 상한 이하 줄을 낸다" "${s118m_miss:-없음}" "없음"
 check "118m: 런 수 쌍둥이 제외가 없는 단위가 모두 쌍둥이 줄을 낸다" "${s118m_rmiss:-없음}" "없음"
 check "118m: 런 수 쌍둥이의 양성 대조 줄이 있다" "$s118m_ctl" "있음"
-unset S118M s118m_rc s118m_miss s118m_rmiss s118m_u s118m_ctl s118m_f
+unset S118M s118m_rc s118m_miss s118m_rmiss s118m_imiss s118m_u s118m_s s118m_ctl s118m_f
 
 # ---------------------------------------------------------------------------
 # 119. 스테이지와 교대는 런에 급함을 달지 못한다

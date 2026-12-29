@@ -1,0 +1,7 @@
+# One quiet turn of the relay's poll on a halt's confirmation command, woken through the observer.
+include	spec-part/relay
+argv	main	confirm
+argv	main	quiet
+argv	main	fifo
+stop	pause-cycles	3 limit 600
+minus	pause-cycles	2 limit 600
