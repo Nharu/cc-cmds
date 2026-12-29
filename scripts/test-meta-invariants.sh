@@ -2665,6 +2665,8 @@ done <<'EOF'
 사람 둔 어긋남 판독|_common/pipeline-sidecar.md|Remove every whitespace character from the record's first `**스텝**` value and turn each of `—`, `–`, `‒`, `―` and `−` into `-`; the record is a kept-drift stop when what is left contains `CFI-U3BT-STOP` and, after it, `사람둔어긋남`.
 사람 둔 어긋남 판독|autopilot-router-shift/references/halt-answer-1.md|Remove every whitespace character from the record's first `**스텝**` value and turn each of `—`, `–`, `‒`, `―` and `−` into `-`; the record is a kept-drift stop when what is left contains `CFI-U3BT-STOP` and, after it, `사람둔어긋남`.
 금지 절 표시|_common/approval-reflection.md|, or whose colliding binding sentence stands in one of those sections,
+방향 후보|visual/references/contract.md|**저자는 하나만 받는다.** 후보마다 새 저자 하나를 띄우고
+방향 후보|visual/references/contract.md|고르지 않은 후보의 파일과 설명은 저자에게도 검토자에게도 주지 않는다.
 EOF
 # The implementation builds a line the approval kept as the document has it
 # and stops for nothing: no instruction to write the kept-drift stop may come
