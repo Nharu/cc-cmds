@@ -37663,7 +37663,8 @@ EOF
   r=0
   GATE_SHIFT_HALT_WRITING=1 gate_record_cone "$alias" '스코프=cone' '원인=막힘' \
     "앵커 세그먼트=$seg" "사유=교대 정지 — $ssite" "근거=$sline" "중단 기록=$sdst" \
-    "기록 다이제스트=$sdig" "자리=$ssite" ${sord:+"교대=$sord"} ${sgf[@]+"${sgf[@]}"} ${sfx[@]+"${sfx[@]}"} || r=$?
+    ${sgf[@]+"${sgf[@]}"} \
+    "기록 다이제스트=$sdig" "자리=$ssite" ${sord:+"교대=$sord"} ${sfx[@]+"${sfx[@]}"} || r=$?
   if [ "$r" != "0" ]; then
     # A record with no row is one nothing vouches for and every halt scan
     # would still count, so it goes with the row that failed.
