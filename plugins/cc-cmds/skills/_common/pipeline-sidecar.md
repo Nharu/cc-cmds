@@ -2805,10 +2805,10 @@ RUN_DIR = ${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/run/<run-id>
 
 **The admission of every new run stands on five files of the pace directory**, four written by `fleet.sh` alone and one a person's switch:
 
-- `admission.tsv` — one row per judgment, permits and refusals alike, under the header line `cc-fleet-admission v1`, twelve tab-separated fields: time, verdict (`허락`, `면제허락`, `대기`), run id, class, origin, places taken, the limit applied, the census age in seconds, the host ratio, the quota signal (`압력`, `정상`, `-`), the switch (`켜짐`, `꺼짐`) and a one-word reason. A permit holds a place until the census shows its run. The previous file is `admission.tsv.1`.
-- `admission.json` (`cc-admission-state v1`) — the cap in force and its current period.
+- `admission.tsv` — one row per judgment, permits and refusals alike, under the header line `cc-fleet-admission v1`, twelve tab-separated fields: time, verdict (`허락`, `면제허락`, `대기`), run id, class, origin, the runs alive beside it, the limit applied (always `-`: no number of live runs refuses a launch), the census age in seconds, the host ratio, the quota signal (`압력`, `정상`, `-`), the switch (`켜짐`, `꺼짐`) and a one-word reason. A launch waits for two reasons only: `메모리위급`, the kernel's memory pressure at its critical level, and `계정없음`, a usage file that shows every account unusable for that kind of run. The other reasons are `자리남음` (nothing holds it back, a reading that could not be taken included), `스위치`, `디스패처없음`, `대여면제`, and `옛사본` on a `v2` record this tick's copy cannot start. A permitted run counts as alive until the census shows it. The previous file is `admission.tsv.1`.
+- `admission.json` (`cc-admission-state v1`) — no longer read or written; a file left by an earlier version stays as it is.
 - `census.tsv` — the cached output of `fleet-census.sh`, refreshed by one process at a time under `census.lock`.
-- `dispatch.mark` — the epoch of the last dispatch tick, and `v2` when that tick's copy starts `v2` records. Without a recent one an immediate run is admitted whatever the count.
+- `dispatch.mark` — the epoch of the last dispatch tick, and `v2` when that tick's copy starts `v2` records. Without a recent one an immediate run is admitted even when it would have waited.
 - `admission.off` — made by a person: while it exists every launch is admitted, and the judgment is still made and recorded, its switch field reading `꺼짐`.
 
 A launch that has to wait is a `cc-pace-backlog v2` record of `backlog.jsonl`; it starts as a routed run (`mode: router`) from the config directory in its `home`, and the dispatcher never starts it from a plugin copy too old to count a deadline from the launch.
