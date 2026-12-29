@@ -21,6 +21,12 @@
 # exit by itself, so the helper keeps its own time limit and kills the browser
 # and everything still holding the throwaway profile.
 #
+# Chrome lays a window narrower than 500 pixels out at 500 and only crops the
+# image, so a --size width below 500 is captured through a throwaway wrapper
+# page whose one iframe has the requested width and height: the screen is laid
+# out, and its media queries answer, at the width that was asked for. From 500
+# up the screen is opened directly.
+#
 # --out must be an existing directory outside every git tree: the screenshots
 # are evidence for one comparison, never a file of the repository.
 #
@@ -41,6 +47,8 @@
 set -euo pipefail
 
 readonly MAC_CHROME='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+# The narrowest window Chrome lays out at its own width.
+readonly MIN_WINDOW_WIDTH=500
 
 usage() {
   echo "사용법: visual-capture.sh ref <화면.html> --out <디렉터리> [--size WxH] [--timeout 초] | app --root <디렉터리> --out <디렉터리> [--size WxH] [--timeout 초]" >&2
@@ -71,6 +79,7 @@ PROFILE=''
 CHROME_PID=''
 SERVER_PID=''
 SERVER_LOG=''
+FRAME_DIR=''
 
 cleanup() {
   if [ -n "$CHROME_PID" ]; then
@@ -81,6 +90,7 @@ cleanup() {
     pkill -KILL -f -- "$PROFILE" 2>/dev/null || true
     rm -rf "$PROFILE"
   fi
+  [ -z "$FRAME_DIR" ] || rm -rf "$FRAME_DIR"
   if [ -n "$SERVER_PID" ]; then
     kill -TERM "$SERVER_PID" 2>/dev/null || true
     wait "$SERVER_PID" 2>/dev/null || true
@@ -91,7 +101,17 @@ trap cleanup EXIT
 
 # run_chrome <chrome> <url> <png> <W,H> <timeout seconds>
 run_chrome() {
-  local chrome=$1 url=$2 png=$3 size=$4 limit=$5 ticks max rc
+  local chrome=$1 url=$2 png=$3 size=$4 limit=$5 width height ticks max rc
+  width=${size%%,*}
+  height=${size##*,}
+  # The digit count comes first: a number too long for the shell is not narrow.
+  if [ "${#width}" -lt 4 ] && [ "$width" -lt "$MIN_WINDOW_WIDTH" ]; then
+    FRAME_DIR=$(mktemp -d "${TMPDIR:-/tmp}/visual-capture-frame.XXXXXX")
+    FRAME_DIR=$(cd "$FRAME_DIR" && pwd -P)
+    printf '<!doctype html><meta charset="utf-8"><style>html,body{margin:0;overflow:hidden}iframe{display:block;border:0}</style><iframe src="%s" width="%s" height="%s"></iframe>\n' \
+      "$url" "$width" "$height" > "$FRAME_DIR/frame.html"
+    url="file://$(url_path "$FRAME_DIR/frame.html")"
+  fi
   PROFILE=$(mktemp -d "${TMPDIR:-/tmp}/visual-capture-profile.XXXXXX")
   rm -f "$png"
   "$chrome" --headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor=1 \
