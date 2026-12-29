@@ -134,7 +134,8 @@
 #                      address on a host with no inventory has nothing to write:
 #                      it says so and exits 0. Refused inside every run.
 #   moved <doc>        a person's close of an interactive move: copies the
-#                      `코멘트 못 읽음` lines of the move progress file
+#                      `코멘트 못 읽음` and `코멘트 보낸 것 없음` lines of the
+#                      move progress file
 #                      `<base>/docs/visual-move/<slug>.md` to marker files
 #                      `<base>/docs/visual-move/<slug>.못읽음.<screen id>.txt`,
 #                      removes the progress file, and rewrites the account
@@ -1096,11 +1097,13 @@ cmd_moved() {
   fi
   dir="$DOC_BASE/docs/visual-move"
   prog="$dir/${DOC_SLUG}.md"
-  # The `코멘트 못 읽음` tails outlive the progress file: one marker per screen
-  # beside the comment copies, holding the progress line.
+  # The `코멘트 못 읽음` and `코멘트 보낸 것 없음` tails outlive the progress
+  # file: one marker per screen beside the comment copies, holding the progress
+  # line, whose value tells the two apart. `코멘트 없음` means every thread was
+  # read, so it leaves no marker.
   if [ -f "$prog" ]; then
     while IFS= read -r line || [ -n "$line" ]; do
-      case "$line" in '- '*'· 코멘트 못 읽음'*) ;; *) continue ;; esac
+      case "$line" in '- '*'· 코멘트 못 읽음'*|'- '*'· 코멘트 보낸 것 없음'*) ;; *) continue ;; esac
       id=${line#- }
       id=${id%% · *}
       case "$id" in ''|system|*/*|*[[:space:]]*) continue ;; esac
@@ -1119,7 +1122,7 @@ cmd_moved() {
   fi
   rm -f "$prog"
   mv "$t" "$ACCT_RECORD"
-  echo "마감했다 — ${ACCT_RECORD} ($(local_part "$from") → $(local_part "$acct")), 진행 파일을 지웠다 (코멘트 사본과 못 읽음 표지는 남는다)"
+  echo "마감했다 — ${ACCT_RECORD} ($(local_part "$from") → $(local_part "$acct")), 진행 파일을 지웠다 (코멘트 사본과, 못 읽었거나 보낸 것이 없던 화면의 표지는 남는다)"
 }
 
 # --- canvas -------------------------------------------------------------------

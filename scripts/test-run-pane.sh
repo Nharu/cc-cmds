@@ -93,7 +93,9 @@ pane() {
 # one fixed epoch, while `ps -o etime= -p <pid>` answers its first reading again
 # for the same pid. A `/bin/bash` of 4 or later reads the clock itself, so there
 # the comparison does not run and says so once. python3 is a stub, so a miss
-# starts nothing.
+# starts nothing. `OB_STUB=slow`, which only section 20 sets, makes it a start
+# that hangs: it writes its arguments and its pid, lets go of descriptor 9 — the
+# one `pob_settled` waits on — and sleeps.
 PCMP_BIN="$WORK/pcmp-bin"; PCMP_PSC="$WORK/pcmp-ps"
 PCMP_N="$WORK/pcmp.n"; PCMP_D="$WORK/pcmp.dormant"; PCMP_X="$WORK/pcmp.nofacts"
 PCMP_BAD="$WORK/pcmp.bad"; PCMP_PY="$WORK/pcmp.python3"
@@ -122,6 +124,7 @@ STUB
 cat > "$PCMP_BIN/python3" <<STUB
 #!/bin/sh
 printf '%s\n' "\$*" >> "$PCMP_PY"
+if [ "\${OB_STUB:-}" = slow ]; then echo "\$\$" >> "$PCMP_PY.pids"; exec 9>&-; exec sleep 600; fi
 exit 0
 STUB
 chmod +x "$PCMP_BIN/date" "$PCMP_BIN/ps" "$PCMP_BIN/bash" "$PCMP_BIN/python3"
@@ -1247,7 +1250,7 @@ POBD="$XDG_STATE_HOME/cc-cmds/observer"
 fx_mkrun run-pob; fx_ledger_path; fx_session_index s-pob run-pob
 fx_segment S1 실행중
 fx_heartbeat 0 5
-pob() { env -u CI -u CC_CMDS_OBSERVER "$@" PATH="$PCMP_BIN:$PATH" bash "$PANE" s-pob 2>/dev/null; }
+pob() { env -u CI -u CC_CMDS_OBSERVER -u CC_PIPELINE_SEGMENT -u CC_PIPELINE_STAGE_ID "$@" PATH="$PCMP_BIN:$PATH" bash "$PANE" s-pob 2>/dev/null; }
 pob_calls() { grep -c 'ensure --pane-session s-pob ' "$PCMP_PY" 2>/dev/null || true; }
 check "20 등록 사례의 런은 진행 중이다 (전제)" "$(hfield "$(bash "$PANE" s-pob)" 3)" live
 rm -rf "$POBD"; : > "$PCMP_PY"
@@ -1270,6 +1273,52 @@ fx_segment S1 머지됨; fx_done
 : > "$PCMP_PY"
 env -u CI -u CC_CMDS_OBSERVER PATH="$PCMP_BIN:$PATH" bash "$PANE" s-pob-end >/dev/null 2>&1; sleep 0.5
 check "20 끝난 런을 그린 패널은 ensure 를 띄우지 않는다" "$(grep -c 'ensure' "$PCMP_PY" || true)" 0
+
+# ONE START PER 30 SECONDS, PANES AND STATUS LINES TOGETHER, with a python3 that
+# has not come up yet by the time the next one draws. The stub never writes
+# `ensure.at`. A count is taken once every draw's background shell is gone: they
+# inherit descriptor 9 of the command substitution in `pob_settled`, which ends
+# with its last holder. The clock stands still at the epoch `pob_due` took,
+# because on a loaded host these draws can take more than 30 seconds and a
+# second start is then correct: the `date` stub answers it, and for a bash that
+# reads `EPOCHSECONDS` first, `BASH_ENV` names a file that unsets that variable,
+# which makes it an ordinary one, and gives it the same epoch.
+pob_settled() { local _s; _s=$( "$@" 9>&1 >/dev/null ); }
+POB_BASH=bash; [ "$PCMP_ON" = 1 ] && POB_BASH=/bin/bash
+pob_draw() {
+  # pob_draw <pane|sl> <sid> — one draw of that surface.
+  local pre="env -u CI -u CC_CMDS_OBSERVER -u CC_PIPELINE_SEGMENT -u CC_PIPELINE_STAGE_ID OB_STUB=slow"
+  case "$1" in
+    pane) $pre PCMP_NOW="$POB_NOW" BASH_ENV="$WORK/pob-clock" PATH="$PCMP_BIN:$PATH" "$POB_BASH" "$PANE" "$2" 2>/dev/null ;;
+    sl)   fx_statusline_stdin "$2" | $pre PCMP_NOW="$POB_NOW" BASH_ENV="$WORK/pob-clock" PATH="$PCMP_BIN:$PATH" "$POB_BASH" "$SL" 2>/dev/null ;;
+  esac
+}
+pob_starts() { grep -c 'observer.py ensure ' "$PCMP_PY" 2>/dev/null || true; }
+pob_kind()   { sed -E 's/.* ensure --(pane|sl)-session .*/\1/' "$PCMP_PY" | tr '\n' ' '; }
+pob_due() {
+  # pob_due — a clean slate whose last turn is 31 seconds old, with the stubs of
+  # the case before reaped.
+  FX_PIDS="${FX_PIDS:-}$(tr '\n' ' ' < "$PCMP_PY.pids" 2>/dev/null)"; fx_reap; : > "$PCMP_PY.pids"
+  mkdir -p "$POBD"; rm -f "$POBD"/ensure.*; : > "$PCMP_PY"
+  POB_NOW=$(date -u +%s)
+  printf 'unset EPOCHSECONDS; EPOCHSECONDS=%s\n' "$POB_NOW" > "$WORK/pob-clock"
+  # lint-test-clock: disable=clock-margin the draws read the fixed epoch POB_NOW
+  printf '%d\n' $((POB_NOW - 31)) > "$POBD/ensure.at"
+}
+for s in 1 2 3 4 5; do fx_session_index "s-pob$s" run-pob; done
+pob_in_turn() { local k="$1" s; shift; for s in "$@"; do pob_draw "$k" "s-pob$s"; done; }
+pob_together() { local s; for s in 1 2 3 4 5; do pob_draw pane "s-pob$s" & pob_draw sl "s-pob$s" & done; wait; }
+: > "$PCMP_PY.pids"
+pob_due; pob_settled pob_in_turn pane 1 2 3 4 5
+check "20 python3 기동이 느려도 패널 다섯이 그려 ensure 는 한 번이다" "$(pob_starts)" 1
+pob_rounds=""
+for r in 1 2 3; do pob_due; pob_settled pob_together; pob_rounds="$pob_rounds$(pob_starts) "; done
+check "20 패널 다섯과 상태줄 다섯이 함께 그려도 라운드마다 ensure 는 한 번이다" "$pob_rounds" "1 1 1 "
+pob_due; pob_settled pob_in_turn pane 1 2; pob_settled pob_in_turn sl 3 4
+check "20 패널이 먼저 띄우면 상태줄은 띄우지 않는다" "$(pob_kind)" "pane "
+pob_due; pob_settled pob_in_turn sl 1 2; pob_settled pob_in_turn pane 3 4
+check "20 상태줄이 먼저 띄우면 패널은 띄우지 않는다" "$(pob_kind)" "sl "
+pob_due; rm -f "$POBD"/ensure.*; : > "$PCMP_PY"
 
 # R1. Under a bash 5 the pane's fast path starts no process.
 pob_b5=""

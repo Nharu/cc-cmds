@@ -93,9 +93,18 @@
 #              blank lines only and for an added line that wraps a screen text
 #              with blank lines around it; a changed line, an added line
 #              without screen text (the list cut at 20 lines), a drift block
-#              without screen text, no approval line, no copy and a copy the
-#              digest does not match fail with the changed lines or the reason
+#              without screen text, no copy and a copy the digest does not
+#              match fail with the changed lines or the reason; a sidecar
+#              without an approval line is read the same way, and a differing
+#              record or design system is followed by the same lines
 #   since-approval  the four notice lines and `해당 없음`
+#   approval-standing  each verdict from the sidecar and from the answers of a
+#              chain of runs: the canvas URL against the screen bundle, a later
+#              answer over an earlier one, per-screen verdicts, the revision
+#              requests oldest first and once each, what cannot be read, the
+#              binding text line, argument errors as 2, and no write
+#   answer-current  a record's canvas URL and screen bundle against the sidecar:
+#              only both differing is an earlier design (1)
 #   system    the normalized digest of a file without a final newline equals
 #              a fixed constant, the artifact line is put back to unpublished,
 #              a file without one hashes whole, no system.md prints (없음);
@@ -1367,8 +1376,9 @@ done
 # --- reuse: transcription ----------------------------------------------------
 # A digest that moved since the pin: blank lines only and lines that wrap an
 # approved screen text pass with the line to pin again; a changed or other
-# added line, a missing copy, a copy the digest does not match, a sidecar
-# without an approval line and a drift block without screen text do not.
+# added line, a missing copy, a copy the digest does not match and a drift
+# block without screen text do not. A sidecar without an approval line is read
+# the same way.
 APPL="**구현 승인**: 발행됨 — 입력 묶음 $(printf 'a' | shasum -a 256 | awk '{print $1}') — 금지 목록 $(printf 'b' | shasum -a 256 | awk '{print $1}') — 기계 검사 수용 없음"
 # write_tr [noappr] [noscreens] — the approved sidecar pinned on the base text.
 write_tr() {
@@ -1430,7 +1440,14 @@ write_tr noscreens
 tr_doc '설명 글 — 승인 화면대로 카드 목록을 보인다.'
 tr_case "어긋남 블록에 화면 문면이 없으면 다른 편집이다" 1 "바뀐 줄 +1줄 -0줄"
 write_tr noappr
-tr_case "구현 승인 줄이 없으면 비교 기준 없음" 1 "바뀐 줄 비교 기준 없음 — 구현 승인 줄 없음"
+tr_case "승인 줄이 없어도 화면 문면을 옮겨 적은 줄은 통과한다" 0 "재사용 발행됨
+다시 고정 구속 다이제스트 $(bash "$CHECK" binding "$RDOC") — 승인 화면 문면 옮김 1줄"
+printf '%s\n' "$TRBASE" | awk '{ print } $0 == "첫 줄" { print "" }' > "$RDOC"
+tr_case "승인 줄이 없어도 빈 줄만 더하면 통과한다" 0 "승인 화면 문면 옮김 0줄"
+printf '%s\n' "$TRBASE" | sed 's/^둘째 줄$/둘째 줄 바뀜/' > "$RDOC"
+tr_case "승인 줄이 없어도 바뀐 줄을 낸다" 1 "바뀐 줄 +1줄 -1줄
++ 둘째 줄 바뀜
+- 둘째 줄"
 write_tr
 mv "$RCOPY" "$T/copy.save"
 tr_case "사본이 없으면 비교 기준 없음" 1 "바뀐 줄 비교 기준 없음 — 구속 문면 사본 없음"
@@ -1462,6 +1479,332 @@ write_tr noappr
 sa_case "구현 승인 줄이 없으면 해당 없음" "해당 없음 — 구현 승인 줄 없음"
 rm -f "$RSC"
 sa_case "사이드카가 없으면 해당 없음" "해당 없음 — 사이드카 없음"
+# --- approval-standing, answer-current ----------------------------------------
+# A chain of runs whose answers are read against the canvases as they stand:
+# run directories under $SR, ledgers and manifests under $SL.
+SR="$T/st-runs"; SL="$T/st-ledgers"
+UH='https://claude.ai/artifact/HOMEaaaaaaaaaaaaaaaa1'
+UL='https://claude.ai/artifact/LISTaaaaaaaaaaaaaaaa1'
+UX='https://claude.ai/artifact/OLDaaaaaaaaaaaaaaaaa1'
+# st_sidecar <state> [<home url> <list url>] — the sidecar pinned on the base
+# text, each screen block naming its canvas.
+st_sidecar() {
+  write_reuse "$1" "bind=$P0"
+  awk -v h="${2:-$UH}" -v l="${3:-$UL}" '
+    { print }
+    $0 == "### 화면 home" { print "**아티팩트**: " h }
+    $0 == "### 화면 list" { print "**아티팩트**: " l }
+  ' "$RSC" > "$T/st.sc" && mv "$T/st.sc" "$RSC"
+}
+# st_line <screen> <line>... — lines written into one screen's block.
+st_line() {
+  local id="$1"; shift
+  printf '%s\n' "$@" > "$T/st.lines"
+  awk -v h="### 화면 $id" -v f="$T/st.lines" '{ print } $0 == h { while ((getline l < f) > 0) print l }' \
+    "$RSC" > "$T/st.sc" && mv "$T/st.sc" "$RSC"
+}
+# st_approve <screen> [<reflection>] — a valid `**화면 승인**` line for it.
+st_approve() {
+  local z; z=$(printf 'z' | shasum -a 256 | awk '{print $1}')
+  st_line "$1" "**화면 승인**: 2026-12-01T00:00:00Z — 화면 입력 $(bash "$CHECK" bundle "$RDOC" --screen "$1") — 금지 목록 ${z} — 기계 검사 수용 없음" \
+    ${2:+"**화면 반영**: $2"}
+}
+st_reset() { rm -rf "$SR" "$SL"; mkdir -p "$SR" "$SL"; }
+# st_run <run id> [<earlier run id>] [<document>] — one run of the chain.
+st_run() {
+  mkdir -p "$SR/$1/halt"
+  printf '%s\n' "$SL/$1.md" > "$SR/$1/ledger-path"
+  printf '# 원장 %s\n' "$1" > "$SL/$1.md"
+  {
+    printf '# 매니페스트\n\n## 요소\n\n**설계 문서**: %s\n\n## 사전 인가\n\n' "${3:-/x/docs/reuse.md}"
+    [ -z "${2:-}" ] || printf -- '- `사전 인가` | 이어받은 런=%s | 사유=후속\n' "$2"
+    echo '- `사전 인가` | 형태=x | 사유=이어받은 런=zz 는 첫 필드가 아니다'
+  } > "$SL/$1.plan.md"
+}
+# st_rec <run id> <file> <url|-> <bundle sha|-> [<targets|->] [<step>] — a halt record.
+st_rec() {
+  {
+    echo '<!-- cc-pipeline-halt v1; writer=test -->'
+    echo "**스텝**: ${6:-시각-판정}"
+    echo "**질문 문면**: 화면을 봅니다"
+    [ "$3" = - ] || echo "- 화면 home: $3"
+    [ "${5:-home, list}" = - ] || echo "**대상 화면**: ${5:-home, list}"
+    echo '**선택지**:'
+    for o in 승인 '수정 요청' 거부 '화면별 판정' '옛 코멘트 없이 수정' '디자인 시스템 다시 열기'; do echo "- \`$o\` — 설명"; done
+    if [ "$4" = - ]; then echo '**관측 상세**: 조각 없음'; else echo "**관측 상세**: 화면 묶음 sha256=$4 / 화면 수=2"; fi
+    echo '<!-- /cc-pipeline-halt v1 -->'
+  } > "$SR/$1/halt/$2"
+}
+# st_ans <run id> <file> <option> [<attachment text>] [<화면 판정>] [<more fields>]
+# — a person's answer row, the attachment written beside the record.
+st_ans() {
+  local r="$SR/$1/halt/$2" a='' row
+  row="- \`중단 답\` | 세그먼트=S2P | 중단 기록=$r | 선택지=$3 | 답한 주체=사람 | 근거=x"
+  [ -z "${5:-}" ] || row="$row | 화면 판정=$5"
+  row="$row | 기록 다이제스트=$(sha_of "$r")"
+  if [ -n "${4:-}" ]; then
+    a="${r%.md}.answer.md"; printf '%s\n' "$4" > "$a"
+    row="$row | 첨부=$a | 첨부 다이제스트=$(sha_of "$a")"
+  fi
+  printf '%s\n' "$row${6:+ | $6} | 기록 시각=2026-12-01T00:00:00Z" >> "$SL/$1.md"
+}
+# st_go <run id> — run the judge from that run; $out and $rc.
+st_go() {
+  rc=0
+  out=$(bash "$CHECK" approval-standing "$RDOC" --run-dir "$SR/$1" --ledger "$SL/$1.md" --manifest "$SL/$1.plan.md" 2>&1) || rc=$?
+}
+# st_is <label> <line>... — the last output exits 0 and holds each whole line.
+st_is() {
+  local label="$1" l bad=''; shift
+  [ "$rc" = 0 ] || bad="종료 ${rc}"
+  for l in "$@"; do
+    grep -qxF -- "$l" <<< "$out" || bad="${bad} 없음「${l}」"
+  done
+  [ -z "$bad" ] && pass "approval-standing: ${label}" || fail "approval-standing ${label}:${bad} — ${out}"
+}
+# st_not <label> <text> — no line of the last output holds the text.
+st_not() {
+  if [ "$rc" = 0 ] && ! grep -qF -- "$2" <<< "$out"; then pass "approval-standing: $1"; else fail "approval-standing $1 = ${rc} ${out}"; fi
+}
+# st_reqs <label> <expected 요청 lines, in order>
+st_reqs() {
+  local got; got=$(printf '%s\n' "$out" | grep '^요청 ' || true)
+  [ "$rc" = 0 ] && [ "$got" = "$2" ] && pass "approval-standing: $1" || fail "approval-standing $1 = ${rc} ${out}"
+}
+printf '%s\n' "$TRBASE" > "$RDOC"
+st_sidecar 발행됨
+: > "$T/st.scan"
+SB=$(bash "$CHECK" runtime-repin "$RDOC" --scan "$T/st.scan" | sed -n 's/^화면 묶음 sha256=//p')
+SO=$(printf 'old' | shasum -a 256 | awk '{print $1}')
+[ -n "$SB" ] || fail "approval-standing: 화면 묶음 값을 얻지 못했다"
+
+st_reset; st_run r1
+st_go r1
+st_is "답이 없으면 승인 없음" "판정 승인 없음" "화면 없음" "근거 없음" "구속 문면 같음"
+[ "$(printf '%s\n' "$out" | sed 's/ .*//' | tr '\n' ' ')" = '판정 화면 근거 구속 ' ] \
+  && pass "approval-standing: 까닭·요청 이 없으면 네 줄만 낸다" || fail "approval-standing 줄 순서 = ${out}"
+
+# The carried approval, two runs back, with the document changed since.
+st_run r2 r1; st_run r3 r2
+st_rec r1 'S2P#1.md' "$UH" "$SB"; st_ans r1 'S2P#1.md' '화면별 판정' '## 화면 판정
+- 화면 home — 승인
+- 화면 list — 수정 요청
+  - 목록 간격을 넓힌다
+  이어지는 줄
+
+  둘째 문단
+## 첨부 결정' 'home:승인,list:수정 요청'
+printf '%s\n' "$TRBASE" | sed 's/^둘째 줄$/둘째 줄 바뀜/' > "$RDOC"
+before=$(sha_of "$RSC")
+st_go r3
+st_is "두 단 앞 런의 승인을 화면별로 읽는다" "판정 이월 승인" "화면 home" "근거 런 r1 기록 S2P#1.md" "구속 문면 바뀜 +1 -1"
+st_reqs "화면별 판정의 요청을 항목마다 한 줄로 낸다" "요청 list · 런 r1 · S2P#1.md · 목록 간격을 넓힌다 이어지는 줄
+요청 list · 런 r1 · S2P#1.md · 둘째 문단"
+[ "$before" = "$(sha_of "$RSC")" ] && pass "approval-standing: 사이드카를 쓰지 않는다" || fail "approval-standing 이 사이드카를 바꿨다"
+tr_doc '설명 글 — 승인 화면대로 카드 목록을 보인다.'
+printf '\n### 설계 문서 어긋남\n- home · 합의된 아키텍처 · 「(없음)」 → 「카드 목록을 보인다」\n' >> "$RSC"
+st_go r3; st_is "화면 문면을 옮겨 적은 변경은 옮겨 적기" "구속 문면 옮겨 적기 1"
+printf '%s\n' "$TRBASE" > "$RDOC"; mv "$RCOPY" "$T/copy.save"
+st_go r3; st_is "문서가 그대로면 사본이 없어도 같음" "구속 문면 같음"
+printf '%s\n' "$TRBASE" | sed 's/^둘째 줄$/둘째 줄 바뀜/' > "$RDOC"
+st_go r3; case "$out" in *'구속 문면 비교 기준 없음 — 구속 문면 사본 없음'*) pass "approval-standing: 문서가 바뀌고 사본이 없으면 비교 기준 없음" ;; *) fail "approval-standing 사본 없음 = ${out}" ;; esac
+mv "$T/copy.save" "$RCOPY"; printf '%s\n' "$TRBASE" > "$RDOC"
+
+# What the sidecar itself says comes first; the chain is still read for requests.
+st_sidecar 발행됨; st_approve list
+st_go r3; st_is "사이드카의 승인이 먼저다" "판정 승인 있음" "화면 list" "근거 사이드카" "요청 list · 런 r1 · S2P#1.md · 둘째 문단"
+st_sidecar 발행됨; st_approve list '대기 — 어긋남 1건'
+st_go r3; st_is "반영이 남은 승인은 승인 보류" "판정 승인 보류" "화면 list" "근거 사이드카"
+mv "$SL/r1.md" "$T/r1.save"
+st_go r3; st_is "사이드카로 정해져도 읽지 못한 것은 까닭에 남는다" "판정 승인 보류"
+grep -q '^까닭 .*런 r1' <<< "$out" && pass "approval-standing: 까닭이 읽지 못한 런을 적는다" || fail "approval-standing 까닭 = ${out}"
+mv "$T/r1.save" "$SL/r1.md"
+st_sidecar 발행됨; st_approve list
+sed 's/화면 입력 [0-9a-f]*/화면 입력 '"$SO"'/' "$RSC" > "$T/st.sc" && mv "$T/st.sc" "$RSC"
+st_reset; st_run r1
+st_go r1; st_is "사이드카의 무효 승인은 승인 무효" "판정 승인 무효" "화면 list" "근거 사이드카"
+st_sidecar '검토 통과'; st_rec r1 'S2P#1.md' "$UH" "$SB"; st_ans r1 'S2P#1.md' 승인
+st_go r1; st_is "발행되지 않은 시안은 연쇄를 읽지 않는다" "판정 승인 없음" "화면 없음"
+
+# The table of canvas URL against screen bundle.
+st_sidecar 발행됨
+# st_tab <url> <bundle> <option> [<attachment>] — one answer in one run.
+st_tab() { st_reset; st_run r1; st_rec r1 'S2P#1.md' "$1" "$2"; st_ans r1 'S2P#1.md' "$3" "${4:-}"; st_go r1; }
+st_tab "$UX" "$SB" 승인; st_is "URL 이 달라도 묶음이 같으면 승인이 선다" "판정 이월 승인" "화면 home, list"
+st_tab "$UH" "$SO" 승인; st_is "URL 이 겹치고 묶음이 다르면 승인 무효" "판정 승인 무효" "화면 home, list" "근거 런 r1 기록 S2P#1.md"
+st_tab "$UX" "$SO" 승인; st_is "옛 시안의 승인은 무시한다" "판정 승인 없음"
+st_tab "$UH" - 승인; st_is "묶음 값이 없으면 모름" "판정 모름" "화면 home, list"
+st_tab - - 승인; st_is "URL 과 묶음 값이 모두 없으면 모름" "판정 모름"
+st_tab "$UH" "$SO" '수정 요청' '색을 바꾼다'; st_reqs "묶음이 달라도 URL 이 겹치면 요청이 선다" "요청 home · 런 r1 · S2P#1.md · 색을 바꾼다
+요청 list · 런 r1 · S2P#1.md · 색을 바꾼다"
+st_tab "$UX" "$SB" '수정 요청' '색을 바꾼다'; st_reqs "캔버스만 옮긴 시안의 요청은 선다" "요청 home · 런 r1 · S2P#1.md · 색을 바꾼다
+요청 list · 런 r1 · S2P#1.md · 색을 바꾼다"
+st_not "선 요청은 이어받지 못했다고 하지 않는다" '이어받지 못했다'
+# A canvas move and a screen change after the answer leave a record like one of
+# an earlier design: no request line, but the reason names what was left out.
+LOST='에 남긴 수정 요청은 이어받지 못했다 — 기록의 캔버스 URL 과 화면 묶음 값이 지금 시안과 다르다'
+st_tab "$UX" "$SO" '수정 요청' '색을 바꾼다'; st_reqs "옛 시안의 요청은 내지 않는다" ''
+st_is "URL 과 묶음이 모두 바뀌어 빠진 요청을 까닭이 적는다" "판정 승인 없음" "까닭 런 r1 의 기록 S2P#1.md 이 화면 home, list ${LOST}"
+st_tab "$UX" "$SO" 승인; st_not "옛 시안의 승인은 빠진 요청이 아니다" '까닭'
+st_tab "$UX" "$SO" 거부; st_not "옛 시안의 거부는 빠진 요청이 아니다" '까닭'
+st_reset; st_run r1; st_rec r1 'S2P#1.md' "$UX" "$SO"
+st_ans r1 'S2P#1.md' '화면별 판정' '## 화면 판정
+- 화면 home — 승인
+- 화면 list — 수정 요청
+  - 간격을 넓힌다' 'home:승인,list:수정 요청'
+st_go r1; st_is "화면별 판정에서는 수정 요청을 받은 화면만 적는다" "까닭 런 r1 의 기록 S2P#1.md 이 화면 list ${LOST}"
+printf '\n### 이어받은 수정 요청\n- list · 런 r1 · S2P#1.md · 간격을 넓힌다\n' >> "$RSC"
+st_go r1; st_not "블록에 이미 있는 요청은 빠졌다고 하지 않는다" '까닭'
+st_ans r1 'S2P#1.md' '옛 코멘트 없이 수정' '간격을 넓힌다'
+st_go r1; st_is "블록에 없는 화면의 요청만 적는다" "까닭 런 r1 의 기록 S2P#1.md 이 화면 home ${LOST}"
+st_sidecar 발행됨
+st_tab - - '수정 요청'; st_reqs "대조할 값이 없는 요청은 서고 첨부가 없으면 첨부 없음" "요청 home · 런 r1 · S2P#1.md · 첨부 없음
+요청 list · 런 r1 · S2P#1.md · 첨부 없음"
+st_sidecar 발행됨 '(미발행)' '(미발행)'
+st_tab '(미발행)' "$SO" 승인; st_is "사이드카 URL 이 모두 (미발행) 이면 겹치지 않는다" "판정 승인 없음"
+st_sidecar 발행됨
+
+# Later answers over earlier ones.
+# st_two <option> <url> <bundle> [<field>] [<attachment>] — run r1 approves, r2 answers so.
+st_two() {
+  st_reset; st_run r1; st_run r2 r1
+  st_rec r1 'S2P#1.md' "$UH" "$SB"; st_ans r1 'S2P#1.md' 승인
+  st_rec r2 'S2P#4.md' "$2" "$3"; st_ans r2 'S2P#4.md' "$1" "${5:-}" "${4:-}"
+  st_go r2
+}
+st_two 거부 "$UH" "$SO"; st_is "뒤 런의 거부가 앞 승인을 가린다" "판정 승인 없음"; st_reqs "거부는 요청을 내지 않는다" ''
+st_two '수정 요청' "$UH" "$SO"; st_is "뒤 런의 수정 요청이 앞 승인을 가린다" "판정 승인 없음"
+st_two 거부 "$UX" "$SO"; st_is "옛 시안의 거부는 앞 승인을 가리지 않는다" "판정 이월 승인" "근거 런 r1 기록 S2P#1.md"
+st_two 거부 - -; st_is "대조할 값이 없는 거부는 앞 승인을 가리지 않는다" "판정 이월 승인"
+st_two 승인 "$UX" "$SO"; st_is "옛 시안의 답보다 앞선 답이 선다" "판정 이월 승인" "근거 런 r1 기록 S2P#1.md"
+st_two 거부 "$UH" "$SB" 'home:거부,list:거부'; st_is "묶음이 같은 거부도 가린다" "판정 승인 없음"
+st_two 거부 "$UH" "$SB" 'home:거부,list:수정 요청' '화면 list: 여백을 줄인다'
+st_reqs "거부 답이 다른 화면에 준 수정 요청은 그 화면의 요청이다" "요청 list · 런 r2 · S2P#4.md · 여백을 줄인다"
+st_two '디자인 시스템 다시 열기' "$UH" "$SB"; st_is "디자인 시스템 다시 열기는 승인도 요청도 아니다" "판정 이월 승인"
+
+# Requests: oldest first, applied or not, an imported copy once under its source.
+st_reset; st_run r1; st_run r2 r1; st_run r3 r2
+st_rec r1 'S2P#1.md' "$UH" "$SO"; st_ans r1 'S2P#1.md' '수정 요청' '첫 요청'
+st_rec r1 'S2P#2.md' "$UH" "$SO" home '시각-판정 — 수정 1회'; st_ans r1 'S2P#2.md' '수정 요청' '버린 답' 'home:수정 요청'
+st_ans r1 'S2P#2.md' '수정 요청' '- 둘째 요청
+화면 list: 목록만 고친다
+## 첨부 결정
+- 후보
+문서대로 둠' 'home:수정 요청,list:수정 요청'
+st_rec r2 'S2P#1.md' "$UH" "$SO" home; cp "$SR/r1/halt/S2P#2.md" "$SR/r2/halt/S2P#1.md"
+st_ans r2 'S2P#1.md' '수정 요청' "$(cat "$SR/r1/halt/S2P#2.answer.md")" 'home:수정 요청,list:수정 요청' '출처 런=r1 | 출처 기록=r1/halt/S2P#2.md'
+st_rec r3 'S2P#1.md' "$UH" "$SB"; st_ans r3 'S2P#1.md' 승인
+printf '%s\n' '- 옛 코멘트 하나' '  이어짐' '' '문단 둘' > "$T/oc"; mkdir -p "$RR/docs/visual-move"
+cp "$T/oc" "$RR/docs/visual-move/docs-reuse.코멘트.home.txt"
+echo '- list · 이전 x' > "$RR/docs/visual-move/docs-reuse.못읽음.list.txt"
+st_go r3
+st_is "꼬리가 붙은 스텝도 세고 뒤 승인이 선다" "판정 이월 승인" "화면 home, list" "근거 런 r3 기록 S2P#1.md"
+st_reqs "옛 코멘트가 먼저, 그 뒤로 승인한 화면의 앞 요청까지 오래된 순서로 한 번씩 낸다" "요청 home · 옛 코멘트 · docs-reuse.코멘트.home.txt · 옛 코멘트 하나 이어짐
+요청 home · 옛 코멘트 · docs-reuse.코멘트.home.txt · 문단 둘
+요청 list · 옛 코멘트 · docs-reuse.못읽음.list.txt · 읽지 못함
+요청 home · 런 r1 · S2P#1.md · 첫 요청
+요청 list · 런 r1 · S2P#1.md · 첫 요청
+요청 home · 런 r1 · S2P#2.md · 둘째 요청
+요청 list · 런 r1 · S2P#2.md · 목록만 고친다"
+[ -f "$RR/docs/visual-move/docs-reuse.코멘트.home.txt" ] && [ -f "$RR/docs/visual-move/docs-reuse.못읽음.list.txt" ] \
+  && pass "approval-standing: 사본과 표지를 지우지 않는다" || fail "approval-standing 이 사본이나 표지를 지웠다"
+rm -rf "$RR/docs/visual-move"
+mv "$SR/r1/halt/S2P#1.md" "$T/rec.save"
+st_go r3; st_is "모든 화면의 답이 정해진 뒤 읽지 못한 기록은 까닭에만 나온다" "판정 이월 승인"
+grep -q '^까닭 .*S2P#1.md' <<< "$out" && pass "approval-standing: 그 기록을 까닭이 적는다" || fail "approval-standing 까닭 기록 = ${out}"
+st_tab "$UH" "$SB" 승인
+st_rec r1 'S2P#3.md' "$UH" "$SB" 'home, list'; st_ans r1 'S2P#3.md' '옛 코멘트 없이 수정' '머리를 줄인다
+화면 extra: 푸터를 고친다' 'extra:수정 요청'
+st_go r1
+st_is "옛 코멘트 없이 수정은 앞 승인을 가린다" "판정 승인 없음"
+st_reqs "옛 코멘트 없이 수정은 필드가 있어도 대상 화면 전체의 요청이다" "요청 home · 런 r1 · S2P#3.md · 머리를 줄인다
+요청 list · 런 r1 · S2P#3.md · 머리를 줄인다
+요청 extra · 런 r1 · S2P#3.md · 푸터를 고친다"
+
+# What cannot be read.
+st_tab "$UH" "$SB" 승인; printf '\n끝에 붙인 줄\n' >> "$SR/r1/halt/S2P#1.md"
+st_go r1; st_is "답한 뒤 바뀐 기록은 모름" "판정 모름" "화면 home, list"
+st_tab "$UH" "$SB" 승인 '첨부'; printf '바뀜\n' > "$SR/r1/halt/S2P#1.answer.md"
+st_go r1; st_is "첨부가 바뀌면 모름" "판정 모름"
+st_tab "$UH" "$SB" 승인; rm "$SR/r1/halt/S2P#1.md"
+st_go r1; st_is "기록이 없으면 모름" "판정 모름"
+st_tab "$UH" "$SB" '다시 발행'; rm "$SR/r1/halt/S2P#1.md"
+st_go r1; st_is "화면 판정이 아닌 답의 기록이 없는 것은 모름이 아니다" "판정 승인 없음"
+st_tab "$UH" "$SB" 승인; st_rec r1 'S2P#1.md' "$UH" "$SB" 'home, list' 금지-후보
+st_go r1; st_is "다른 스텝의 승인은 세지 않는다" "판정 승인 없음"
+st_reset; st_run r1; st_run r2 r1; rm "$SL/r1.md"
+st_go r2; st_is "앞 런의 원장이 없으면 모름" "판정 모름" "화면 home, list" "근거 없음"
+st_reset; st_run r2 r1
+st_go r2; st_is "앞 런이 통째로 없으면 모름" "판정 모름"
+st_reset; st_run r1 r2; st_run r2 r1
+st_go r2; st_is "연쇄가 순환하면 모름" "판정 모름"
+grep -q '^까닭 .*순환' <<< "$out" && pass "approval-standing: 순환을 까닭이 적는다" || fail "approval-standing 순환 까닭 = ${out}"
+st_reset; st_run r1; st_run r2 r1 /x/docs/other.md; st_run r3 r2
+st_rec r1 'S2P#1.md' "$UH" "$SB" home; st_ans r1 'S2P#1.md' 승인
+st_rec r2 'S2P#1.md' "$UH" "$SB"; st_ans r2 'S2P#1.md' 거부
+st_go r3; st_is "설계 문서가 다른 앞 런의 답은 건너뛰고 더 올라간다" "판정 이월 승인" "화면 home" "근거 런 r1 기록 S2P#1.md"
+sed 's/답한 주체=사람/답한 주체=좌석/' "$SL/r1.md" > "$T/st.led" && mv "$T/st.led" "$SL/r1.md"
+st_go r3; st_is "사람의 답만 센다" "판정 승인 없음"
+for args in "" "$RDOC" "$RDOC --run-dir $SR/r3 --ledger $SL/r3.md"; do
+  rc=0
+  # shellcheck disable=SC2086
+  bash "$CHECK" approval-standing $args > /dev/null 2>&1 || rc=$?
+  [ "$rc" = 2 ] && pass "approval-standing: 모자란 인자는 2" || fail "approval-standing 인자 「${args}」 = ${rc}"
+done
+rc=0; bash "$CHECK" approval-standing "$T/nope.md" --run-dir "$SR/r3" --ledger "$SL/r3.md" --manifest "$SL/r3.plan.md" > /dev/null 2>&1 || rc=$?
+[ "$rc" = 2 ] && pass "approval-standing: 읽을 수 없는 설계 문서는 2" || fail "approval-standing 문서 없음 = ${rc}"
+
+# ac_case <label> <url> <bundle> <want rc> <want prefix>
+st_reset; st_run r1
+ac_case() {
+  local rc=0 out
+  st_rec r1 'S2P#1.md' "$2" "$3"
+  out=$(bash "$CHECK" answer-current "$RDOC" --record "$SR/r1/halt/S2P#1.md" 2>&1) || rc=$?
+  case "$rc $out" in "$4 $5"*) pass "answer-current: $1" ;; *) fail "answer-current $1 = ${rc} ${out}" ;; esac
+}
+ac_case "URL 이 겹치고 묶음이 같다" "$UH" "$SB" 0 "지금 시안"
+ac_case "URL 이 다르고 묶음이 같다" "$UX" "$SB" 0 "지금 시안"
+ac_case "URL 이 겹치고 묶음이 다르다" "$UH" "$SO" 0 "지금 시안"
+ac_case "URL 이 다르고 묶음이 다르다" "$UX" "$SO" 1 "옛 시안 — "
+ac_case "묶음 값이 없다" "$UX" - 0 "가릴 수 없음 — "
+mv "$RSC" "$T/st.keep"
+ac_case "사이드카가 없다" "$UX" "$SO" 0 "가릴 수 없음 — "
+mv "$T/st.keep" "$RSC"
+st_sidecar '검토 통과' '(미발행)' '(미발행)'
+ac_case "발행 전인 새 시안에 옛 시안의 답" "$UH" "$SO" 1 "옛 시안 — "
+rc=0; bash "$CHECK" answer-current "$RDOC" > /dev/null 2>&1 || rc=$?
+[ "$rc" = 2 ] && pass "answer-current: --record 가 없으면 2" || fail "answer-current 인자 없음 = ${rc}"
+
+# --- reuse: the binding text after another failure -----------------------------
+# A record or design system that differs is still the first line; the lines the
+# document changed follow it.
+RBAD="rec=docs/x.md (sha256 $SO)"
+# rl_case <label> <field> <text after the first line>
+rl_case() {
+  local rc=0 out
+  write_reuse 발행됨 "$2"
+  sed "s/^\(\*\*설계 문서 구속 다이제스트\*\*: \).*/\1$P0/" "$RSC" > "$T/st.sc" && mv "$T/st.sc" "$RSC"
+  [ -z "${4:-}" ] || printf '\n### 설계 문서 어긋남\n%s\n' "$4" >> "$RSC"
+  out=$(bash "$CHECK" reuse "$RDOC" --record "$REC" 2>&1) || rc=$?
+  case "$rc $(printf '%s\n' "$out" | sed -n 1p)" in
+    '1 재사용 불가 — 기록의 sha256 이 다르다'*|'1 재사용 불가 — 디자인 시스템 sha256 이 다르다'*) ;;
+    *) fail "reuse 뒤 줄 $1 = ${rc} ${out}"; return ;;
+  esac
+  case "$(printf '%s\n' "$out" | sed 1d)" in "$3"*) pass "reuse: $1" ;; *) fail "reuse 뒤 줄 $1 = ${out}" ;; esac
+}
+printf '%s\n' "$TRBASE" > "$RDOC"
+rl_case "기록이 다르고 문서가 같으면 바뀐 줄 없음" "$RBAD" "바뀐 줄 없음"
+rl_case "디자인 시스템이 다르고 문서가 같으면 바뀐 줄 없음" "sys=$SO" "바뀐 줄 없음"
+mv "$RCOPY" "$T/copy.save"
+rl_case "문서가 같으면 사본이 없어도 바뀐 줄 없음" "$RBAD" "바뀐 줄 없음"
+printf '%s\n' "$TRBASE" | sed 's/^둘째 줄$/둘째 줄 바뀜/' > "$RDOC"
+rl_case "기록이 다르고 사본이 없으면 비교 기준 없음" "$RBAD" "바뀐 줄 비교 기준 없음 — 구속 문면 사본 없음"
+mv "$T/copy.save" "$RCOPY"
+rl_case "기록이 달라도 바뀐 줄과 목록을 낸다" "$RBAD" "바뀐 줄 +1줄 -1줄
++ 둘째 줄 바뀜
+- 둘째 줄"
+tr_doc '설명 글 — 승인 화면대로 카드 목록을 보인다.'
+rl_case "기록이 다르고 옮겨 적기면 그 줄 수를 낸다" "$RBAD" "바뀐 줄 옮겨 적기 1줄" "- home · 합의된 아키텍처 · 「(없음)」 → 「카드 목록을 보인다」"
 cp "$T/rdoc.keep" "$RDOC"
 rm -rf "$RR/docs/visual/binding"
 write_reuse 발행됨

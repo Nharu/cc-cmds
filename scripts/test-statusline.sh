@@ -239,6 +239,12 @@ fi
 # stub reaches, so there the comparison is not run and says so once. python3 is
 # a stub that writes its arguments, so a miss on the fast path, whose direct
 # path would start `ensure`, starts nothing.
+#
+# TWO SWITCHES THE OBSERVER CASES (OB7) USE, both absent everywhere else. With
+# `OB_DATE_ONCE` naming a file that exists, the first fixed clock reading is five
+# seconds early and removes the file. `OB_STUB=slow` makes python3 a start that
+# hangs: it writes its arguments and its pid, lets go of descriptor 9 — the one
+# `ob_settled` waits on — and sleeps. `OB_STUB=fail` makes it a start that fails.
 SLCMP_BIN="$WORK/slcmp-bin"; SLCMP_PSC="$WORK/slcmp-ps"
 SLCMP_N="$WORK/slcmp.n"; SLCMP_D="$WORK/slcmp.dormant"; SLCMP_X="$WORK/slcmp.nofacts"
 SLCMP_PY="$WORK/slcmp.python3"; SLCMP_BAD="$WORK/slcmp.bad"
@@ -247,6 +253,9 @@ SLCMP_REAL_DATE=$(command -v date); SLCMP_REAL_PS=$(command -v ps)
 cat > "$SLCMP_BIN/date" <<STUB
 #!/bin/sh
 if [ "\$#" -eq 2 ] && [ "\$1" = "-u" ] && [ "\$2" = "+%s" ] && [ -n "\${SLCMP_NOW:-}" ]; then
+  if [ -n "\${OB_DATE_ONCE:-}" ] && [ -e "\$OB_DATE_ONCE" ]; then
+    rm -f "\$OB_DATE_ONCE"; echo \$((SLCMP_NOW - 5)); exit 0
+  fi
   printf '%s\n' "\$SLCMP_NOW"; exit 0
 fi
 exec "$SLCMP_REAL_DATE" "\$@"
@@ -263,6 +272,10 @@ STUB
 cat > "$SLCMP_BIN/python3" <<STUB
 #!/bin/sh
 printf '%s\n' "\$*" >> "$SLCMP_PY"
+case "\${OB_STUB:-}" in
+  slow) echo "\$\$" >> "$SLCMP_PY.pids"; exec 9>&-; exec sleep 600 ;;
+  fail) exit 1 ;;
+esac
 exit 0
 STUB
 chmod +x "$SLCMP_BIN/date" "$SLCMP_BIN/ps" "$SLCMP_BIN/python3"
@@ -3450,9 +3463,9 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# OB1-OB9. The observer: the comparison's count, the missing-observer mark,
-# when `ensure` is started, the call from the pane, and the fast path's
-# processes
+# OB1-OB7. The observer: the comparison's count, the missing-observer mark,
+# when `ensure` is started, the call from the pane, the fast path's processes,
+# and the one start per 30 seconds
 # ---------------------------------------------------------------------------
 if [ "$SLCMP_ON" = 1 ]; then
   slcmp_n=$(wc -l < "$SLCMP_N" | tr -d ' ')
@@ -3477,7 +3490,7 @@ fx_segment S1 실행중
 fx_heartbeat 0 5
 OB_PROTO="$FX_RUN_DIR/plugin/cc-cmds/orchestrator/observer-protocol"
 mkdir -p "${OB_PROTO%/*}"; printf '1\n' > "$OB_PROTO"
-obr() { fx_statusline_stdin sess-ob | env -u CI -u CC_CMDS_OBSERVER "$@" PATH="$SLCMP_BIN:$PATH" bash "$SL" 2>/dev/null; }
+obr() { fx_statusline_stdin sess-ob | env -u CI -u CC_CMDS_OBSERVER -u CC_PIPELINE_SEGMENT -u CC_PIPELINE_STAGE_ID "$@" PATH="$SLCMP_BIN:$PATH" bash "$SL" 2>/dev/null; }
 ob_fresh() { mkdir -p "$OBD"; date -u +%s > "$OBD/ensure.at"; }
 ob_calls() { grep -c 'ensure --sl-session sess-ob ' "$SLCMP_PY" 2>/dev/null || true; }
 ob_calls_at_least() { [ "$(ob_calls)" -ge "$1" ]; }
@@ -3515,8 +3528,8 @@ else
 fi
 rm -f "$OBD/observer.pid" "$OBD/heartbeat"
 
-# `ensure` at most every 30 seconds, by the epoch in `ensure.at`, which the real
-# `ensure` writes and this stub does not.
+# `ensure` at most every 30 seconds, by the epoch in `ensure.at`, which the shell
+# that takes the turn writes before it starts anything.
 : > "$SLCMP_PY"; ob_fresh
 obr >/dev/null; obr >/dev/null; sleep 0.5
 check "OB3 ensure.at 이 방금이면 두 번 그려도 ensure 를 띄우지 않는다" "$(ob_calls)" 0
@@ -3543,6 +3556,137 @@ check "OB4 패널이 부른 상태줄은 등록하지 않는다 (ensure.at 없�
 hasnt "OB4 패널이 부른 상태줄의 줄에는 표지가 없다" "$ob_pf" "$MARK"
 check "OB4 CC_SL_PANE_FIELDS 는 등록 인자에 실리지 않는다" \
   "$(grep -c 'PANE_FIELDS' "$SLCMP_PY" 2>/dev/null || true)" 0
+
+# OB7. ONE START PER 30 SECONDS ON THE WHOLE MACHINE, however slow python3 is
+# to come up and however many sessions draw at once. The stub never writes
+# `ensure.at`, so a start that relied on python3 to record itself is repeated by
+# every draw here.
+#
+# COUNTED WHEN EVERYTHING HAS SETTLED, NOT AFTER A NAP. `ob_settled` hands
+# descriptor 9 of a command substitution to the draws; their background shells
+# inherit it, and the substitution ends when the last holder is gone. A stub
+# that sleeps closes it first.
+#
+# THE CLOCK STANDS STILL at the epoch `ob_at` took. On a loaded host ten draws
+# can take more than 30 seconds, and a second start is then correct. The `date`
+# stub answers that epoch, and where `/bin/bash` is 3.2 the draws run under it
+# and read no other clock. A later bash reads `EPOCHSECONDS` first, so there
+# `BASH_ENV` names a file that unsets it, which makes it an ordinary variable,
+# and gives it the same epoch.
+ob_settled() { local _s; _s=$( "$@" 9>&1 >/dev/null ); }
+OB_BASH=bash; OB_CLOCK="$WORK/ob-clock"
+[ "$SLCMP_ON" = 1 ] && { OB_BASH=/bin/bash; OB_CLOCK=""; }
+obs() {
+  # obs <sid> [env(1) assignments...] — one draw of that session.
+  local s="$1"; shift
+  [ -z "$OB_CLOCK" ] || printf 'unset EPOCHSECONDS; EPOCHSECONDS=%s\n' "$OB_NOW" > "$OB_CLOCK.$s"
+  fx_statusline_stdin "$s" | env -u CI -u CC_CMDS_OBSERVER -u CC_PIPELINE_SEGMENT -u CC_PIPELINE_STAGE_ID "$@" SLCMP_NOW="$OB_NOW" BASH_ENV="${OB_CLOCK:+$OB_CLOCK.$s}" PATH="$SLCMP_BIN:$PATH" "$OB_BASH" "$SL" 2>/dev/null
+}
+ob_starts() { grep -c 'observer.py ensure --sl-session ' "$SLCMP_PY" 2>/dev/null || true; }
+ob_claims() { ls -A "$OBD" 2>/dev/null | grep -c '^ensure\.turn\.' || true; }
+ob_at() {
+  # ob_at <age> — a clean slate with `ensure.at` that many seconds old. Sets
+  # OB_NOW and OB_AT.
+  mkdir -p "$OBD"; rm -f "$OBD"/ensure.*; : > "$SLCMP_PY"
+  OB_NOW=$(date -u +%s); OB_AT=$((OB_NOW - $1)); printf '%d\n' "$OB_AT" > "$OBD/ensure.at"
+}
+ob_reap_slow() {
+  FX_PIDS="${FX_PIDS:-}$(tr '\n' ' ' < "$SLCMP_PY.pids" 2>/dev/null)"
+  fx_reap; : > "$SLCMP_PY.pids"
+}
+OB_SIDS="sess-ob1 sess-ob2 sess-ob3 sess-ob4 sess-ob5"
+for s in $OB_SIDS; do fx_session_index "$s" run-ob; done
+ob_in_turn() { local s; for s in $OB_SIDS; do obs "$s" "$@"; done; }
+ob_together() { local s; for s in $OB_SIDS; do obs "$s" "$@" & done; wait; }
+
+ob_at 31
+ob_settled ob_in_turn OB_STUB=slow; ob_settled ob_in_turn OB_STUB=slow
+check "OB7 python3 기동이 느려도 다섯 세션이 두 번씩 그려 ensure 는 한 번이다" "$(ob_starts)" 1
+ob_reap_slow
+
+ob_rounds=""
+for r in 1 2 3 4 5 6 7 8; do
+  ob_at 31; ob_settled ob_together; ob_rounds="$ob_rounds$(ob_starts)/$(ob_claims) "
+done
+check "OB7 다섯 세션이 함께 그려도 라운드마다 기동 1·남은 표시 0" "$ob_rounds" "1/0 1/0 1/0 1/0 1/0 1/0 1/0 1/0 "
+
+ob_at 31
+ob_settled obs sess-ob1 OB_STUB=fail
+check "OB7 기동이 실패해도 한 번 띄운 것으로 센다" "$(ob_starts)" 1
+ob_settled obs sess-ob2 OB_STUB=fail
+check "OB7 실패한 뒤 바로 다시 그려도 늘지 않는다" "$(ob_starts)" 1
+# lint-test-clock: disable=clock-margin the draws read the fixed epoch OB_NOW
+printf '%d\n' $((OB_NOW - 31)) > "$OBD/ensure.at"
+ob_settled obs sess-ob3 OB_STUB=fail
+check "OB7 실패하고 30초가 지나면 다시 띄운다" "$(ob_starts)" 2
+
+# A claim left behind. `ensure.at` is aged to the middle of a window, so the
+# draw stays in the window the names below count from.
+# lint-test-clock: disable=clock-margin the draws read the fixed epoch OB_NOW
+ob_at 45; printf '%d\n' $((OB_NOW - 5)) > "$OBD/ensure.turn.$OB_AT.1"
+ob_settled obs sess-ob1
+check "OB7 같은 창에 5초 된 표시가 있으면 띄우지 않는다" "$(ob_starts)/$(ob_claims)" 0/1
+# lint-test-clock: disable=clock-margin the draws read the fixed epoch OB_NOW
+ob_at 45; printf '%d\n' $((OB_NOW - 5)) > "$OBD/ensure.turn.$OB_AT.0"
+ob_settled obs sess-ob1
+check "OB7 옆 창에 5초 된 표시가 있으면 띄우지 않고 제 표시를 거둔다" "$(ob_starts)/$(ob_claims)" 0/1
+# lint-test-clock: disable=clock-margin the draws read the fixed epoch OB_NOW
+ob_at 45; printf '%d\n' $((OB_NOW - 31)) > "$OBD/ensure.turn.$OB_AT.0"
+ob_settled obs sess-ob1
+check "OB7 31초 묵은 표시는 넘겨받아 띄우고 표시가 남지 않는다" "$(ob_starts)/$(ob_claims)" 1/0
+ob_at 75; : > "$OBD/ensure.turn.$OB_AT.1"
+ob_settled obs sess-ob1
+check "OB7 바로 앞 창의 빈 표시가 있으면 띄우지 않는다" "$(ob_starts)/$(ob_claims)" 0/1
+ob_at 75; : > "$OBD/ensure.turn.$OB_AT.0"
+ob_settled obs sess-ob1
+check "OB7 두 창 앞의 빈 표시는 넘겨받아 띄운다" "$(ob_starts)/$(ob_claims)" 1/0
+
+# The draw reads its clock first; another session's turn lands before it looks
+# at `ensure.at`, which then lies in this draw's future.
+if [ "$SLCMP_ON" = 1 ]; then
+  ob_at 0; : > "$WORK/ob-date-once"
+  ob_settled obs sess-ob1 OB_DATE_ONCE="$WORK/ob-date-once"
+  check "OB7 이른 시각을 실제로 읽었다 (전제)" "$([ -e "$WORK/ob-date-once" ] && echo 아니오 || echo 예)" 예
+  check "OB7 그리는 사이에 쓰인 ensure.at 은 미래로 보여도 띄우지 않는다" "$(ob_starts)" 0
+  check "OB7 그때 ensure.at 은 바뀌지 않는다" "$(cat "$OBD/ensure.at")" "$OB_AT"
+else
+  skip "OB7 그리는 사이에 쓰인 ensure.at" "/bin/bash 가 3.2 가 아니라 첫 시계 읽기만 이르게 할 수 없다"
+fi
+
+for v in CC_PIPELINE_SEGMENT CC_PIPELINE_STAGE_ID; do
+  ob_at 31
+  ob_settled obs sess-ob1 "$v=S1"
+  check "OB7 $v 가 있으면 띄우지 않고 차례도 쓰지 않는다" \
+    "$(ob_starts)/$(ob_claims)/$(cat "$OBD/ensure.at")" "0/0/$OB_AT"
+done
+
+# A draw whose turn has not come spends no `mkdir`, `mv` or `rm`. The stubs
+# record their name and run the real command, so the control below is a real turn.
+OBW="$WORK/ob-write-bin"; OBWLOG="$WORK/ob-write.log"; mkdir -p "$OBW"
+for c in mkdir mv rm; do
+  printf '#!/bin/sh\necho "%s" >> "%s"\nexec "%s" "$@"\n' "$c" "$OBWLOG" "$(command -v "$c")" > "$OBW/$c"
+  chmod +x "$OBW/$c"
+done
+ob_at 0; : > "$OBWLOG"; ob_ls=$(ls -A "$OBD")
+PATH="$OBW:$PATH" ob_settled obs sess-ob1
+check "OB7 차례가 아닌 그리기는 mkdir·mv·rm 을 부르지 않는다" "$(tr '\n' ' ' < "$OBWLOG")" ""
+check "OB7 차례가 아닌 그리기는 관측기 디렉터리를 바꾸지 않는다" \
+  "$(ls -A "$OBD") $(cat "$OBD/ensure.at")" "$ob_ls $OB_AT"
+ob_at 31; : > "$OBWLOG"
+PATH="$OBW:$PATH" ob_settled obs sess-ob1
+check "OB7 차례를 얻은 그리기는 mv 하나만 부른다 (대조)" "$(tr '\n' ' ' < "$OBWLOG")" "mv "
+
+# A checkout without `observer-turn.sh`; with it, the same copy starts one.
+OBCP="$WORK/ob-copy"; mkdir -p "$OBCP"
+cp "$SL" "$LIVENESS" "${SL%/*}/display-tz.sh" "${SL%/*}/observer.py" "$OBCP/"
+ob_at 31
+has "OB7 observer-turn.sh 가 없어도 줄을 그린다" "$(SL="$OBCP/statusline.sh" obs sess-ob1)" "run-ob"
+SL="$OBCP/statusline.sh" ob_settled obs sess-ob1
+check "OB7 observer-turn.sh 가 없으면 띄우지 않는다" "$(ob_starts)" 0
+cp "${SL%/*}/observer-turn.sh" "$OBCP/"
+SL="$OBCP/statusline.sh" ob_settled obs sess-ob1
+check "OB7 같은 사본에 observer-turn.sh 를 더하면 띄운다 (대조)" "$(ob_starts)" 1
+rm -f "$OBD"/ensure.*; : > "$SLCMP_PY"
 
 # R1. Under a bash 5 the fast path starts no process: PATH is a directory of
 # stubs that write their own name, and a command not among them is a `command
