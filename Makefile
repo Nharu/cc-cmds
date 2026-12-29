@@ -627,6 +627,7 @@ ORCH_TESTS := \
 	scripts/test-fleet-census.sh \
 	scripts/test-fleet-close.sh \
 	scripts/test-stale-run-cleanup.sh \
+	scripts/test-pins.sh \
 	scripts/test-dashboard.sh \
 	scripts/test-dashboard-screen.sh \
 	scripts/test-dashboard-browser.sh \
@@ -657,6 +658,7 @@ ORCH_TESTS := \
 	scripts/test-meta-invariants.sh \
 	scripts/test-local-bundle.sh \
 	scripts/test-ci-signature.sh \
+	scripts/test-ci-budget.sh \
 	scripts/test-repair.sh \
 	scripts/test-host-queue.sh \
 	scripts/test-spot.sh \

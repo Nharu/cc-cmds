@@ -713,6 +713,11 @@ die() { GATE_DIE_TEXT="$*"; printf '%s [run][stop] %s\n' "$(now_iso)" "$*" >&2; 
 # emitter because the join requires the emitter's seat guard.
 # shellcheck source=/dev/null
 . "$GATE_DIR/session-adopt.sh"
+# The account's CI job budget and the queue of segment pushes held under it.
+# Sourced after the two files above because it takes the shared per-file lock
+# and the repository's one reading of whether a pid exists from them.
+# shellcheck source=/dev/null
+. "$GATE_DIR/ci-budget.sh"
 # The lineage cutter. A dispatched stage's supervisor must outlive the routing
 # session that dispatched it, and the harness reaps a session's background work
 # by walking `ppid` — so the supervisor is started by a double fork that leaves
@@ -810,9 +815,13 @@ gate_attention_root() {  # gate_attention_root — print the spool root, or noth
 # ended banner in `gate_shift_return_banner` — called by a shift's return and by
 # a relay's hand-back of a run that closed while it waited — was added later and
 # still reaches the one predicate its siblings already use.
+#
+# THE ALIAS ANSWERS THE BANNER QUESTION AND NO OTHER. `cc_caller_may_banner` also
+# passes the fleet's executor for a run a person queued. A record only the seat
+# may write asks `cc_caller_is_router` itself.
 # ---------------------------------------------------------------------------
 gate_may_raise_banner() {
-  cc_caller_is_router
+  cc_caller_may_banner
 }
 
 # ---------------------------------------------------------------------------
@@ -5343,7 +5352,7 @@ gate_park_repair_line() {
     # start a deploy, or whether the run is this head's, is a fact of the
     # repository and of GitHub, and a `사전 인가` row would only hide it.
     재실행배포트리거/*)
-      msg="repair: a rerun of this run may start a deploy (a deploy-trigger identifier, a base-branch workflow triggered by workflow_run/check_suite/check_run/status, or an environment or reusable workflow in the run's file) — a person reruns it on GitHub and answers the segment's \`도달 거부\` halt with \`재시도\`, and the next rerun act records it as this head's round — or a new commit moves the head" ;;
+      msg="repair: a rerun of this run may start a deploy (a deploy-trigger identifier, a base-branch workflow triggered by workflow_run/check_suite/check_run/status, or an environment, a reusable workflow or a deployment API call in the run's file) — a person reruns it on GitHub and answers the segment's \`도달 거부\` halt with \`재시도\`, and the next rerun act records it as this head's round — or a new commit moves the head" ;;
     재실행대상미상/no-fail)
       msg="repair: an answer asked for this head's whole failing run again, but the pull request shows no failing check now, so nothing was rerun and the answer is spent — a person reads the checks screen on GitHub: once the poller records a pass on this head the segment moves on, unless a label round of this head is still open, where the label act asks again; otherwise move the head with a new commit or put the segment down" ;;
     재실행대상미상/*)
@@ -5360,7 +5369,7 @@ gate_park_repair_line() {
     라벨새실행없음/*)
       msg="repair: the failing check's workflow does not start on a \`labeled\` event (or its trigger could not be read), so a label would start no new run — a person labels and reruns it on GitHub, or the target's workflow is changed to run on labeled events first — or a person labels it on GitHub and answers the segment's \`도달 거부\` halt with \`재시도\`, and the next shift reruns this head's whole failing run" ;;
     라벨배포트리거/*)
-      msg="repair: a label on this pull request may wake a workflow that deploys (a deploy-trigger identifier, a workflow file with an environment or a reusable workflow that a label event starts, or a base-branch workflow triggered by workflow_run/check_suite/check_run/status) — a person labels it on GitHub, or answers the segment's \`도달 거부\` halt with \`재시도\`, and the next shift reruns this head's whole failing run" ;;
+      msg="repair: a label on this pull request may wake a workflow that deploys (a deploy-trigger identifier, a workflow file with an environment, a reusable workflow or a deployment API call that a label event starts, or a base-branch workflow triggered by workflow_run/check_suite/check_run/status) — a person labels it on GitHub, or answers the segment's \`도달 거부\` halt with \`재시도\`, and the next shift reruns this head's whole failing run" ;;
     라벨이미있음/*)
       msg="repair: the acknowledged label is already on the pull request and the check still fails, so labelling again starts nothing — a person reads the check's output; the failure is not the one the label answers — or answers the segment's \`도달 거부\` halt with \`재시도\`, and the next shift reruns this head's whole failing run" ;;
     라벨요청실패/open)
@@ -8566,7 +8575,7 @@ surface_of_argv0() {
       esac ;;
     visual-check.sh)
       case "${1:-}" in
-        scan|scan-new|size|approval|drift|drift-disposition|bundle|binding|system|confirm|system-users|runtime-users|runtime-repin|approval-rescan|run-state|reuse|since-approval|screen-states|next-batch) printf '읽기' ;;
+        scan|scan-new|size|approval|drift|drift-disposition|bundle|binding|system|confirm|system-users|runtime-users|runtime-repin|approval-rescan|run-state|reuse|since-approval|approval-standing|answer-current|screen-states|next-batch) printf '읽기' ;;
         pin)
           if [ "$#" -eq 2 ] && gate_caller_may_pin && gate_visual_doc_is_run_doc "$2"; then
             printf '트리밖쓰기'
@@ -17898,6 +17907,23 @@ gate_chain_source_key() {
   [ -z "$k" ] || printf '%s\n' "$k"
 }
 
+gate_chain_answer_outdated() {
+  # gate_chain_answer_outdated <row kind> <earlier record> <선택지> — whether the
+  # answer is a screen verdict on canvases that are no longer the document's:
+  # the visual publish step's `시각-판정` record, answered with an option that
+  # judges or revises screens, whose canvas URLs and screen bundle both differ
+  # from the sidecar's now (`visual-check.sh answer-current` exits 1). Such an
+  # answer would approve, refuse or revise a design the person never saw. An
+  # answer that cannot be told apart is not outdated, and neither is
+  # `디자인 시스템 다시 열기`, which judges no screen. Writes nothing.
+  local rc=0
+  [ "$1" = "visual-publish" ] || return 1
+  case "$3" in 승인|'수정 요청'|거부|'화면별 판정'|'옛 코멘트 없이 수정') ;; *) return 1 ;; esac
+  halt_step_has_prefix "$2" '시각-판정' || return 1
+  bash "$GATE_DIR/visual-check.sh" answer-current "${DOC:-}" --record "$2" >/dev/null 2>&1 </dev/null || rc=$?
+  [ "$rc" = "1" ]
+}
+
 gate_chain_halt_source() {
   # gate_chain_halt_source <key> <row kind> <earlier run id> — whether the
   # earlier run of a re-kickoff left an answer to a halt of the run-scope step
@@ -17912,9 +17938,10 @@ gate_chain_halt_source() {
   # left where it is, as before: the re-kickoff notice lists it and a person
   # answers it again if it is still the question. An answer some ledger in this
   # directory already brought in — this run's, or another follow-up's — is not
-  # brought in twice. The key's two last answers (`gate_answer_tracks`) are both
-  # asked, and the first that qualifies is the one named here; the import asks
-  # again for the other.
+  # brought in twice. A screen verdict on an earlier design is passed over with
+  # a warning (`gate_chain_answer_outdated`), and the step asks again. The
+  # key's two last answers (`gate_answer_tracks`) are both asked, and the first
+  # that qualifies is the one named here; the import asks again for the other.
   local key="$1" rk="$2" src="$3" skey sledger sdir row='' ln rec n r
   GATE_CARRY_ROW=''; GATE_CARRY_LINE=''; GATE_CARRY_SRC=''; GATE_CARRY_REC=''; GATE_CARRY_ATT=''; GATE_CARRY_WHY=''
   sledger=$(gate_source_run_ledger "$src")
@@ -17930,6 +17957,10 @@ gate_chain_halt_source() {
     rec=$(gate_row_field "$r" '중단 기록')
     [ -n "$rec" ] || continue
     if gate_carry_already_imported "$rec"; then continue; fi
+    if gate_chain_answer_outdated "$rk" "$rec" "$(gate_row_field "$r" '선택지')"; then
+      warn "앞 런의 화면 판정 답을 들이지 않습니다 — 지금 시안의 답이 아니어서 새 시안을 발행한 뒤 다시 묻습니다: $rec"
+      continue
+    fi
     row=$r; ln=$n
     break
   done
@@ -18280,8 +18311,13 @@ gate_chain_approval_source() {
   # state that cannot be read is `출처 판정 실패` for both classes, with `-`
   # for the record. The other reasons are `경로가 halt 밖`, `기록 파일 없음`,
   # `기록이 닫히지 않음`, `다이제스트 다름`, `설계 문서 다름`, `출처 스테이지
-  # 실행 중`, `출처 런에 거부가 서 있음` and `출처 런에서 디자인 시스템을 다시
-  # 열기로 함`.
+  # 실행 중`, `지금 시안의 답이 아님`, `출처 런에 거부가 서 있음` and `출처 런에서
+  # 디자인 시스템을 다시 열기로 함`.
+  #
+  # A SCREEN APPROVAL OF AN EARLIER DESIGN IS NO GROUND HERE EITHER.
+  # `gate_chain_halt_source` passes such an answer over
+  # (`gate_chain_answer_outdated`), and so leaves it to this reader, which
+  # asks the same and gives `지금 시안의 답이 아님`.
   #
   # THE RECORD THE CHAIN CARRY BRINGS IN ON <step id> IS LEFT TO IT, before
   # and after it does: one record is not copied twice into one run. `-`, the
@@ -18361,6 +18397,7 @@ gate_chain_approval_source() {
         esac
       elif ! gate_carry_source_doc_same "$src"; then why='설계 문서 다름'
       elif cc_stage_is_live "$sdir" "$skey"; then why='출처 스테이지 실행 중'
+      elif DOC="$doc" gate_chain_answer_outdated visual-publish "$rec" "$opt"; then why='지금 시안의 답이 아님'
       elif gate_chain_approval_refused "$src" "$sdir" "$sledger" "$sman" "$doc" "$cls"; then
         why='출처 런에 거부가 서 있음'
       elif gate_chain_approval_reopened "$sledger" "$skey" "$ln"; then
@@ -24523,11 +24560,12 @@ readonly GATE_HALT_WRITES_MAX=8
 # A failed lookup and a failed Project add are each tried this many rounds.
 readonly GATE_HALT_RETRIES=3
 readonly GATE_HALT_SCHEMA='cc-halt-report-run v1'
-# The fleet's backlog schema and park reasons, declared again here because the
+# The fleet's backlog schemas and park reasons, declared again here because the
 # gate does not source `fleet.sh` (its `main` runs unguarded under errexit).
 # The gate suite holds these against the fleet's own spelling.
 readonly GATE_HALT_BACKLOG_SCHEMA='cc-pace-backlog v1'
-readonly GATE_HALT_BACKLOG_REASONS='manifest-missing clock-incoherent deadline-passed doc-changed base-moved'
+readonly GATE_HALT_BACKLOG_SCHEMA_V2='cc-pace-backlog v2'
+readonly GATE_HALT_BACKLOG_REASONS='manifest-missing clock-incoherent deadline-passed doc-changed base-moved wait-expired launch-failed successor-replaced'
 # The run-end attention round: its own stamp, lock and records beside the two
 # rounds above, under `attention-round/` of the same state root. The sweep is a
 # fallback for a run whose own last process did not start the round, so ten
@@ -33751,7 +33789,7 @@ gate_carry_defer_row() {
   # that stands in for a refused cone never carries them.
   local alias="$1" rowseg="$2" key="$3" lin="$4" ln="$5" obs="$6" rc=0
   local why='중단 답 이월 — 마감 안에 자리 없음'
-  local redo='다음 런이 이 답을 이어받는다 — 다시 묻지 않는다'
+  local redo='다음 런이 이 답을 이어받는다 — 다시 묻지 않는다 — 다만 그 전에 시안이 새로 만들어지면 화면 판정은 다시 묻는다'
   local mark=()
   [ $# -le 6 ] || mark=("${@:7}")
   gate_record_cone "$alias" "스코프=cone" "원인=막힘" "사유=$why" "중단 답 줄=$ln" \
@@ -51653,14 +51691,16 @@ EOF
       done
       # `대기` HANDS THE WAIT TO THE SEAT CALL'S RELAY, SO IT NEEDS SOMETHING TO
       # WAIT ON. Without a live stage or supervisor, without a `CI 대기`,
-      # `master 대기` or `재검사 대기` segment, without a `리셋 대기` key and
-      # without a `확인 대기` record the relay would wake at once and the
-      # successor would find the same nothing — a shift turn spent to learn it.
-      # Refused without a row; a shift with nothing to wait on hands off with
-      # another reason.
+      # `master 대기` or `재검사 대기` segment, without a `리셋 대기` key,
+      # without a `확인 대기` record and without a held push the relay would
+      # wake at once and the successor would find the same nothing — a shift
+      # turn spent to learn it. Refused without a row; a shift with nothing to
+      # wait on hands off with another reason. The held pushes are read from the
+      # job budget's queue, so the handoff names none of them.
       if [ "$hwhy" = "대기" ] && [ -z "$hci" ] && [ -z "$hrs" ] && [ -z "$hms" ] && [ -z "$hcw" ] && [ -z "$hrw" ] \
-         && [ -z "$(cc_relay_wait_stages "$RUN_DIR")" ]; then
-        warn "nothing to wait on — no live stage or supervisor, no \`CI 대기\`, \`master 대기\` or \`재검사 대기\` segment, no \`리셋 대기\` key and no \`확인 대기\` record, so a \`대기\` handoff is refused"
+         && [ -z "$(cc_relay_wait_stages "$RUN_DIR")" ] \
+         && [ -z "$(gate_push_hold_members "$(date -u +%s)")" ]; then
+        warn "nothing to wait on — no live stage or supervisor, no \`CI 대기\`, \`master 대기\` or \`재검사 대기\` segment, no \`리셋 대기\` key, no \`확인 대기\` record and no push held by the CI job budget, so a \`대기\` handoff is refused"
         return "$GATE_EXIT_RULE"
       fi
       # `종단` SAYS THE RUN HAS ENDED, SO IT IS TAKEN ONLY FROM A RUN THAT HAS.
@@ -54641,7 +54681,7 @@ gate_end_run() {
   # The fleet closes up to three runs an hour with nobody at the desk. The
   # ending row, the close log and the night summary say it, not a banner.
   if [ -z "${GATE_END_BY_FLEET:-}" ] \
-     && cc_caller_is_router && cc_run_end_settled "$RUN_DIR" && cc_notify_claim_ended; then
+     && cc_caller_may_banner && cc_run_end_settled "$RUN_DIR" && cc_notify_claim_ended; then
     # `ended` is the event kind the run's other terminal points already use. A
     # kind outside the notifier's closed set raises nothing at all, so a banner
     # spelled for this one caller would be a banner that never arrives.
@@ -58406,12 +58446,12 @@ gate_ci_rerun_x5_hit() {
   # deployment or another workflow, 1 when it is clean; any other status is "not
   # judged" and the caller parks on it.
   #
-  # THE FLOOR IS THE LINE GREP, AND THE READER ONLY LIFTS THREE SHAPES OFF IT. The
+  # THE FLOOR IS THE LINE GREP, AND THE READER ONLY LIFTS FOUR SHAPES OFF IT. The
   # file is first matched with `grep -E "$GATE_X5_FLOOR_RE"` — an `environment`
   # key spelled with `:` on the same line, or the text `.github/workflows/`,
   # anywhere, comments included. A clean grep leaves the reader's own verdict.
   # A matching line (a floor line) is lifted only when the reader below proves
-  # it one of three shapes, judged on the line with one trailing CR removed:
+  # it one of four shapes, judged on the line with one trailing CR removed:
   #   - E1, a trigger filter item: the whole line is `- ` and one workflow file
   #     `.github/workflows/<name>.yml` or `.yaml` (no `/` in the name), bare or
   #     in one pair of quotes, then blanks only; the reader read it as an item of
@@ -58450,7 +58490,13 @@ gate_ci_rerun_x5_hit() {
   #     reader's key pattern does not read, or a plain value ending in ` |`.
   #     There the lines YAML takes as a body can be ones the reader reads as
   #     comments outside one.
-  # A floor line on the `environment` branch is never lifted. No line is lifted
+  #   - E4, an `environment` line in a step's `run` body: the reader read the
+  #     line as the same body E2 names, under the same anchor condition, and the
+  #     line does not hold `.github/workflows/`. The body is shell text and not a
+  #     key of the workflow, so a heredoc, an `echo` and a shell comment are
+  #     lifted alike. A line that also holds the path is lifted only as E2.
+  # Outside such a body a floor line on the `environment` branch is never
+  # lifted, a whole-line comment included. No line is lifted
   # when the file holds a CR before a line's end, a NEL, LS or PS byte
   # sequence, a flow collection left open at a line's end, or a block-context
   # line ending inside an open quote. The file parks too when it matches the
@@ -58486,8 +58532,19 @@ gate_ci_rerun_x5_hit() {
   #     end of the file (a quoted string in a flow is one value); an alias in
   #     key position; a `? ` complex key.
   #   - Every line, body included, with `\` continuations joined, matches on
-  #     `workflow run` (whatever options stand before it), `/dispatches`, or a
-  #     path token under .github/workflows/ that does not end in .yml/.yaml.
+  #     `workflow run` (whatever options stand before it), `/dispatches`, a
+  #     client method that starts a workflow (`createWorkflowDispatch`,
+  #     `createDispatchEvent`, `create_dispatch`, `create_repository_dispatch`,
+  #     `dispatch_event`, `.dispatch(`, `workflow_dispatch(` or
+  #     `.workflow_dispatch <arg>,`), a deployment API call (`/deployments`,
+  #     `deployments_url`, `createDeployment`, `create_deployment`,
+  #     `.Deployment.Create`), or a path token under .github/workflows/ that
+  #     does not end in .yml/.yaml. A body line is read up to its ` #` tail; a
+  #     ` #` with a quote character after it may stand in a string, so it is no
+  #     tail. The method names and `deployments_url` are matched in any letter
+  #     case. Only `workflow run` needs a word boundary around it; the other
+  #     call texts match anywhere, so a path such as `k8s/deployments/` matches
+  #     too and stays on the park side.
   # A glob (`.github/workflows/**`) or directory token is such a token and
   # matches: the form this reader cannot judge stays on the park side. Anchors
   # and merge keys are not followed: the anchored original is read where it
@@ -58572,14 +58629,15 @@ gate_ci_rerun_x5_read() {
       # tail cut off. Leaves the quote state at the end in sq and the flow
       # depth change of the scanned part in sd; qend starts over only when
       # the scan starts at 1. A block scalar body is not YAML, so there a
-      # quote after a blank or `:,[{-` still opens a string.
+      # quote after a blank or `:,[{-` still opens a string (body 1), or
+      # every quote outside a string does (body 2).
       sd = 0
       if (from == 1) qend = 0
       for (i = from; i <= length(s); i++) {
         c = substr(s, i, 1)
         if (inq == "") {
           if (c == "\"" || c == q) {
-            if (body) o = i == 1 || index(" \t:,[{-", substr(s, i - 1, 1)) > 0
+            if (body) o = body == 2 || i == 1 || index(" \t:,[{-", substr(s, i - 1, 1)) > 0
             else o = opens(s, i)
             if (o) inq = c
           } else if (c == "#" && i > 1 && index(" \t", substr(s, i - 1, 1)) > 0) { s = substr(s, 1, i - 1); break }
@@ -58592,12 +58650,31 @@ gate_ci_rerun_x5_read() {
       sub(/[ \t]+$/, "", s)
       return s
     }
-    function stripc(s, body,   a, b) {
+    function tailc(s,   i) {
+      # s cut at the first ` #` with no quote character after it. A ` #` inside
+      # a string that closes on the line has the closing quote after it, however
+      # the string was opened or nested (`X="$(f "PR #1")"; …`), so only text
+      # after the last quote is ever cut.
+      for (i = 2; i <= length(s); i++)
+        if (substr(s, i, 1) == "#" && index(" \t", substr(s, i - 1, 1)) > 0 && substr(s, i) !~ quo) break
+      s = substr(s, 1, i - 1)
+      sub(/[ \t]+$/, "", s)
+      return s
+    }
+    function stripc(s, body,   a, b, m, e) {
       # A body line is read both with and without escapes, since a shell may
-      # or may not take a backslash as one, and the longer text is kept.
+      # or may not take a backslash as one, with either rule for where a quote
+      # opens a string, since code opens one after `=` or `(` too
+      # (`DESC="PR #1"; …`), and by tailc(), since scan() follows no nested
+      # quotes and no backtick strings. Each reading is a prefix of the line,
+      # so the longest one, which is kept, hides nothing another reading shows.
       if (!body) return scan(s, 0, 1, 1, "")
-      a = scan(s, 1, 1, 1, ""); b = scan(s, 1, 0, 1, "")
-      return length(a) >= length(b) ? a : b
+      a = tailc(s)
+      for (m = 1; m <= 2; m++) for (e = 0; e <= 1; e++) {
+        b = scan(s, m, e, 1, "")
+        if (length(b) > length(a)) a = b
+      }
+      return a
     }
     function pathhit(s,   i, t, j) {
       while ((i = index(s, ".github/workflows/")) > 0) {
@@ -58609,8 +58686,18 @@ gate_ci_rerun_x5_read() {
       }
       return 0
     }
-    function texthit(s) {
-      return s ~ /(^|[^A-Za-z0-9_])workflow[ \t]+run([^A-Za-z0-9_-]|$)/ || index(s, "/dispatches") > 0 || pathhit(s)
+    function texthit(s,   l) {
+      # The client method names are read in lower case, so `createDeployment`,
+      # `CreateDeployment` and `create_deployment` are one name. A bare
+      # `workflow_dispatch` is an `on` key or an event name; it is a call with a
+      # `(` after it, or as a method with a comma after its first argument, the
+      # Ruby form without parentheses.
+      l = tolower(s)
+      return s ~ /(^|[^A-Za-z0-9_])workflow[ \t]+run([^A-Za-z0-9_-]|$)/ || index(s, "/dispatches") > 0 || \
+        index(s, "/deployments") > 0 || index(l, "deployments_url") > 0 || l ~ /create_?deployment/ || \
+        l ~ /create_?(workflow_?|repository_?)?dispatch/ || l ~ /workflow_dispatch[ \t]*\(/ || \
+        l ~ /\.workflow_dispatch[ \t]+[^ \t,]+[ \t]*,/ || index(l, "dispatch_event") > 0 || \
+        l ~ /\.dispatch[ \t]*\(/ || l ~ /\.deployment\.create/ || pathhit(s)
     }
     function text(s) {
       if (s ~ /\\$/) { cont = cont substr(s, 1, length(s) - 1) " "; return }
@@ -58755,6 +58842,7 @@ gate_ci_rerun_x5_read() {
       e1re = "^[ \t]*-[ \t]+(" wf "|" q wf q "|\"" wf "\")[ \t]*$"
       e2wf = "^[A-Za-z0-9_.-]+[.]ya?ml([ \t" q "\")|;]|$)"
       bnd = "|;&(`"
+      quo = "[\"`" q "]"
       delim = " \t" q "\",)]};`"
       keyre = "^(\"[^\"]*\"|" q "[^" q "]*" q "|[^ \t\"" q "{[][^:]*)[ \t]*:([ \t]|$)"
       flowkey = "(^|[{,[ \t])[\"" q "]?(environment|uses)[\"" q "]?[ \t]*:"
@@ -58775,7 +58863,7 @@ gate_ci_rerun_x5_read() {
       if (inbody) {
         if (ind < 0) { bbs = 0; next }
         if (ind > bcol) {
-          if (isf && !ise && e2ok && yqread($0)) ex[NR] = "r" banc
+          if (isf && e2ok && (index($0, ".github/workflows/") == 0 || yqread($0))) ex[NR] = "r" banc
           bbs = $0 ~ /\\$/
           if (substr($0, ind + 1, 1) != "#") text(stripc($0, 1)); next
         }
@@ -65236,6 +65324,139 @@ gate_remote_tip_of() {
   esac
 }
 
+gate_push_hold_open_row() {
+  # gate_push_hold_open_row <segment> — the `push 보류` row that opened the hold
+  # still standing on the segment, or empty when its last hold was closed. A
+  # `미상` row belongs to a push that was never held and says nothing here.
+  local rows last
+  gate_rows_eq_into rows 'push 보류' '세그먼트' "$1"
+  last=$(LC_ALL=C awk 'index($0, " | 상태=시작 | ") { l = $0 } index($0, " | 상태=해제 | ") { l = "" } END { printf "%s", l }' <<<"$rows")
+  printf '%s' "$last"
+}
+
+gate_ci_budget_push_hold() {
+  # gate_ci_budget_push_hold <verb> <kind> <alias> <segment> <argv…> — holds a
+  # push that sends new commits to a segment branch while the account's GitHub
+  # Actions jobs are at the budget (`ci-budget.sh`). Returns 0 to let the act go
+  # on, and exits GATE_EXIT_RULE when the push has to wait.
+  #
+  # WHICH PUSHES. Only on a run the CI layer stands on (`run_ci_layer`): a
+  # fixed-graph run has no router to push again, and its driver reads a missing
+  # remote branch as a failed stage. Only a push git itself says updates no base
+  # (`GATE_PUSH_KIND` = `없음`); one it could not ask about keeps the treatment
+  # it has. Only when the worktree's HEAD is not already the remote branch's
+  # tip, since a push with nothing to send starts no job. A target with no slug
+  # has no account to count.
+  #
+  # THE GATE DOES NOT WAIT. Calls of one run queue behind each other, so waiting
+  # inside one would stop its other segments too. The refusal sends the router
+  # on, and the relay wakes a shift when the turn comes. It also tells the
+  # router that a hold is not a failed push: a branch that pushes and then parks
+  # (the refutation park among them) waits for the push to leave before it
+  # parks, because a parked segment's entry leaves the line and nobody sends
+  # that push again.
+  #
+  # ONE HOLD IS TWO ROWS, `시작` at the first refusal and `해제` when the push
+  # goes; a repeated refusal adds none, and neither does a push that was never
+  # held. A push whose jobs could not be counted leaves at once, with a `미상`
+  # row, or with `해제` and the reason `판독 실패` when it was held. `plan`
+  # foretells the answer and writes neither a row nor a queue entry.
+  local verb="$1" kind="$2" al="$3" seg="$4"; shift 4
+  local wt head br slug row start=- dry=0 ans tab v std mac bs bm pos from why late
+  [ -n "$seg" ] && [ "$seg" != '-' ] || return 0
+  if [ -n "$kind" ] && gate_kind_is_bookkeeping "$kind"; then return 0; fi
+  case "$kind" in
+    propose-done|skill|router-shift|apply|apply-settle|ci-rerun|ci-match|label-ack|review-post|doc-tidy) return 0 ;;
+  esac
+  # An act already read as no segment push ends here, before any process starts:
+  # this runs on every act of a segment.
+  if [ "${GATE_PUSH_DONE:-0}" = 1 ] && [ "${GATE_PUSH_KIND:-}" != '없음' ]; then return 0; fi
+  run_ci_layer || return 0
+  gate_segment_field_into v "$seg" '상태' || return 0
+  [ -n "$v" ] || return 0
+  [ "${GATE_PUSH_DONE:-0}" = 1 ] || gate_push_base_updates "$al" "$@"
+  [ "${GATE_PUSH_KIND:-}" = '없음' ] || return 0
+  slug=$(target_field "$al" '원격 슬러그' 2>/dev/null || true)
+  case "$slug" in ?*/?*) ;; *) return 0 ;; esac
+  wt=$(gate_segment_worktree "$seg")
+  head=$(gate_worktree_tip "$wt") || return 0
+  br=$(gate_segment_branch "$seg")
+  [ -n "$br" ] || return 0
+  if [ "$head" = "$( { cd "$wt" 2>/dev/null && git rev-parse --verify --quiet "refs/remotes/origin/$br^{commit}" 2>/dev/null; } || true)" ]; then
+    return 0
+  fi
+  row=$(gate_push_hold_open_row "$seg")
+  [ -z "$row" ] || start=$(cc_iso_to_epoch "$(gate_row_field "$row" '보류 시작')")
+  [ "$verb" != "plan" ] || dry=1
+  ans=$(cc_ci_budget_decide "${slug%%/*}" "${RUN_DIR##*/}" "$seg" "$head" "$(date -u +%s)" \
+          "$slug" "$RUN_DIR" "${start:--}" "$dry")
+  tab=$(printf '\t')
+  IFS="$tab" read -r v std mac bs bm pos from why late <<<"$ans"
+  from=$(cc_epoch_to_iso "$from"); late=$(cc_epoch_to_iso "$late")
+  if [ "$v" = '보류' ]; then
+    if [ -z "$row" ] && [ "$dry" = 0 ]; then
+      gate_append 'push 보류' "상태=시작" "세그먼트=$seg" "HEAD=$head" "표준=$std" "macOS=$mac" \
+        "표준 예산=$bs" "macOS 예산=$bm" "보류 시작=$from" "관측=$(now_iso)" "사유=-"
+    fi
+    warn "세그먼트 ${seg} 의 push 보류 — GitHub Actions 잡이 예산에 찼습니다: 표준 ${std}/${bs} · macOS ${mac}/${bm} (예약 제외) · 줄의 순서 ${pos} · 늦어도 ${late} 에는 나갑니다"
+    warn "라우터: 보류는 push 실패가 아닙니다 — 이 세그먼트를 park 하지 않습니다. push 한 뒤 park 하려던 참이었으면(반증 「파킹」 갈래 포함) 차례가 와서 push 가 나간 뒤 park 합니다. 보류된 push 만 남아도 「사유=대기」 인계는 받아집니다"
+    warn "라우터: 다른 세그먼트를 진행하고, 남은 일이 없으면 살아 있는 스테이지가 없는 세그먼트의 보류된 push 를 한 번씩 다시 낸 뒤 「사유=대기」 로 인계합니다 — 쓰지 않아 만료된 차례가 그때 줄로 돌아옵니다. 차례가 오면 릴레이가 다음 교대를 깨우고, 그 교대가 같은 push 를 다시 냅니다"
+    warn "스테이지: 커밋을 그대로 두고 push 를 다시 시도하지 않습니다. 중단 기록을 쓰지 않고 평소대로 끝냅니다 — 「원격 단계」 가 「push 필요」 나 「미상」 으로 남고, 「미상」 이면 라우터가 원격을 다시 읽은 뒤 push 합니다"
+    exit "$GATE_EXIT_RULE"
+  fi
+  [ "$dry" = 0 ] || return 0
+  if [ -n "$row" ]; then
+    gate_append 'push 보류' "상태=해제" "세그먼트=$seg" "HEAD=$head" "표준=$std" "macOS=$mac" \
+      "표준 예산=$bs" "macOS 예산=$bm" "보류 시작=$(gate_row_field "$row" '보류 시작')" "관측=$(now_iso)" "사유=$why"
+  elif [ "$v" = '미상' ]; then
+    gate_append 'push 보류' "상태=미상" "세그먼트=$seg" "HEAD=$head" "표준=$std" "macOS=$mac" \
+      "표준 예산=$bs" "macOS 예산=$bm" "보류 시작=-" "관측=$(now_iso)" "사유=$why"
+    warn "GitHub Actions 잡 수를 읽지 못해 세그먼트 ${seg} 의 push 를 보류하지 않고 보냅니다 — 원장에 「push 보류 상태=미상」 한 줄을 남겼습니다"
+  fi
+  return 0
+}
+
+gate_push_hold_members() {
+  # gate_push_hold_members <now> — this run's held pushes, as
+  # `cc_ci_budget_run_members` prints them, without the ones whose segment reads
+  # `park` or `완료`. No shift pushes such a segment, so its push would keep the
+  # relay waiting and take turns from the pushes behind it: its entry is
+  # dropped. `머지됨` is not among them, since a segment merged ahead of its
+  # review can still push a fix. The ledger still holds the hold's `시작` row, so
+  # a push of a dropped segment a person takes up again stands in line from its
+  # first hold, and leaves at once when that is an hour ago.
+  local m seg st
+  while IFS= read -r m; do
+    [ -n "$m" ] || continue
+    seg=${m%%$'\t'*}
+    st=$(gate_segment_field "$seg" '상태')
+    case "$st" in
+      park|완료) cc_ci_budget_drop "${RUN_DIR##*/}" "$seg"; continue ;;
+    esac
+    printf '%s\n' "$m"
+  done <<<"$(cc_ci_budget_run_members "${RUN_DIR##*/}" "$1")"
+  return 0
+}
+
+gate_relay_push_ready() {
+  # gate_relay_push_ready <members> <live stage keys> — succeeds when one of the
+  # held pushes may leave, its segment has no live stage, and no shift was
+  # launched since it could leave. A stage still on the segment would move the
+  # HEAD under the shift that came to push it. A shift launched since then was
+  # there to push and did not, so the same turn does not wake another one
+  # (`cc_relay_condition_consumed`, read by time alone: the turn has no row).
+  local seg st start go since tab last
+  tab=$(printf '\t')
+  last=$(cc_relay_last_shift_launch "$LEDGER")
+  while IFS="$tab" read -r seg st start go since; do
+    [ "$go" = 1 ] || continue
+    case ",$2," in *",$seg,"*) continue ;; esac
+    if cc_relay_condition_consumed "${last%%"$tab"*}" "${last#*"$tab"}" "$since" ''; then continue; fi
+    return 0
+  done <<<"$1"
+  return 1
+}
+
 gate_remote_gh() {
   # The `gh` program the pull-request read runs, resolved at call time. A stub
   # ahead on the caller's PATH cannot stand in for it, for the reason
@@ -68863,6 +69084,11 @@ gate_verb_act() {
       done
     fi
   fi
+
+  # THE SEGMENT PUSH WAITS FOR CI ROOM, judged here for the same reasons the
+  # merge order is: the refusal is a wait, it comes before any approval row, and
+  # no rule a manifest may switch off reaches it.
+  gate_ci_budget_push_hold "$verb" "$kind" "$alias" "$segment" "$@"
 
   # THE MERGE ARGV IS BOUND TO THE HEAD THE RULE READS. The review rule compares
   # the review against the segment worktree's HEAD; a remote merge merges the
@@ -76842,8 +77068,8 @@ gate_halt_backlog_round() {
   pend="$root/fleet.pending"
   parked=""
   if [ -f "$bl" ]; then
-    parked=$(jq -R -r --arg s "$GATE_HALT_BACKLOG_SCHEMA" \
-               'fromjson? | select(type == "object" and .schema == $s and .status == "parked")
+    parked=$(jq -R -r --arg s "$GATE_HALT_BACKLOG_SCHEMA" --arg s2 "$GATE_HALT_BACKLOG_SCHEMA_V2" \
+               'fromjson? | select(type == "object" and (.schema == $s or .schema == $s2) and .status == "parked")
                 | [(.id | tostring), ((.park_reason // "") | tostring)] | @tsv' "$bl" 2>/dev/null || true)
   fi
   if [ ! -f "$seen" ]; then
@@ -82799,14 +83025,14 @@ gate_launch_shift() {
   # launched nothing leaves no marker; and only for the seat, because a stage or a
   # shift reaches this arm too, and a marker on a driver run would keep a run that
   # finished from ever reading 종단.
-  gate_may_raise_banner && { [ -e "$RUN_DIR/ends-on-done" ] || printf '1\n' > "$RUN_DIR/ends-on-done"; }
+  cc_caller_is_router && { [ -e "$RUN_DIR/ends-on-done" ] || printf '1\n' > "$RUN_DIR/ends-on-done"; }
   # `seat-call` — HOW THE SEAT CALLS, so a boot-time re-entry can call the same
   # way without parsing prose: the manifest's absolute path, the alias, this
   # run's pinned gate, and the `--cutpoint` and `--surface` this `router-shift`
   # carried. Under the same seat predicate as the marker above, and atomic, so a
   # reader sees no record or a whole one. `cutpoint` and `surface` are the act's
   # own argv, in scope here from `gate_verb_act`.
-  gate_may_raise_banner && gate_seat_call_write "$alias" "${cutpoint:-}" "${surface:-}"
+  cc_caller_is_router && gate_seat_call_write "$alias" "${cutpoint:-}" "${surface:-}"
   log "교대 $n 시작 — 사유 $reason"
   # THE SUCCESSOR'S SEAT IS THIS LAUNCHER'S PROPERTY, NOT ITS CALLER'S AMBIENT
   # ENVIRONMENT. A prefix assignment adds and overwrites; it never unsets. So a
@@ -83664,10 +83890,11 @@ gate_relay_wake_timeout() {
   # ones no file change announces — the seat call's hold, each reset clock plus
   # the grace, the `이월` clock, a failover wait's resume time, each confirmation
   # record's next run, each `master 대기` reading going stale, each CI wait's
-  # time arms, and for each `재검사 대기` segment its first sample, its forced
-  # re-check and the load's next sample. A deadline already past is not
-  # counted: a missed wake is caught by the next round, and counting it would
-  # turn the sleep into a busy loop.
+  # time arms, for each `재검사 대기` segment its first sample, its forced
+  # re-check and the load's next sample, and each held push's next job count
+  # and its cap. A deadline already past is not counted: a missed wake is
+  # caught by the next round, and counting it would turn the sleep into a busy
+  # loop.
   local now="$1" best="$GATE_WAKE_MAX_SECONDS" d e k n c poll s al slug br st ob
   local ds=""
   ds="$((GATE_RELAY_SEAT_START + $(gate_relay_hold)))"
@@ -83706,6 +83933,12 @@ gate_relay_wake_timeout() {
   if [ -n "${GATE_RELAY_W_RECHECK_ENDS:-}" ] && [ -n "${GATE_RELAY_LOAD_AT:-}" ]; then
     poll=$(gate_confirm_test_value "$GATE_LOAD_WAIT_SAMPLE_SECONDS" "${CC_GATE_LOAD_WAIT_SAMPLE_TEST_SECONDS:-}")
     ds="$ds $((GATE_RELAY_LOAD_AT + poll))"
+  fi
+  # A held push: the next count of the account's jobs, and the hold's cap.
+  if cc_ci_budget_run_queued "${RUN_DIR##*/}"; then
+    for d in $(cc_ci_budget_run_members "${RUN_DIR##*/}" "$now" | cut -f3); do
+      ds="$ds $((now + CC_CI_BUDGET_CACHE_SECONDS)) $((d + CC_CI_PUSH_HOLD_CAP_SECONDS))"
+    done
   fi
   for d in $ds; do
     case "$d" in ''|*[!0-9]*) continue ;; esac
@@ -83778,6 +84011,19 @@ gate_relay_wait() {
   # stage and no router session is kept while it waits. The watcher's keys do
   # not carry this member.
   #
+  # A HELD PUSH IS THE NINTH. The pushes of this run the CI job budget holds
+  # keep the set open, read again on every poll from the budget's queue
+  # (`gate_push_hold_members`, which leaves out a `park` or `완료` segment) and
+  # never from the handoff row. Each poll gives out the turns there is room for
+  # (`cc_ci_budget_poll`), and the relay wakes when one of them may leave, its
+  # segment has no live stage and no shift was launched since the turn came: one
+  # turn wakes one shift. Counting the jobs can take half a minute, so
+  # `relay.live` is refreshed on both sides of it, and it comes after the load
+  # wait, whose samples take this poll's time. A push whose turn ran out is no
+  # member, and it returns to the line when it is tried again: a shift tries
+  # each held push once more right before it hands off to wait. The watcher's
+  # keys do not carry this member.
+  #
   # BETWEEN TWO POLLS THE RELAY SLEEPS ON THE OBSERVER'S WAKE FIFO when the
   # observer can wake this run (`gate_relay_pause`): a ledger row, a stage's or
   # supervisor's end, a `checks` file or a reading file that changes wakes the
@@ -83786,7 +84032,7 @@ gate_relay_wait() {
   # every GATE_WAIT_POLL_SECONDS as before. The order of the checks and the
   # refresh of `relay.live` on every round do not change, and every return
   # closes the FIFO first.
-  local stages ci reset defer resume hold now mw cw rw ws clock0 clock0_s
+  local stages ci reset defer resume hold now mw cw rw pm ws clock0 clock0_s
   # A detached clause execution whose runner is gone is settled before the
   # wait set is read, so its dead `cx:` key does not hold the relay, and again
   # on every poll while the set holds one.
@@ -83808,7 +84054,11 @@ gate_relay_wait() {
   [ -n "$GATE_RELAY_STARTED" ] || GATE_RELAY_STARTED=$clock0
   gate_relay_write "$stages" "$ci" "$reset"
   hold=$(gate_relay_hold)
-  log "교대 대기 — 스테이지·감독자 ${stages:--} · CI ${ci:--} · 리셋 ${reset:--} · 이월 ${defer:--} · 계정 이전 ${resume:--} · master ${mw:--} · 확인 ${GATE_RELAY_CONFIRM_SET:--} · 재검사 ${rw:--}"
+  pm=""
+  if cc_ci_budget_run_queued "${RUN_DIR##*/}"; then
+    pm=$(gate_push_hold_members "$clock0" | cut -f1 | paste -sd, -)
+  fi
+  log "교대 대기 — 스테이지·감독자 ${stages:--} · CI ${ci:--} · 리셋 ${reset:--} · 이월 ${defer:--} · 계정 이전 ${resume:--} · master ${mw:--} · 확인 ${GATE_RELAY_CONFIRM_SET:--} · push 보류 ${pm:--} · 재검사 ${rw:--}"
   gate_wake_open relay
   while :; do
     ws=$SECONDS; now=$((clock0 + ws - clock0_s))
@@ -83828,8 +84078,10 @@ gate_relay_wait() {
       return 1
     fi
     [ -z "$cw" ] || gate_relay_confirm_set "$cw"
+    pm=""
+    if cc_ci_budget_run_queued "${RUN_DIR##*/}"; then pm=$(gate_push_hold_members "$now"); fi
     if [ -z "$stages" ] && [ -z "$ci" ] && [ -z "$reset" ] && [ -z "$defer" ] && [ -z "$resume" ] && [ -z "$mw" ] \
-       && [ -z "$GATE_RELAY_CONFIRM_SET" ] && [ -z "$rw" ]; then
+       && [ -z "$GATE_RELAY_CONFIRM_SET" ] && [ -z "$rw" ] && [ -z "$pm" ]; then
       gate_wake_close
       if [ "$GATE_RELAY_CONFIRM_SPENT" = "1" ]; then
         gate_relay_hand_back "$stages" "$ci" "$reset" "확인 소진"
@@ -83871,6 +84123,17 @@ gate_relay_wait() {
       gate_wake_close
       log "교대 대기 끝 — $GATE_RELAY_RECHECK_WHY"
       return 0
+    fi
+    if [ -n "$pm" ]; then
+      gate_relay_write "$stages" "$ci" "$reset"
+      cc_ci_budget_poll "${RUN_DIR##*/}" "$now"
+      gate_relay_write "$stages" "$ci" "$reset"
+      pm=$(gate_push_hold_members "$now")
+      if gate_relay_push_ready "$pm" "$(cc_relay_wait_stages "$RUN_DIR")"; then
+        gate_wake_close
+        log "교대 대기 끝 — 보류한 push 의 차례가 왔다"
+        return 0
+      fi
     fi
     gate_relay_pause "$((now + SECONDS - ws))"
     gate_relay_write "$stages" "$ci" "$reset"

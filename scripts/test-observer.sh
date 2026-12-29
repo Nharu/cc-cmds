@@ -160,6 +160,8 @@ check "1 record.json 은 0600" "$(mode_of "$S/cc-cmds/observer/record.json")" 0o
 check "1 상태 디렉터리는 0700" "$(mode_of "$S/cc-cmds/observer")" 0o700
 check "1 observer.pid 가 그 pid" "$(opid)" "$P1"
 check "1 기록의 판본이 기동한 트리의 판본" "$(rec_of version)" 1.0.0
+check "1 ensure 는 ensure.at 을 쓰지 않는다" \
+  "$([ -e "$S/cc-cmds/observer/ensure.at" ] && echo 있음 || echo 없음)" 없음
 
 # ---------------------------------------------------------------------------
 # 2. versions: same keeps, lower keeps, higher replaces

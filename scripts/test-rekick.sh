@@ -513,7 +513,7 @@ fx_row 'blocked' "스코프=cone" "원인=막힘" "앵커 세그먼트=I1" "사�
   "근거=중단 답 줄 $rk_def_ln" "중단 답 줄=$rk_def_ln"
 detect_case "TP6 이월 답 대기" RKWCARRY 다시
 has "TP6 이월 답 대기: 이월된 답을 기록과 선택지로 나열한다" "$OUT" \
-  "고지${TAB}이전 런 RKWCARRY 의 이월된 중단 답 1건(I1#1.md: 재수렴)은 이 새 런이 같은 스텝을 처음 파견할 때 운반으로 이어받습니다 — 다시 묻지 않습니다"
+  "고지${TAB}이전 런 RKWCARRY 의 이월된 중단 답 1건(I1#1.md: 재수렴)은 이 새 런이 같은 스텝을 처음 파견할 때 운반으로 이어받습니다 — 다시 묻지 않습니다. 다만 그 전에 시안이 새로 만들어지면 화면 판정은 다시 묻습니다"
 check "TP7 이월 답 대기: 원인은 사람 대기가 아니다" "$(col "$OUT" 판정)/$(col "$OUT" '대기 원인')" "대기/멈춤"
 hasnt "TP7 이월 답 대기: 답 없는 정지 기록으로 나열하지 않는다" "$OUT" "답 없는 정지 기록"
 check "TP7 이월 답 대기: cc_unanswered_halts 도 세지 않는다" "$(unanswered RKWCARRY)" "0"
@@ -697,8 +697,9 @@ hasnt "3b 결함 종료 + 나중 마감 행: 끝 토큰은 첫 종료 행의 것
 # 3c. 시각 승인 고지 — 재킥오프·대기 판정만 승인 뒤 문서 변경을 한 줄로 알린다
 # ---------------------------------------------------------------------------
 # The line is the sibling visual-check.sh `since-approval` output, verbatim, on a
-# real sidecar of the fixture document: a document without a sidecar or without
-# an approval line (`해당 없음`) gives no line, and no other verdict carries one.
+# real sidecar of the fixture document: a document without a sidecar, or without
+# an approval line or an earlier run's approval, gives no line, and no other
+# verdict carries one.
 VSC="$BASE/docs/visual/$(printf '%s' "${DOC%.md}" | tr '/' '-').md"
 vsc_write() {  # vsc_write <digest|-> — the sidecar, with an approval line unless the digest is -
   mkdir -p "$(dirname "$VSC")"
@@ -783,6 +784,56 @@ detect_case "3c 옛 화면 승인 기록만 없음" RKAVM
 check "3c: 여러 번 나눠 물은 승인은 원본 파일이 없는 기록만 한 줄로 알린다" "$(col "$OUT" 판정)/$(anote "$OUT")" \
   "재킥오프/이전 런 RKAVM 의 시각-판정 승인(S2P#1.md)은 새 런으로 이어받지 못합니다 — 기록 파일 없음"
 rm -f "$VSC"
+
+# A sidecar with no approval line whose screens a person approved in the earlier
+# run: the notice names that run and the screens when the document changed.
+vcarry() { printf '%s\n' "$1" | awk -F'\t' '$1 == "고지" && index($2, " 의 화면 승인(") { print $2 }'; }
+VURL='https://claude.ai/artifact/RKhomeaaaaaaaaaaaaaa1'
+VCOPY="$BASE/docs/visual/binding/$(basename "$VSC" .md).txt"
+cp "$BASE/$DOC" "$WORK/doc.keep"
+VDIG=$(bash "$ORCH/visual-check.sh" pin "$BASE/$DOC")
+printf '<div>home</div>\n' > "${VSC%.md}.home.html"
+printf '# 시각 사이드카\n<!-- cc-visual v1; owner-doc=%s; -->\n\n**상태**: 발행됨\n**설계 문서 구속 다이제스트**: %s\n\n### 화면 home\n**아티팩트**: %s\n' \
+  "$DOC" "$VDIG" "$VURL" > "$VSC"
+: > "$WORK/v.scan"
+VSB=$(bash "$ORCH/visual-check.sh" runtime-repin "$BASE/$DOC" --scan "$WORK/v.scan" | sed -n 's/^화면 묶음 sha256=//p')
+# vrun <run id> <url> <bundle> — an earlier run whose visual publish record on that canvas a person approved.
+vrun() {
+  mk_prev "$1"
+  mkdir -p "$FX_RUN_DIR/halt"
+  printf '%s\n' '<!-- cc-pipeline-halt v1; writer=visual-publish-unattended; -->' '**스텝**: 시각-판정' "**질문 문면**: $2" \
+    '**선택지**:' '- `승인` — 이 화면으로 구현한다' "**관측 상세**: 화면 묶음 sha256=$3" '<!-- /cc-pipeline-halt v1 -->' > "$FX_RUN_DIR/halt/S2P#1.md"
+  fx_row '중단 답' "세그먼트=S2P" "중단 기록=$FX_RUN_DIR/halt/S2P#1.md" "선택지=승인" "답한 주체=사람" \
+    "기록 다이제스트=$(sha "$FX_RUN_DIR/halt/S2P#1.md")" "근거=픽스처"
+}
+VTAIL='다음 시각 생성 단계가 재사용과 다시 생성을 묻습니다'
+vrun RKVQ "$VURL" "$VSB"
+detect_case "3c 이월 승인 · 문서 그대로" RKVQ 다시
+check "3c: 이월 승인이 있어도 문서가 그대로면 고지가 없다" "$(vcarry "$OUT")" ""
+mv "$VCOPY" "$WORK/v.copy"
+detect_case "3c 이월 승인 · 사본만 없음" RKVQ 다시
+check "3c: 문서가 그대로이고 구속 문면 사본만 없으면 고지가 없다" "$(vcarry "$OUT")" ""
+sed 's/^본문$/본문 바뀜/' "$WORK/doc.keep" > "$BASE/$DOC"
+detect_case "3c 이월 승인 · 바뀜 · 사본 없음" RKVQ 다시
+check "3c: 문서가 바뀌고 사본이 없으면 비교 기준 없음을 적는다" "$(vcarry "$OUT")" \
+  "이전 런 RKVQ 의 화면 승인(home) 뒤 설계 문서가 바뀌었습니다 (비교 기준 없음) — $VTAIL"
+mv "$WORK/v.copy" "$VCOPY"
+detect_case "3c 이월 승인 · 바뀜" RKVQ 다시
+check "3c: 이월 승인 뒤 문서가 바뀌면 런과 화면과 줄 수를 알린다" "$(vcarry "$OUT")" \
+  "이전 런 RKVQ 의 화면 승인(home) 뒤 설계 문서가 바뀌었습니다 (+1줄 -1줄) — $VTAIL"
+check "3c: 그때 승인 줄 고지는 없다" "$(vnote "$OUT")" ""
+printf '\n끝에 붙은 줄\n' >> "$FX_RUN_DIR/halt/S2P#1.md"
+detect_case "3c 모름" RKVQ 다시
+check "3c: 답한 뒤 바뀐 기록뿐이면(모름) 고지가 없다" "$(vcarry "$OUT")" ""
+vrun RKVO "${VURL%1}2" "$Z64"
+detect_case "3c 옛 시안" RKVO 다시
+check "3c: 옛 시안의 승인이면 고지가 없다" "$(vcarry "$OUT")" ""
+vrun RKVB "$VURL" "$VSB"
+awk '{ print } /^본문$/ { print "" }' "$WORK/doc.keep" > "$BASE/$DOC"
+detect_case "3c 빈 줄만 바뀜" RKVB 다시
+check "3c: 빈 줄만 바뀌면 고지가 없다" "$(vcarry "$OUT")" ""
+cp "$WORK/doc.keep" "$BASE/$DOC"
+rm -f "$VSC" "$VCOPY" "${VSC%.md}.home.html"
 
 # ---------------------------------------------------------------------------
 # 3d. 호스트 선점 — 계보 밖 세션의 judge 는 --claim 이 맞을 때만 L14 를 비킨다

@@ -668,12 +668,15 @@ def ensure_daemon():
 
 
 def ensure(opts):
-    """Steps in order: switch, stage, `ensure.at`, registration, judge, start."""
+    """Steps in order: switch, stage, state directory, registration, judge, start.
+
+    `ensure.at` is not written here: the shell that started this process took
+    its turn, and stamped that file, before starting it (`observer-turn.sh`).
+    """
     if switched_off() or in_stage():
         return 0
     try:
         make_dir(obs_dir())
-        write_atomic(obs_path("ensure.at"), "%d\n" % int(time.time()))
     except OSError:
         return 0
     try:
