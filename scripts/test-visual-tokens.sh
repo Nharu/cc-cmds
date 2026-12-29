@@ -23,6 +23,11 @@
 #                   spelling-only difference, names added, two styles editing
 #                   one token two ways, an unreadable file (1, nothing written),
 #                   and every byte outside the edited values kept
+#   motion          the five name prefixes land in motion.tokens; without one
+#                   the key and its count line are not written and the bytes
+#                   are pinned; a read-back file without the key matches with a
+#                   note, one with another value or count does not; takeback
+#                   skips the kind without the key and takes it with the key
 #   usage           unknown subcommand, missing option, missing file (2)
 #
 # Usage:
@@ -374,6 +379,122 @@ rc=0; vt takeback "$WORK/tb/tokens.css" "$WORK/tb/tokens.md" --json "$WORK/cc/ol
 check "takeback: 옛 꼴은 판독 실패(1)" "$rc" "1"
 check "takeback: 판독 실패 줄" "$(cat "$WORK/tb/s4.txt")" "회수 판독 실패"
 if [[ -e "$WORK/tb/o4" ]]; then fail "takeback: 판독 실패는 아무것도 쓰지 않는다"; else pass "takeback: 판독 실패는 아무것도 쓰지 않는다"; fi
+
+# --- motion ---
+mkdir -p "$WORK/mo"
+cat > "$WORK/mo/plain.css" <<'EOF'
+:root {
+  --color-page-bg: #ffffff;
+  --space-1: 2px;
+}
+EOF
+printf -- '- `--space-1` → `2px` → 미세 간격\n' > "$WORK/mo/plain.md"
+cat > "$WORK/mo/plain.want" <<'EOF'
+{
+  "color": {
+    "tokens": [
+      {
+        "name": "color-page-bg",
+        "value": "#ffffff",
+        "usage": ""
+      }
+    ],
+    "themes": {}
+  },
+  "type": {
+    "fonts": [],
+    "families": [],
+    "groups": []
+  },
+  "spacing": {
+    "tokens": [
+      {
+        "name": "space-1",
+        "value": "2px",
+        "usage": "미세 간격"
+      }
+    ]
+  },
+  "radius": {
+    "tokens": []
+  },
+  "shadow": {
+    "tokens": []
+  }
+}
+EOF
+vt build "$WORK/mo/plain.css" "$WORK/mo/plain.md" > "$WORK/mo/plain.json"
+if cmp -s "$WORK/mo/plain.want" "$WORK/mo/plain.json"; then pass "motion: 모션 토큰이 없으면 build 바이트가 그대로다"; else fail "motion: 모션 토큰이 없으면 build 바이트가 그대로다 — $(diff "$WORK/mo/plain.want" "$WORK/mo/plain.json" | tr '\n' '|')"; fi
+vt report "$WORK/mo/plain.css" "$WORK/mo/plain.md" > "$WORK/mo/plain.txt"
+check "motion: 모션 토큰이 없으면 report 에 모션 줄이 없다" "$(grep -c motion "$WORK/mo/plain.txt" || true)" "0"
+
+cat > "$WORK/mo/tokens.css" <<'EOF'
+:root {
+  --color-page-bg: #ffffff;
+  --duration-enter: 200ms;
+  --delay-list: 40ms;
+  --easing-enter: cubic-bezier(0.2, 0, 0, 1);
+  --ease-exit: ease-in;
+  --motion-page: var(--duration-enter);
+  --size-band: 48px;
+}
+EOF
+cat > "$WORK/mo/tokens.md" <<'EOF'
+### 모션
+
+- `--duration-enter` → `200ms` → 등장
+EOF
+vt build "$WORK/mo/tokens.css" "$WORK/mo/tokens.md" > "$WORK/mo/out.json"
+vt report "$WORK/mo/tokens.css" "$WORK/mo/tokens.md" > "$WORK/mo/report.txt"
+check "motion: 다섯 접두가 모션 종류로 실린다" \
+  "$(jget "$WORK/mo/out.json" '[(t["name"], t["value"]) for t in o["motion"]["tokens"]]')" \
+  "[('duration-enter', '200ms'), ('delay-list', '40ms'), ('easing-enter', 'cubic-bezier(0.2, 0, 0, 1)'), ('ease-exit', 'ease-in'), ('motion-page', '200ms')]"
+check "motion: 쓰임은 tokens.md 에서 온다" "$(jget "$WORK/mo/out.json" 'o["motion"]["tokens"][0]["usage"]')" "등장"
+has_line "motion: report 가 수를 낸다" "$WORK/mo/report.txt" "수${TAB}motion.tokens${TAB}5"
+check "motion: 모션 토큰은 빠짐 줄에 없다" "$(grep '^빠짐' "$WORK/mo/report.txt")" "빠짐${TAB}size-band${TAB}캔버스에 그 종류가 없음"
+
+# medit <out json> <python statements over o>
+medit() {
+  python3 -c 'import json,sys; o=json.load(open(sys.argv[1], encoding="utf-8")); exec(sys.argv[3]); open(sys.argv[2],"w",encoding="utf-8").write(json.dumps(o, ensure_ascii=False))' \
+    "$WORK/mo/out.json" "$1" "$2"
+}
+# mverify <json> <output file> — sets rc
+mverify() { rc=0; vt verify "$WORK/mo/tokens.css" "$WORK/mo/tokens.md" --json "$1" > "$2" || rc=$?; }
+NOTE="참고${TAB}모션 키를 되읽지 못함"
+
+mverify "$WORK/mo/out.json" "$WORK/mo/v0.txt"
+check "motion: 키까지 같은 되읽기는 일치(0)" "$rc" "0"
+check "motion: 키가 있으면 참고 줄이 없다" "$(grep -cxF -- "$NOTE" "$WORK/mo/v0.txt" || true)" "0"
+medit "$WORK/mo/nokey.json" 'del o["motion"]'
+mverify "$WORK/mo/nokey.json" "$WORK/mo/v1.txt"
+check "motion: 키가 빠진 되읽기는 일치(0)" "$rc" "0"
+has_line "motion: 키가 빠진 되읽기는 참고 줄을 낸다" "$WORK/mo/v1.txt" "$NOTE"
+has_line "motion: 키가 빠진 되읽기의 판정" "$WORK/mo/v1.txt" "판정${TAB}일치"
+medit "$WORK/mo/nokey2.json" 'del o["motion"]; o["color"]["tokens"].pop()'
+mverify "$WORK/mo/nokey2.json" "$WORK/mo/v2.txt"
+check "motion: 키가 빠져도 다른 종류의 불일치는 잡는다(1)" "$rc" "1"
+has_line "motion: 다른 종류의 불일치 줄" "$WORK/mo/v2.txt" "판정${TAB}불일치${TAB}수 다름 — color.tokens 로컬 1 되읽음 0"
+medit "$WORK/mo/value.json" 'o["motion"]["tokens"][0]["value"]="300ms"'
+mverify "$WORK/mo/value.json" "$WORK/mo/v3.txt"
+check "motion: 값이 다르면 불일치(1)" "$rc" "1"
+has_line "motion: 값 불일치 줄" "$WORK/mo/v3.txt" "판정${TAB}불일치${TAB}로컬 build 결과와 다름"
+medit "$WORK/mo/count.json" 'o["motion"]["tokens"].pop()'
+mverify "$WORK/mo/count.json" "$WORK/mo/v4.txt"
+check "motion: 수가 다르면 불일치(1)" "$rc" "1"
+has_line "motion: 수 불일치 줄" "$WORK/mo/v4.txt" "판정${TAB}불일치${TAB}수 다름 — motion.tokens 로컬 5 되읽음 4"
+medit "$WORK/mo/shape.json" 'o["motion"]=[]'
+mverify "$WORK/mo/shape.json" "$WORK/mo/v5.txt"
+has_line "motion: 꼴이 틀린 키는 불일치" "$WORK/mo/v5.txt" "판정${TAB}불일치${TAB}꼴 표에 맞지 않는 구조 — motion"
+
+rc=0; vt takeback "$WORK/mo/tokens.css" "$WORK/mo/tokens.md" --json "$WORK/mo/nokey.json" --out "$WORK/mo/o1" > "$WORK/mo/t1.txt" || rc=$?
+check "motion: 키가 빠진 목록의 회수는 모션을 건너뛴다" "$rc $(cat "$WORK/mo/t1.txt")" "0 변경 없음"
+vt takeback "$WORK/mo/tokens.css" "$WORK/mo/tokens.md" --json "$WORK/mo/value.json" --out "$WORK/mo/o2" > "$WORK/mo/t2.txt"
+check "motion: 키가 있으면 값 편집을 회수한다" "$(cat "$WORK/mo/t2.txt")" "바뀜${TAB}duration-enter${TAB}Light${TAB}200ms${TAB}300ms"
+if grep -qF -- '--duration-enter: 300ms;' "$WORK/mo/o2/tokens.css" && grep -qF -- '→ `300ms` → 등장' "$WORK/mo/o2/tokens.md"; then
+  pass "motion: 회수한 값이 두 후보 파일에 쓰인다"
+else
+  fail "motion: 회수한 값이 두 후보 파일에 쓰인다"
+fi
 
 # --- usage ---
 rc=0; vt frob "$WORK/cc/tokens.css" "$WORK/cc/tokens.md" >/dev/null 2>&1 || rc=$?

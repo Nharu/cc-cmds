@@ -14,14 +14,22 @@ one key per kind the canvas draws — `color.tokens` and `color.themes`,
 bytes: items in the declaration order of `tokens.css`, `ensure_ascii=False`,
 indent 2 and one final newline. Every kind is written even when empty.
 
-`report` prints one `수\t<kind>\t<n>` line per kind and one
-`빠짐\t<name>\t<reason>` line per token the list does not carry.
+A token named `duration-`, `delay-`, `easing-`, `ease-` or `motion-` is a motion
+token. `motion.tokens` carries them, and the key is written only when there is
+one: a design system without motion tokens gives the bytes it gave before the
+kind existed.
+
+`report` prints one `수\t<kind>\t<n>` line per kind (`motion.tokens` only when
+there is a motion token) and one `빠짐\t<name>\t<reason>` line per token the
+list does not carry.
 
 `verify` prints the `report` lines of the local files, then `판정\t일치` (exit 0)
 or one `판정\t불일치\t<reason>` line per mismatch (exit 1): the read-back file
 is not JSON, it is the older top-level `tokens` shape (`옛 꼴`), it does not
 fit the shape table, or it differs from the local `build` (a kind whose count
-differs is named with both counts). Dropped tokens alone are no mismatch.
+differs is named with both counts). Dropped tokens alone are no mismatch, and
+neither is a read-back file without the `motion` key: the other kinds are
+compared and one `참고\t모션 키를 되읽지 못함` line is added.
 
 `takeback` compares the canvas file with the local `build` and writes candidate
 `tokens.css` and `tokens.md` into DIR. It changes only the value bytes of
@@ -32,7 +40,8 @@ a style field on the token the style points at. A token whose base value moved
 also has the value cell of its `tokens.md` line changed. Values are compared
 with surrounding blanks removed, inner blanks collapsed and hex colours lower
 case, so a spelling difference is no edit. Names added or removed, and one
-token edited to two values through two styles, are not taken. It prints
+token edited to two values through two styles, are not taken. Motion tokens are
+left alone when the canvas file has no `motion` key. It prints
 `바뀜\t<name>\t<theme>\t<before>\t<after>[\t별칭 풀림]` and
 `안받음\t<name>\t<reason>` lines, or `변경 없음`. A canvas file the shape table
 cannot read prints `회수 판독 실패` and exits 1 with nothing written. No
@@ -63,6 +72,10 @@ LIST_KINDS = (
     ("shadow.tokens", "shadow", "tokens"),
 )
 TOP_KEYS = ("color", "type", "spacing", "radius", "shadow")
+# The one optional kind: present in a list only when it has a motion token.
+MOTION_LABEL, MOTION_TOP = "motion.tokens", "motion"
+MOTION_KIND = (MOTION_LABEL, MOTION_TOP, "tokens")
+MOTION_PREFIXES = ("duration-", "delay-", "easing-", "ease-", "motion-")
 THEMES_KEY = "themes"
 FONTS_KEY = "fonts"
 GROUPS_KEY = "groups"
@@ -394,12 +407,15 @@ class Model:
             return ("radius", resolved)
         if name.startswith(("shadow-", "elevation-")):
             return ("shadow", resolved)
+        if name.startswith(MOTION_PREFIXES):
+            return ("motion", resolved)
         return ("drop", R_NO_KIND)
 
     def build_lists(self):
-        self.lists = {label: [] for label, _, _ in LIST_KINDS}
+        self.lists = {label: [] for label, _, _ in LIST_KINDS + (MOTION_KIND,)}
         target = {"color": "color.tokens", "alias": "color.tokens", "family": "type.families",
-                  "spacing": "spacing.tokens", "radius": "radius.tokens", "shadow": "shadow.tokens"}
+                  "spacing": "spacing.tokens", "radius": "radius.tokens", "shadow": "shadow.tokens",
+                  "motion": MOTION_LABEL}
         self.type_tokens = {"size": [], "line": [], "weight": [], "family": []}
         for name in self.names:
             kind, value = self.kinds[name]
@@ -506,7 +522,7 @@ class Model:
         def items(label):
             return [self.item(n) for n in self.lists[label]]
         styles = [self.style_obj(s, f) for s, f in self.styles]
-        return {
+        obj = {
             "color": {"tokens": items("color.tokens"),
                       THEMES_KEY: {d: {n: v for n, v in entries} for d, _, entries in self.themes}},
             "type": {FONTS_KEY: [], "families": items("type.families"),
@@ -515,6 +531,14 @@ class Model:
             "radius": {"tokens": items("radius.tokens")},
             "shadow": {"tokens": items("shadow.tokens")},
         }
+        if self.lists[MOTION_LABEL]:
+            obj[MOTION_TOP] = {"tokens": items(MOTION_LABEL)}
+        return obj
+
+
+def kinds_in(obj):
+    """The list kinds `obj` is read with: motion only when it has the key."""
+    return LIST_KINDS + ((MOTION_KIND,) if MOTION_TOP in obj else ())
 
 
 def strip_prefix(name, prefixes):
@@ -602,7 +626,7 @@ def read_shape(obj):
     if "tokens" in obj and not any(k in obj for k in TOP_KEYS):
         raise ShapeError("옛 꼴")
     lists = {}
-    for label, top, key in LIST_KINDS:
+    for label, top, key in kinds_in(obj):
         section = obj.get(top, {})
         if not isinstance(section, dict):
             raise ShapeError(top)
@@ -648,8 +672,8 @@ def read_shape(obj):
 
 
 def counts(obj):
-    c = {}
-    for label, top, key in LIST_KINDS:
+    c = {MOTION_LABEL: 0}
+    for label, top, key in kinds_in(obj):
         c[label] = len(obj.get(top, {}).get(key, []))
     c["color.themes"] = sum(len(v) for v in obj.get("color", {}).get(THEMES_KEY, {}).values())
     c["type.fonts"] = len(obj.get("type", {}).get(FONTS_KEY, []))
@@ -678,6 +702,8 @@ def dumps(obj):
 def report_lines(model):
     c = counts(model.to_json())
     out = [f"수\t{k}\t{c[k]}" for k in COUNT_KINDS]
+    if c[MOTION_LABEL]:
+        out.append(f"수\t{MOTION_LABEL}\t{c[MOTION_LABEL]}")
     out += [f"빠짐\t{n}\t{r}" for n, r in model.dropped]
     return out
 
@@ -710,9 +736,12 @@ def cmd_verify(args):
         except ShapeError as exc:
             reason = str(exc)
             verdicts = ["옛 꼴" if reason == "옛 꼴" else f"꼴 표에 맞지 않는 구조 — {reason}"]
+    if got is not None and not verdicts and MOTION_TOP in local and MOTION_TOP not in got:
+        del local[MOTION_TOP]
+        lines.append("참고\t모션 키를 되읽지 못함")
     if got is not None and not verdicts and got != local:
         lc, gc = counts(local), counts(got)
-        for k in COUNT_KINDS:
+        for k in COUNT_KINDS + (MOTION_LABEL,):
             if lc[k] != gc[k]:
                 verdicts.append(f"수 다름 — {k} 로컬 {lc[k]} 되읽음 {gc[k]}")
         if not verdicts:
@@ -762,7 +791,7 @@ def cmd_takeback(args):
         return None
 
     # lists
-    for label, _, _ in LIST_KINDS:
+    for label, _, _ in kinds_in(canvas):
         local = model.lists[label]
         got = clists[label]
         names_diff(local, got)
