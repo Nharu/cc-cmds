@@ -454,7 +454,7 @@ check "14일 넘은 회차만 지운다" \
 awk -F '\t' 'BEGIN { OFS = "\t" } $1 == "cond" { if ($2 == "os") $3 = "Elsewhere"; print }' "$FIX/baseline.tsv" > "$FAKE_CTL/cond"
 suite --runs --round current
 check "다른 호스트 — 종료 0" "$RC" 0
-check "다른 호스트 — 판정한 단위가 없다" "$(has "$WORK/out" '범위: 판정 0/62· 새로 잰 단위 없음 · 다시 쓴 단위 없음 ·')" 1
+check "다른 호스트 — 판정한 단위가 없다" "$(has "$WORK/out" '범위: 판정 0/62 · 새로 잰 단위 없음 · 다시 쓴 단위 없음 ·')" 1
 check "다른 호스트 — 아무것도 재지 않는다" "$CALLED" ""
 awk -F '\t' 'BEGIN { OFS = "\t" } $1 == "cond" { if ($2 == "spec") $3 = "0"; print }' "$FIX/baseline.tsv" > "$FAKE_CTL/cond"
 suite --runs --units U1
