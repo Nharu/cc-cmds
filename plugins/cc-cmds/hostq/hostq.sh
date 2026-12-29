@@ -969,7 +969,8 @@ hq_wait_traps() {
 }
 
 # From hq_sig_hold to hq_sig_free a signal is only kept: a file that is removed
-# also gets its line. hq_sig_free then ends the wait for the first one kept.
+# also gets its line, and a pause is over before the wait ends. hq_sig_free then
+# ends the wait for the first one kept.
 hq_sig_hold() {
   HQ_KEPT=""
   trap 'HQ_KEPT=${HQ_KEPT:-2}' INT
@@ -2194,7 +2195,13 @@ hq_wait() {
     fi
     hq_poll
     case "$HQ_PIPE_FD:$HQ_POLL" in
-      [3-9]:[1-9]|[3-9]:[1-9][0-9]) read -r -t "$HQ_POLL" -u "$HQ_PIPE_FD" _ || true ;;
+      [3-9]:[1-9]|[3-9]:[1-9][0-9])
+        # A trap that runs inside `read -t` is cut short when the time runs
+        # out, and its exit is lost: the signal is kept until the read is over.
+        hq_sig_hold
+        read -r -t "$HQ_POLL" -u "$HQ_PIPE_FD" _ || true
+        hq_sig_free
+        ;;
       *) sleep "$HQ_POLL" ;;
     esac
   done
