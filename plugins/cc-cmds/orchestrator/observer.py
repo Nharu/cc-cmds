@@ -97,6 +97,29 @@ BASE_PROBES = ("LEDGER", "halt/", "halt/shift/", "started-at", "done", "ends-on-
 # are never a change: passed over by name, as watch.sh passes over them.
 SELF_WRITTEN = ("watch.pid", "checks.pid", "checks.observed")
 
+# A session's facts block is computed again when an input moved, when its `next`
+# instant passed, or when this many seconds passed since the last computation;
+# otherwise it is renewed in place.
+FACTS_RECOMPUTE_MAX_S = 300
+# How far ahead a renewal puts `expires`.
+FACTS_RENEW_S = 60
+# A registration nobody has drawn from for this long is dropped.
+SEEN_MAX_S = 600
+# What a session's inputs are compared by. Each run's own files are listed from
+# these directories, and a file up to `SMALL_FILE` bytes is compared by content.
+SESSION_DIRS = ("", "apply", "clause-exec", "halt", "halt/shift")
+SMALL_FILE = 4096
+# Rewritten on a clock of their own and read by neither display script.
+SESSION_SKIP = ("watch.mode", "watch.next", "watch.failover-clock", "watch.state",
+                "host-load.jsonl", "checks.snapshot", "feed.heartbeat", "feed.cursor",
+                "feed.state")
+# The ages at which the shared predicates in liveness.sh and the status line stop
+# reading a refreshed input as fresh, and the wait after a limit reset.
+HEARTBEAT_STALE_S = 120
+RELAY_SILENCE_S = 300
+RELAY_AFTER_WAKE_S = 120
+RESET_GRACE_S = 60
+
 # The input keys each registered kind is computed with. The status line reads
 # `session_id` and `transcript_path` from stdin and these from its environment.
 SL_KEYS = ("CLAUDE_CONFIG_DIR", "XDG_STATE_HOME", "HOME", "CC_CMDS_AUTOPILOT_TZ",
@@ -624,6 +647,9 @@ def register(opts):
             continue
         d = obs_path(kind)
         make_dir(d)
+        # The mark goes first, so a session registered again after its old one
+        # was dropped is never seen with the old age.
+        write_atomic(os.path.join(d, sid + ".seen"), "1")
         write_atomic(os.path.join(d, sid + ".reg"), "".join("%s=%s\n" % kv for kv in pairs))
 
 
@@ -949,9 +975,12 @@ class Daemon:
         self.signum = None        # the last end signal received
         self.mods = load_modules()
         self.runs = {}
-        self.facts = {}        # (kind, sid) -> {"sig", "retry"}
+        self.facts = {}        # (kind, sid) -> {"sig", "retry", "at"}
         self.facts_started = {}  # (kind, sid) -> pass time its last recomputation started
         self.children = []     # recompute children
+        self.read_cache = {}   # (what, path) -> (stat key, value read from the file)
+        self.read_used = set()  # the keys of `read_cache` this pass asked for
+        self.pass_memo = {}    # what one pass works out once for every session
         self.batches = {}      # job -> thread
         self.batch_wait = {}   # job -> {"since", "logged"} while deferred
         self.drops = []
@@ -1090,6 +1119,8 @@ class Daemon:
         for c in self.children:
             kill_group(c["p"])
             unlink_quiet(c["out"])
+            if c["rows"]:
+                unlink_quiet(c["rows"])
         for run in self.runs.values():
             for job in run.jobs:
                 pidf = os.path.join(run.rd, self.mods[job].PID_FILE)
@@ -1381,49 +1412,216 @@ class Daemon:
                 os.close(w)
 
     # -- precomputed facts -------------------------------------------------
+    #
+    # A BLOCK IS RENEWED RATHER THAN COMPUTED AGAIN WHILE NOTHING IT WAS DRAWN
+    # FROM MOVED. Every pass signs each registered session's inputs. The scripts
+    # give a block the instant it can next change with no input changing (`next`),
+    # so while the signature holds, that instant is ahead and the last
+    # computation is less than `FACTS_RECOMPUTE_MAX_S` old, an expiring block only
+    # has its clock lines rewritten, which costs no process.
+    #
+    # WHAT IS REFRESHED ALL THE TIME IS SIGNED BY ITS FRESHNESS, NOT ITS TIME. A
+    # heartbeat, `relay.live`, a waiting marker and the watcher's note of when it
+    # first saw a wake key are read apart, and what they say is signed with
+    # whether each clock in them is still inside the age its readers accept.
+    # Signed whole, a run at rest would be computed again at every refresh.
+    # The CI wake times are not here: only the shared predicates work them out,
+    # and the ceiling above brings such a change to the screen.
 
-    def input_sig(self, kind, sid, reg, regpath):
-        items = [("reg", stat_sig(regpath))]
-        idx = reg.get("index") if kind == "pane" else os.path.join(session_dir(), sid)
-        items.append(("index", stat_sig(idx)))
-        rids = [ln.strip() for ln in (read_text(idx) or "").split("\n") if ln.strip()]
-        for rid in rids:
-            if "/" in rid or rid in (".", ".."):
+    def read_as(self, path, what, fn, st=None):
+        """`fn(text)` of the file, read again only when its stat moved; None
+        when the file cannot be read. The stat is taken before the read, so a
+        write during the read is seen by the next pass."""
+        try:
+            st = st or os.stat(path)
+        except OSError:
+            return None
+        mark = (st.st_mtime_ns, st.st_size, st.st_ino)
+        key = (what, path)
+        self.read_used.add(key)
+        got = self.read_cache.get(key)
+        if got is not None and got[0] == mark:
+            return got[1]
+        text = read_text(path, 1 << 26)
+        if text is None:
+            return None
+        val = fn(text)
+        self.read_cache[key] = (mark, val)
+        return val
+
+    def text_of(self, path, st=None):
+        return self.read_as(path, "text", lambda t: t, st)
+
+    def drop_unread(self):
+        """Forget the cached files this pass did not ask for."""
+        for key in [k for k in self.read_cache if k not in self.read_used]:
+            del self.read_cache[key]
+
+    def stall_limit(self, rd, code):
+        """The stall threshold `cc_effective_stall` would give: the value in
+        `watch.stall` while its writer lives, else the one default declared in
+        the `watch.sh` beside the display script, else None. The writer's start
+        time is not compared."""
+        ln = ((self.text_of(os.path.join(rd, "watch.stall")) or "") + "\n\n").split("\n")
+        v = "".join(ln[0].split())
+        if v.isdigit() and int(v) > 0 and line_alive(ln[1]):
+            return int(v)
+        decl = self.read_as(os.path.join(code, "watch.sh"), "stall", STALL_RE.findall) or []
+        return int(decl[0]) if len(decl) == 1 and int(decl[0]) > 0 else None
+
+    def busy_marks(self):
+        """The fleet's run markers by run id, with whether each holder lives."""
+        out = self.pass_memo.get("busy")
+        if out is None:
+            out = self.pass_memo["busy"] = {}
+            d = os.path.join(state_root(), "pace", "busy")
+            for name, st in list_files(d):
+                t = self.text_of(os.path.join(d, name), st) or ""
+                ln = (t + "\n\n\n").split("\n")
+                out.setdefault("".join(ln[2].split()), []).append((name, t, line_alive(ln[0])))
+        return out
+
+    def worktree_head(self, wt):
+        """The commit a worktree's HEAD names, read from its files: no `git` is
+        run on a pass."""
+        gd = os.path.join(wt, ".git")
+        if not os.path.isdir(gd):
+            t = self.text_of(gd) or ""
+            if not t.startswith("gitdir:"):
+                return None
+            gd = os.path.join(wt, t[len("gitdir:"):].strip())
+        head = (self.text_of(os.path.join(gd, "HEAD")) or "").strip()
+        if not head.startswith("ref:"):
+            return head
+        ref = head[len("ref:"):].strip()
+        common = os.path.join(gd, (self.text_of(os.path.join(gd, "commondir")) or ".").strip())
+        t = self.text_of(os.path.join(common, ref))
+        if t is not None:
+            return t.strip()
+
+        def packed(text):
+            for ln in text.split("\n"):
+                sha, _, name = ln.partition(" ")
+                if name == ref:
+                    return sha
+            return ""
+        return self.read_as(os.path.join(common, "packed-refs"), "ref " + ref, packed)
+
+    def relay_mark(self, rd, text, led, now):
+        """`relay.live` without `refreshed=`, whether that refresh is fresh,
+        whether the relay lives and whether each wake time it names is long
+        past; then the files its waits are judged by."""
+        val = {}
+        for ln in text.split("\n"):
+            k, sep, v = ln.partition("=")
+            if sep:
+                val[k] = v.strip()
+        ref = val.get("refreshed", "")
+        out = [without_line(text, "refreshed="), line_alive(text.split("\n", 1)[0]),
+               ref.isdigit() and now - int(ref) < RELAY_SILENCE_S]
+        resets = [e.rpartition(":") for e in val.get("reset", "").split(",") if ":" in e]
+        for at, grace in [(ep, RESET_GRACE_S) for _, _, ep in resets] \
+                + [(val.get("defer", ""), 0), (val.get("resume", ""), 0)]:
+            out.append(at.isdigit() and now - int(at) - grace > RELAY_AFTER_WAKE_S)
+        for key, _, _ in resets:
+            # The stream of the attempt whose limit is waited out.
+            ld = os.path.join(rd, "log")
+            if key.startswith("교대#"):
+                out.append(stat_sig(os.path.join(ld, "shift-%s.json" % key[len("교대#"):])))
+            else:
+                out.append(tuple((n, st.st_mtime_ns, st.st_size) for n, st in list_files(ld)
+                                 if n.startswith(key + "#") and n.endswith(".json")))
+        segs = [s for f in ("ci", "stages") for s in val.get(f, "").split(",") if s not in ("", "-")]
+        if segs and led:
+            trees = self.read_as(led, "worktrees", segment_worktrees) or {}
+            for s in segs:
+                if trees.get(s):
+                    out.append((s, self.worktree_head(trees[s])))
+        return tuple(out)
+
+    def file_mark(self, rd, rel, st, led, code, now):
+        """What one file of a run directory is compared by."""
+        path = os.path.join(rd, rel)
+        text = self.text_of(path, st) if st.st_size <= SMALL_FILE or rel in READ_APART \
+            or rel.endswith(".waiting") else None
+        if rel == "watch.heartbeat":
+            grew = GROWTH_RE.findall(text or "")
+            return (grew[-1] if grew else None, now - int(st.st_mtime) > HEARTBEAT_STALE_S)
+        if rel == "relay.live":
+            return self.relay_mark(rd, text or "", led, now)
+        if rel == "watch.relay-seen":
+            ats = [ln.rpartition("\t")[2] for ln in (text or "").split("\n")]
+            return (text, tuple(a.isdigit() and now - int(a) > RELAY_AFTER_WAKE_S for a in ats))
+        if rel.endswith(".waiting") and "/" not in rel:
+            limit = self.stall_limit(rd, code)
+            at = last_value(text or "", "갱신=")
+            fresh = None
+            if limit is not None:
+                fresh = at.isdigit() and now - int(at) < limit
+            return (without_line(text or "", "갱신="), line_alive(last_value(text or "", "보유자=")), fresh)
+        out = [text if text is not None else (st.st_size, st.st_mtime_ns)]
+        ln = ((text or "") + "\n\n\n").split("\n")
+        if rel == "shift.live":
+            out += [line_alive(ln[0]), line_alive(ln[2])]
+        elif rel == "watch.stall":
+            out.append(line_alive(ln[1]))
+        elif rel.endswith((".pid", ".sup", ".sup.self")):
+            out.append(line_alive(ln[0]))
+        # The scripts read these files' own times, so a rewrite of the same
+        # bytes moves what they show.
+        if rel == "done" or rel.endswith((".pid", ".launch")) or ".pid.settling" in rel:
+            out.append(int(st.st_mtime))
+        return tuple(out)
+
+    def run_sig(self, rid, code, now):
+        """The part of a signature one run gives, worked out once a pass for
+        every session and kind that shows it."""
+        key = (rid, code)
+        if key in self.pass_memo:
+            return self.pass_memo[key]
+        rd = os.path.join(run_root(), rid)
+        led = (self.text_of(os.path.join(rd, "ledger-path")) or "").split("\n", 1)[0]
+        items = []
+        for sub in SESSION_DIRS:
+            for name, st in list_files(os.path.join(rd, sub)):
+                if name in SESSION_SKIP or name.endswith(".log"):
+                    continue
+                rel = os.path.join(sub, name)
+                items.append((rel, self.file_mark(rd, rel, st, led, code, now)))
+        if led:
+            items.append(("ledger", stat_sig(led)))
+            items.append(("plan", stat_sig(os.path.join(os.path.dirname(led), rid + ".plan.md"))))
+        items.append(("busy", tuple(self.busy_marks().get(rid, ()))))
+        out = self.pass_memo[key] = tuple(items)
+        return out
+
+    def session_sig(self, kind, sid, reg, now):
+        """Everything a session's block is computed from, as one value."""
+        idx = reg["index"] if kind == "pane" else os.path.join(session_dir(), sid)
+        code = os.path.dirname(reg["script"])
+        items = [("reg", tuple(sorted(reg.items()))), ("index", stat_sig(idx))]
+        seen = set()
+        for rid in (self.text_of(idx) or "").split("\n"):
+            rid = rid.strip()
+            if not rid or "/" in rid or rid in (".", "..") or rid in seen:
                 continue
-            rd = os.path.join(run_root(), rid)
-            items.append((rid, "ledger-path", stat_sig(os.path.join(rd, "ledger-path"))))
-            led = (read_text(os.path.join(rd, "ledger-path"), 4096) or "").split("\n", 1)[0]
-            if led:
-                items.append((rid, "ledger", stat_sig(led)))
-                if kind == "pane":
-                    items.append((rid, "plan", stat_sig(os.path.join(os.path.dirname(led), rid + ".plan.md"))))
-            for name in ("done", "shift.live", "ends-on-done"):
-                items.append((rid, name, stat_sig(os.path.join(rd, name))))
-            for p in sorted(glob.glob(os.path.join(rd, "*.pid")) + glob.glob(os.path.join(rd, "*.waiting"))):
-                items.append((rid, os.path.basename(p), stat_sig(p)))
-                if p.endswith(".pid"):
-                    items.append((rid, os.path.basename(p), pid_alive(read_int(p))))
-                else:
-                    items.append((rid, os.path.basename(p), waiting_alive(p)))
-            items.append((rid, "shift-alive", pid_alive(read_int(os.path.join(rd, "shift.live")))))
-            if kind == "pane":
-                items.append((rid, "halt", dir_sig(os.path.join(rd, "halt"))))
+            seen.add(rid)
+            items.append((rid, self.run_sig(rid, code, int(now))))
         items.append(("borrow", stat_sig(borrow_path(reg))))
         if kind == "pane":
             items.append(("title", stat_sig(os.path.join(state_root(), "session-title-now", sid))))
         return tuple(items)
 
-    def recompute(self, now, waiting=0):
-        # While a due tick is waiting for a slot, at most one recomputation runs,
-        # and it goes to the eligible registration whose last recomputation
-        # started longest ago: a registration whose inputs move while its child
-        # runs is eligible again at once, and would otherwise take the one slot
-        # on every pass ahead of every registration sorted after it.
-        if waiting and self.children:
-            return
-        pick = None
+    def registrations(self, now):
+        """kind -> {sid: registration}, dropping the ones that no longer hold
+        and the ones nobody has drawn from for `SEEN_MAX_S`."""
+        out = {}
+        # A session with a child running is left alone whole: started beside it,
+        # its other block would be computed apart and stay out of step.
+        busy = {c["key"][1] for c in self.children}
         for kind in ("sl", "pane"):
             kd = obs_path(kind)
+            out[kind] = {}
             try:
                 names = sorted(os.listdir(kd))
             except OSError:
@@ -1432,51 +1630,132 @@ class Daemon:
                 if not name.endswith(".reg"):
                     continue
                 sid = name[:-4]
-                key = (kind, sid)
-                if any(c["key"] == key for c in self.children):
+                if sid in busy:
                     continue
-                regpath = os.path.join(kd, name)
-                reg = read_reg(regpath)
+                reg = self.read_as(os.path.join(kd, name), "reg", parse_reg)
+                seen = mtime_of(os.path.join(kd, sid + ".seen"))
                 if reg is None or reg.get("sid") != sid or not sid_ok(sid) \
                         or not script_ok(reg.get("script", ""), KINDS[kind]["script"]) \
                         or (kind == "pane" and not index_ok(reg.get("index", ""))) \
-                        or (kind == "sl" and not os.path.isfile(os.path.join(session_dir(), sid))):
+                        or (kind == "sl" and not os.path.isfile(os.path.join(session_dir(), sid))) \
+                        or (seen is not None and now - seen > SEEN_MAX_S):
                     self.forget(kind, sid)
                     continue
-                sig = self.input_sig(kind, sid, reg, regpath)
-                st = self.facts.get(key)
-                exp = facts_expires(os.path.join(kd, sid + ".facts"))
-                if st is not None and st["sig"] == sig:
-                    if st.get("retry") is not None:
-                        if now < st["retry"]:
-                            continue
-                    elif exp is not None and now < exp - self.period:
-                        continue
-                if waiting:
-                    last = self.facts_started.get(key, float("-inf"))
-                    if pick is None or last < pick[0]:
-                        pick = (last, kind, sid, reg, sig)
-                    continue
-                if not self.tick_room():
-                    return
-                self.facts_started[key] = now
-                self.start_facts(kind, sid, reg, sig)
+                out[kind][sid] = reg
+        return out
+
+    def facts_due(self, kind, sid, sig, now):
+        """`no`, `renew` or `compute` for one block on this pass."""
+        st = self.facts.get((kind, sid))
+        if st is None or st["sig"] != sig:
+            return "compute"
+        if st["retry"] is not None:
+            return "no" if now < st["retry"] else "compute"
+        text = self.text_of(obs_path(kind, sid + ".facts")) or ""
+        exp, nxt = block_epoch(text, "expires"), block_epoch(text, "next")
+        if exp is None or not 0 <= now - st["at"] < FACTS_RECOMPUTE_MAX_S \
+                or (nxt is not None and now >= nxt):
+            return "compute"
+        if now < exp - self.period:
+            return "no"
+        return "compute" if nxt is None else "renew"
+
+    def renew_facts(self, kind, sid, now):
+        """Move an unchanged block's clock lines in place; False when the block
+        is not one that can be renewed."""
+        path = obs_path(kind, sid + ".facts")
+        text = self.text_of(path) or ""
+        rid = block_value(text, "rid")
+        nxt = block_epoch(text, "next")
+        if text.split("\n", 1)[0] != KINDS[kind]["head"] or nxt is None \
+                or not rid or "/" in rid or rid in (".", ".."):
+            return False
+        exp = min(int(now) + FACTS_RENEW_S, nxt)
+        if exp <= (block_epoch(text, "expires") or 0):
+            return True
+        vals = {"computed": int(now), "expires": exp}
+        hb = mtime_of(os.path.join(run_root(), rid, "watch.heartbeat"))
+        if hb is not None:
+            vals["hb"] = int(hb)
+        text = block_with(text, vals)
+        if text is None:
+            return False
+        try:
+            write_atomic(path, text)
+        except OSError:
+            return False
+        return True
+
+    def recompute(self, now, waiting=0):
+        # While a due tick is waiting for a slot, at most one recomputation runs,
+        # and it goes to the eligible session whose last recomputation started
+        # longest ago: a session whose inputs move while its child runs is
+        # eligible again at once, and would otherwise take the one slot on every
+        # pass ahead of every session sorted after it. A renewal starts nothing,
+        # so it goes on whether or not there is room for a child.
+        full = bool(waiting and self.children)
+        self.pass_memo = {}
+        self.read_used = set()
+        regs = self.registrations(now)
+        units = []
+        for sid, reg in regs["sl"].items():
+            if sid in regs["pane"] and joins(reg, regs["pane"][sid]):
+                units.append((sid, (("sl", reg), ("pane", regs["pane"].pop(sid)))))
+            else:
+                units.append((sid, (("sl", reg),)))
+        units += [(sid, (("pane", reg),)) for sid, reg in regs["pane"].items()]
+        pick = None
+        for sid, members in units:
+            work = [(kind, reg, self.session_sig(kind, sid, reg, now)) for kind, reg in members]
+            due = [self.facts_due(kind, sid, sig, now) for kind, _, sig in work]
+            # The two blocks of a joined session are computed together, so that
+            # their computations never fall out of step and cost twice.
+            if "compute" not in due and all(
+                    self.renew_facts(kind, sid, now)
+                    for (kind, _, _), d in zip(work, due) if d == "renew"):
+                continue
+            full = full or not (waiting or self.tick_room())
+            if full:
+                continue
+            if waiting:
+                last = self.facts_started.get((work[0][0], sid), float("-inf"))
+                if pick is None or last < pick[0]:
+                    pick = (last, sid, work)
+                continue
+            self.start_unit(sid, work, now)
+        self.drop_unread()
         if pick is not None:
-            _, kind, sid, reg, sig = pick
+            self.start_unit(pick[1], pick[2], now)
+
+    def start_unit(self, sid, work, now):
+        for kind, _, _ in work:
             self.facts_started[(kind, sid)] = now
-            self.start_facts(kind, sid, reg, sig)
+        kind, reg, sig = work[0]
+        self.start_facts(kind, sid, reg, sig, now, pair=work[1][1:] if len(work) > 1 else None)
 
     def forget(self, kind, sid):
-        unlink_quiet(obs_path(kind, sid + ".reg"))
-        unlink_quiet(obs_path(kind, sid + ".facts"))
+        for ext in (".reg", ".facts", ".seen"):
+            unlink_quiet(obs_path(kind, sid + ext))
         self.facts.pop((kind, sid), None)
         self.facts_started.pop((kind, sid), None)
 
-    def start_facts(self, kind, sid, reg, sig):
+    # ONE COMPUTATION SERVES A SESSION'S TWO BLOCKS. With `pair`, the pane's
+    # registration and signature, the status line also leaves the pane's rows in
+    # a file, and the pane that follows it takes them from there instead of
+    # running the status line again. `rows` is that file for the pane's turn, and
+    # `nxt` the `next` of the status line's block.
+    def start_facts(self, kind, sid, reg, sig, now, pair=None, rows=None, nxt=None):
         k = KINDS[kind]
         env = {n[4:]: v for n, v in reg.items() if n.startswith("env.")}
         env["PATH"] = CHILD_PATH
         env[k["var"]] = "1"
+        env["CC_FACTS_NEXT"] = "1"
+        if pair:
+            rows = obs_path(".%s.rows.%d" % (sid, self.pid))
+            unlink_quiet(rows)
+            env["CC_SL_PANE_ROWS_OUT"] = rows
+        elif rows:
+            env["CC_PANE_SL_ROWS"] = rows
         cwd = reg.get("cwd", "/")
         if not os.path.isdir(cwd):
             cwd = "/"
@@ -1491,6 +1770,8 @@ class Daemon:
         else:
             argv = ["bash", reg["script"], sid]
             data = b""
+        c = {"key": (kind, sid), "out": out, "sig": sig, "now": now, "pair": pair,
+             "rows": rows, "next": nxt, "t0": time.monotonic()}
         try:
             fo = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             try:
@@ -1499,20 +1780,22 @@ class Daemon:
             finally:
                 os.close(fo)
         except OSError as e:
-            log("사실 계산 기동 실패 %s %s: %s" % (kind, sid, e))
-            self.facts[(kind, sid)] = {"sig": sig, "retry": time.time() + FAILED_RETRY_S}
+            self.facts_failed(c, "기동 실패 — %s" % e)
             return
         try:
             p.stdin.write(data)
             p.stdin.close()
         except OSError:
             pass
-        self.children.append({"key": (kind, sid), "p": p, "out": out, "sig": sig,
-                              "t0": time.monotonic()})
+        c["p"] = p
+        self.children.append(c)
 
     def reap_children(self):
+        # A finished status line may start its session's pane, so the list is
+        # taken first and what is still running is put back in front.
+        todo, self.children = self.children, []
         keep = []
-        for c in self.children:
+        for c in todo:
             p = c["p"]
             if p.poll() is None:
                 if time.monotonic() - c["t0"] > CHILD_TIMEOUT_S:
@@ -1527,13 +1810,18 @@ class Daemon:
                 keep.append(c)
                 continue
             self.facts_done(c)
-        self.children = keep
+        self.children = keep + self.children
 
     def facts_failed(self, c, why):
         kind, sid = c["key"]
         unlink_quiet(c["out"])
+        if c["rows"]:
+            unlink_quiet(c["rows"])
         log("사실 계산 실패 %s %s: %s" % (kind, sid, why))
-        self.facts[c["key"]] = {"sig": c["sig"], "retry": time.time() + FAILED_RETRY_S}
+        retry = time.time() + FAILED_RETRY_S
+        self.facts[c["key"]] = {"sig": c["sig"], "retry": retry, "at": c["now"]}
+        if c["pair"]:
+            self.facts[("pane", sid)] = {"sig": c["pair"][1], "retry": retry, "at": c["now"]}
 
     def facts_done(self, c):
         kind, sid = c["key"]
@@ -1542,18 +1830,29 @@ class Daemon:
         if text is None or text.split("\n", 1)[0] != KINDS[kind]["head"]:
             self.facts_failed(c, "머리 줄이 맞지 않다")
             return
+        if kind == "pane" and c["rows"]:
+            unlink_quiet(c["rows"])
+        # The run the status line chose decides when the pane changes too, also
+        # when an older status line left no rows for it.
+        if kind == "pane" and c["next"] is not None:
+            exp = block_epoch(text, "expires")
+            text = block_with(text, {"next": c["next"],
+                                     "expires": min(exp or 0, c["next"])}) or text
         if "\ndormant\t1\n" in text or text.endswith("\ndormant\t1"):
             self.forget(kind, sid)
             log("등록 해제(휴면) %s %s" % (kind, sid))
-            return
-        if not os.path.exists(obs_path(kind, sid + ".reg")):
-            return
-        try:
-            write_atomic(obs_path(kind, sid + ".facts"), text)
-        except OSError as e:
-            self.facts_failed(c, str(e))
-            return
-        self.facts[c["key"]] = {"sig": c["sig"], "retry": None}
+        elif os.path.exists(obs_path(kind, sid + ".reg")):
+            try:
+                write_atomic(obs_path(kind, sid + ".facts"), text)
+            except OSError as e:
+                self.facts_failed(c, str(e))
+                return
+            self.facts[c["key"]] = {"sig": c["sig"], "retry": None, "at": c["now"]}
+        if c["pair"]:
+            reg, sig = c["pair"]
+            rows = c["rows"] if os.path.isfile(c["rows"]) else None
+            self.start_facts("pane", sid, reg, sig, c["now"], rows=rows,
+                             nxt=block_epoch(text, "next"))
 
     def registered(self):
         for kind in ("sl", "pane"):
@@ -1648,15 +1947,100 @@ def relay_sig(path):
     t = read_text(path)
     if t is None:
         return None
-    return "\n".join(ln for ln in t.split("\n") if not ln.startswith("refreshed="))
+    return without_line(t, "refreshed=")
 
 
-def waiting_alive(path):
-    h = ""
-    for ln in (read_text(path) or "").split("\n"):
-        if ln.startswith("보유자="):
-            h = "".join(ln[len("보유자="):].split())
-    return h.isdigit() and pid_alive(int(h))
+def without_line(text, head):
+    return "\n".join(ln for ln in text.split("\n") if not ln.startswith(head))
+
+
+def last_value(text, head):
+    """What follows `head` on the last line that starts with it, blanks out."""
+    v = ""
+    for ln in text.split("\n"):
+        if ln.startswith(head):
+            v = "".join(ln[len(head):].split())
+    return v
+
+
+def line_alive(line):
+    """Whether the pid a record's line holds, blanks out, answers."""
+    p = "".join(line.split())
+    return p.isdigit() and int(p) > 0 and pid_alive(int(p))
+
+
+def list_files(d):
+    """(name, stat) of each regular file in a directory, by name; none when it
+    cannot be read. A dot name and a `.tmp.` name are files being written."""
+    out = []
+    try:
+        with os.scandir(d) as it:
+            for e in it:
+                if e.name.startswith(".") or ".tmp." in e.name:
+                    continue
+                try:
+                    st = e.stat()
+                except OSError:
+                    continue
+                if stat.S_ISREG(st.st_mode):
+                    out.append((e.name, st))
+    except OSError:
+        return []
+    return sorted(out, key=lambda f: f[0])
+
+
+# The run files whose text is taken apart whatever their size.
+READ_APART = ("watch.heartbeat", "relay.live", "watch.relay-seen")
+GROWTH_RE = re.compile(r"마지막성장=([0-9]+)")
+STALL_RE = re.compile(r"(?:^|[;\s])STALL=([0-9]+)")
+
+
+def segment_worktrees(text):
+    """segment -> the worktree its last `segment` row in a ledger names."""
+    out = {}
+    for ln in text.split("\n"):
+        if not ln.startswith("- `segment` "):
+            continue
+        seg, wt = [], ""
+        for f in ln.split("|")[1:]:
+            f = f.strip()
+            if f.startswith("id="):
+                seg.append(f[len("id="):])
+            elif f.startswith("워크트리="):
+                wt = f[len("워크트리="):]
+        for s in seg:
+            out[s] = wt
+    return out
+
+
+def joins(sl, pane):
+    """Whether one computation can serve a session's status line and pane: the
+    same script directory and the same value of every input both are given."""
+    return os.path.dirname(sl["script"]) == os.path.dirname(pane["script"]) \
+        and all(sl.get("env." + k) == pane.get("env." + k) for k in SL_KEYS if k in PANE_KEYS)
+
+
+def block_value(text, key):
+    """The value of a facts block's one `key` line, or None."""
+    got = [ln[len(key) + 1:] for ln in text.split("\n") if ln.startswith(key + "\t")]
+    return got[0] if len(got) == 1 else None
+
+
+def block_epoch(text, key):
+    v = block_value(text, key)
+    return int(v) if v is not None and v.isdigit() else None
+
+
+def block_with(text, vals):
+    """The block with those keys' values replaced and every other byte kept, or
+    None when a key is not on exactly one line."""
+    if any(block_value(text, k) is None for k in vals):
+        return None
+    out = []
+    for ln in text.split("\n"):
+        k = ln.partition("\t")[0]
+        out.append("%s\t%d" % (k, vals[k]) if k in vals and ln != k else ln)
+    return "\n".join(out)
 
 
 def borrow_path(reg):
@@ -1669,10 +2053,7 @@ def borrow_path(reg):
     return p if p.startswith("/") else ""
 
 
-def read_reg(path):
-    t = read_text(path)
-    if t is None:
-        return None
+def parse_reg(t):
     out = {}
     for ln in t.split("\n"):
         if not ln:
@@ -1695,17 +2076,6 @@ def parent_note():
     except (OSError, subprocess.SubprocessError):
         name = ""
     return "%d:%s" % (ppid, "".join(name.split()) or "?")
-
-
-def facts_expires(path):
-    t = read_text(path, 1 << 20)
-    if t is None:
-        return None
-    for ln in t.split("\n"):
-        if ln.startswith("expires\t"):
-            v = ln[len("expires\t"):]
-            return int(v) if v.isdigit() else None
-    return None
 
 
 def serve():
