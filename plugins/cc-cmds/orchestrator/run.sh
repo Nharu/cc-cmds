@@ -13155,6 +13155,46 @@ pr_checks_settle() {
   printf '%s' "$PR_CHECKS_RC"
 }
 
+pr_checks_list() {
+  # pr_checks_list <slug> <pr> <required-only 0|1> <jq filter> — the filter's
+  # lines over the pull request's check list, sorted with repeats dropped; a
+  # pull request with no check prints nothing. 1 when the list could not be
+  # read. `gh` ends non-zero for a pending or a failed check too, so the lines
+  # it printed decide, not its code.
+  local out rc=0
+  out=$(
+    grc=0
+    if [ "$3" = 1 ]; then
+      gh_q "$1" pr checks "$2" --required --json name,workflow,bucket --jq "$4" || grc=$?
+    else
+      gh_q "$1" pr checks "$2" --json name,workflow,bucket --jq "$4" || grc=$?
+    fi
+    if [[ "$GH_STDERR" == *'no checks reported'* || "$GH_STDERR" == *'no required checks reported'* ]]; then grc=0; fi
+    exit "$grc"
+  ) || rc=$?
+  case "$rc" in
+    0) ;;
+    1|"$GH_CHECKS_PENDING") [ -n "$out" ] || return 1 ;;
+    *) return 1 ;;
+  esac
+  [ -n "$out" ] || return 0
+  printf '%s\n' "$out" | LC_ALL=C sort -u
+}
+
+merge_checks_steady() {
+  # merge_checks_steady <slug> <pr> <required-only 0|1> — 0 when two reads of
+  # the check list a poll interval apart are the same, and every check on it
+  # passed. A check registers when the jobs it needs are done, so a list whose
+  # every row passed can still be short of rows.
+  local a b q='.[] | [.workflow, .name, .bucket] | @tsv'
+  a=$(pr_checks_list "$1" "$2" "$3" "$q") || return 1
+  [ -n "$a" ] || return 1
+  sleep "$(checks_poll_sec)"
+  b=$(pr_checks_list "$1" "$2" "$3" "$q") || return 1
+  [ "$a" = "$b" ] || return 1
+  ! printf '%s\n' "$b" | awk -F'\t' '$NF == "pending" || $NF == "fail" || $NF == "cancel" { f = 1 } END { exit !f }'
+}
+
 merge_gate() {
   # merge_gate <segment> <branch> — 0 merged, 1 and 2 parked (the segment, the
   # act). 3 and 4 are the merge guard's and park nothing: 3 is a refusal the
@@ -13221,6 +13261,17 @@ merge_gate() {
     fi
     return 2
   fi
+  # A REJOINED HEAD WAS PUSHED MINUTES AGO, so its check list may still be
+  # growing, and the pass just read may cover only what had registered by then.
+  # A HEAD the review read had its checks through the whole review.
+  local mfw rv_head wt_head
+  mfw=$(wt_path "$seg") || mfw=$(alias_root "$al")
+  rv_head=$(review_head_of "$seg")
+  wt_head=$( cd "$mfw" 2>/dev/null && git rev-parse HEAD 2>/dev/null ) || wt_head=""
+  if [ -n "$wt_head" ] && [ -n "$rv_head" ] && [ "$wt_head" != "$rv_head" ] \
+     && ! merge_checks_steady "$slug" "$pr" "$req_only"; then
+    merge_unknown_retry "$seg" "검사 목록이 아직 바뀌고 있다" || return $?
+  fi
 
   # THE LAST READ OF `다음` BEFORE THE MERGE. The loop above branched on it, and
   # the merge rule reads the same facts; reading it again here keeps a merge from
@@ -13256,8 +13307,6 @@ merge_gate() {
   # the same reason. A head whose tree equals the reviewed one (a rebase that
   # moved nothing, an amend) passes, as it does in the merge rule's ladder, and
   # so does a rejoined head that carries the reviewed change unchanged.
-  local rv_head
-  rv_head=$(review_head_of "$seg")
   if ! merge_head_is_reviewed "$seg" "$head_sha" "$rv_head"; then
     park "$seg" act 막힘 "머지 직전 리뷰 HEAD 대조" \
       "PR head ${head_sha:-(읽지 못함)} 가 마지막 cycle 행의 리뷰 HEAD ${rv_head:-(읽지 못함)} 와 다르다" \
@@ -13296,8 +13345,7 @@ merge_gate() {
   # and the base tip are read again, since the base may have moved while the
   # checks ran. It is handed the sha the merge below pins, not an argv to read
   # one from. A refusal is never a park.
-  local mfw fz_rc=0 fz_v
-  mfw=$(wt_path "$seg") || mfw=$(alias_root "$al")
+  local fz_rc=0 fz_v
   run_gate_call gate_merge_fresh_judge "$seg" "$al" "$mfw" "$head_sha" >&2 || fz_rc=$?
   if [ "$fz_rc" != "0" ]; then
     fz_v=$(gate_row_field "$(run_gate_call gate_merge_fresh_last "$seg" 2>/dev/null || true)" '판정')
@@ -16913,21 +16961,35 @@ driver_pr_head() {
   printf '%s %s' "$pr" "$head"
 }
 
+driver_check_workflows() {
+  # driver_check_workflows <slug> <pr> — the workflows that have a check on the
+  # pull request's head, one a line; a check outside a workflow stands under its
+  # own name. 1 when the list could not be read.
+  local GH_Q_SECS="$MERGE_TURN_REMOTE_SECS"
+  pr_checks_list "$1" "$2" 0 '.[] | if (.workflow // "") == "" then .name else .workflow end'
+}
+
+DRIVER_WAIT_MISSING=""
 driver_wait_pushed_head() {
-  # driver_wait_pushed_head <slug> <branch> <sha> — 0 once the pull request
-  # reads <sha> as its head and the check list `merge_gate` reads has a row for
-  # it, 1 past MERGE_TURN_REGISTER_SECS. Without this the previous head's checks
-  # would be read as the new one's, and a head with no check registered yet as a
-  # failed one. A passed deadline is 0: the loop's next lap ends on it.
-  local GH_Q_SECS="$MERGE_TURN_REMOTE_SECS" start ph rows
+  # driver_wait_pushed_head <slug> <branch> <sha> <workflows> — 0 once the pull
+  # request reads <sha> as its head and every one of <workflows>, those the
+  # previous head had checks from, has a check on it; with none named, one check
+  # is enough. 1 past MERGE_TURN_REGISTER_SECS, the workflows still missing in
+  # DRIVER_WAIT_MISSING. Without this the previous head's checks would be read as
+  # the new one's, and a head some workflow has not reached yet as a passed one.
+  # Workflows and not check names: a job that needs another registers only when
+  # that one is done. A passed deadline is 0: the loop's next lap ends on it.
+  local GH_Q_SECS="$MERGE_TURN_REMOTE_SECS" start ph names
   start=$(date -u +%s)
   while :; do
     if past_deadline; then return 0; fi
+    names=""
     ph=$(driver_pr_head "$1" "$2") || ph=""
     if [ -n "$ph" ] && [ "${ph#* }" = "$3" ]; then
-      rows=$(gh_q "$1" pr checks "${ph%% *}" | grep -c . || true)
-      if [ "${rows:-0}" -gt 0 ]; then return 0; fi
+      names=$(driver_check_workflows "$1" "${ph%% *}") || names=""
     fi
+    DRIVER_WAIT_MISSING=$(printf '%s\n' "$4" | grep -vxF -e "$names" | grep . || true)
+    if [ -n "$names" ] && [ -z "$DRIVER_WAIT_MISSING" ]; then return 0; fi
     [ $(( $(date -u +%s) - start )) -lt "$MERGE_TURN_REGISTER_SECS" ] || return 1
     sleep "$(checks_poll_sec)"
   done
@@ -16972,7 +17034,7 @@ driver_merge_fresh_loop() {
   # moved past the review, the rejoin cap), 4 unmerged with no park, 5 the
   # deadline. Waiting for the turn is bounded by the deadline alone; what could
   # not be read spends the budget the checks wait spends.
-  local seg=$1 wt=$2 al=$3 branch=$4 rd=$5 slug v fr t st row why head ph rc
+  local seg=$1 wt=$2 al=$3 branch=$4 rd=$5 slug v fr t st row why head ph want rc
   driver_merge_identity
   slug=$(alias_slug "$al")
   while :; do
@@ -17037,13 +17099,22 @@ driver_merge_fresh_loop() {
         fi
       fi
     fi
+    # The push replaces the head the pull request's checks belong to, so the
+    # workflows to wait for are read before it.
+    want=''
+    if [ "$v" != '미상' ]; then
+      if ! ph=$(driver_pr_head "$slug" "$branch") \
+         || { [ -n "$ph" ] && ! want=$(driver_check_workflows "$slug" "${ph%% *}"); }; then
+        why='push 전 PR 의 검사 목록을 읽지 못했다'; v='미상'
+      fi
+    fi
     if [ "$v" != '미상' ]; then
       head=$( cd "$wt" && git rev-parse HEAD )
       if run_gate_call gate_metrics_timed "$MERGE_TURN_PUSH_SECS" env GIT_TERMINAL_PROMPT=0 \
            git -C "$wt" push --quiet origin "HEAD:refs/heads/$branch" >&2; then
         log "$seg: 베이스를 합친 HEAD 를 push 했습니다 ($head) — 새 HEAD 의 검사를 기다립니다"
-        if driver_wait_pushed_head "$slug" "$branch" "$head"; then continue; fi
-        warn "$seg: push 한 HEAD 의 검사가 ${MERGE_TURN_REGISTER_SECS}초 안에 등록되지 않았습니다 — 머지하지 않고 런을 계속합니다"
+        if driver_wait_pushed_head "$slug" "$branch" "$head" "$want"; then continue; fi
+        warn "$seg: push 한 HEAD 의 검사가 ${MERGE_TURN_REGISTER_SECS}초 안에 등록되지 않았습니다${DRIVER_WAIT_MISSING:+ (없는 워크플로: ${DRIVER_WAIT_MISSING//$'\n'/, })} — 머지하지 않고 런을 계속합니다"
         driver_merge_turn_release "$seg" "$rd" '검사 등록 대기 상한'
         return 4
       fi

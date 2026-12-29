@@ -5358,7 +5358,7 @@ r37_in() {  # r37_in <이름> <명령…> — 그 픽스처의 런 상태와 스
     DRIVER_MERGE_PID=""; DRIVER_MERGE_FP=""; CHECKS_TRIES_SPENT=0; GATE_MERGE_REJOIN_MAX=3
     CC_ORCH_CHECKS_POLL_SEC=0; CC_ORCH_CHECKS_WAIT_SEC=2
     R37RD=$(merge_turn_repo_dir o/r "$R37D/wt")
-    log() { :; }; warn() { :; }; sleep() { :; }
+    log() { :; }; warn() { printf '%s\n' "$*" >> "$R37D/warns"; }; sleep() { :; }
     park() { printf '%s\n' "$*" >> "$R37D/parks"; }
     # 마감은 R37DL 번째 물음 뒤에 지난다. 기본값은 루프가 끝나지 않는 결함을 끊는 상한이다.
     past_deadline() {
@@ -5373,8 +5373,19 @@ r37_in() {  # r37_in <이름> <명령…> — 그 픽스처의 런 상태와 스
       case "$*" in
         *"pr list"*) printf '77\n' ;;
         *"pr view"*) git --git-dir="$R37D/origin.git" rev-parse seg ;;
-        *"pr checks"*) printf 'c\tpass\n' ;;
+        *"pr checks"*) r37_checks ;;
       esac
+    }
+    # 검사 목록은 checks 파일의 줄을 부른 차례대로 낸다 — 워크플로를 쉼표로 잇거나 `없음`·`실패`.
+    r37_checks() {
+      local n l
+      n=$(( $(cat "$R37D/checked" 2>/dev/null || printf 0) + 1 )); printf '%s' "$n" > "$R37D/checked"
+      l=$(sed -n "${n}p" "$R37D/checks" 2>/dev/null); [ -n "$l" ] || l=$(tail -1 "$R37D/checks" 2>/dev/null)
+      case "${l:-c}" in
+        없음) printf "no checks reported on the 'seg' branch\n" >&2; return 1 ;;
+        실패) printf 'HTTP 502\n' >&2; return 1 ;;
+      esac
+      printf '%s\n' "${l:-c}" | tr ',' '\n'
     }
     gate_metrics_timed() { shift; "$@"; }
     gate_patch_same() { return "${R37PATCH:-0}"; }
@@ -5483,6 +5494,21 @@ git --git-dir="$R37/push/origin.git" config core.hooksPath "$R37/push/hooks"
 check "37: 실패한 push 는 재합류를 더하지 않고 예산 안에서 다시 민다" \
   "$(r37_loop push '이동 실제')|$(r37_acts push)|$(r37_has push)|$(r37_n push parks '')" \
   "0/1/쥠|줄섬,잡음,재합류|합침|0"
+
+# 앞 HEAD 에 검사가 있던 워크플로가 새 HEAD 에 모두 나타나야 등록이 끝난 것이다.
+r37_repo reg; printf 'W1,W2\nW1\nW1,W2\n' > "$R37/reg/checks"
+check "37: push 한 HEAD 에 앞 HEAD 의 워크플로가 모두 나타날 때까지 기다린다" \
+  "$(r37_loop reg '이동 실제')|$(cat "$R37/reg/checked")|$(r37_has reg)" "0/0/쥠|3|합침"
+r37_repo short; printf 'W1,W2\nW1\n' > "$R37/short/checks"
+check "37: 워크플로 하나가 끝내 나타나지 않으면 그 이름을 경고하고 차례를 놓고 park 없이 4 다" \
+  "$(MERGE_TURN_REGISTER_SECS=0 r37_loop short '이동 실제')|$(r37_acts short)|$(r37_n short ledger.md '사유=검사 등록 대기 상한')|$(r37_n short warns '(없는 워크플로: W2)')|$(r37_n short parks '')" \
+  "4/0/줄 밖|줄섬,잡음,재합류,놓음|1|1|0"
+r37_repo nochk; printf '없음\n없음\nW1\n' > "$R37/nochk/checks"
+check "37: 앞 HEAD 에 검사가 없었으면 새 HEAD 의 검사 하나로 등록이 끝난다" \
+  "$(r37_loop nochk '이동 실제')|$(cat "$R37/nochk/checked")" "0/0/쥠|3"
+r37_repo unread; printf '실패\n' > "$R37/unread/checks"
+check "37: push 전 검사 목록을 읽지 못하면 push 하지 않고 예산만큼 다시 본 뒤 park 없이 4 다" \
+  "$(r37_loop unread '이동 실제')|$(r37_has unread)|$(r37_n unread parks '')" "4/2/줄 밖|안합침|0"
 
 # 다른 세그먼트가 차례를 쥔 동안의 기다림은 마감까지만 이어지고 예산을 쓰지 않는다.
 r37_repo wait

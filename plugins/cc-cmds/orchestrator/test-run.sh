@@ -7731,6 +7731,47 @@ case "$(cat "$REQ27/park")" in
   *) bad "머지 게이트" "비필수 실패 팔에 도달하지 못했다: $(cat "$REQ27/park")" ;;
 esac
 unset -f req27_run req27_polled
+
+# 재합류한 HEAD 의 검사 목록은 push 뒤로 계속 늘어난다. 읽은 순간의 줄이 모두 통과여도 한 폴링
+# 간격 뒤의 목록이 같을 때만 머지하고, 리뷰한 HEAD 그대로면 목록을 더 읽지 않는다.
+RJ27="$WORK/rj27"; mkdir -p "$RJ27/wt"
+( cd "$RJ27/wt" && git init -q && git -c user.email=t@example.invalid -c user.name=T \
+    -c commit.gpgsign=false commit -q --allow-empty -m one ) >/dev/null 2>&1
+RJ27_HEAD=$( cd "$RJ27/wt" && git rev-parse HEAD )
+rj27() {  # rj27 <리뷰 HEAD> <첫 목록> <둘째 목록> — 종료 코드/머지 횟수/목록을 읽은 횟수
+  : > "$RJ27/lists"; : > "$RJ27/merges"
+  (
+    CC_ORCH_CHECKS_WAIT_SEC=5; CHECKS_TRIES_SPENT=0; DOC=""
+    RJ27_RV=$1; RJ27_A=$2; RJ27_B=$3
+    park() { :; }; warn() { :; }; ledger_row() { :; }; base_fetch() { :; }
+    seg_alias() { printf 'home'; }; alias_slug() { printf 'o/r'; }; authorized() { return 0; }
+    wt_path() { printf '%s' "$RJ27/wt"; }; base_sha() { printf 'b'; }; plan_deps() { :; }
+    review_head_of() { printf '%s' "$RJ27_RV"; }; review_next_of() { printf '머지'; }
+    merge_head_is_reviewed() { return 0; }; run_gate_call() { return 0; }
+    gh() {
+      case "$*" in
+        *"pr list"*) printf '77\n' ;;
+        *"pr view"*) printf '%s\n' "$RJ27_HEAD" ;;
+        *"pr merge"*) printf 'x\n' >> "$RJ27/merges" ;;
+        *"--json name,workflow,bucket"*)
+          printf 'x\n' >> "$RJ27/lists"
+          if [ "$(grep -c . "$RJ27/lists")" = 1 ]; then printf '%b' "$RJ27_A"; else printf '%b' "$RJ27_B"; fi ;;
+        *"pr checks"*--required*) return 1 ;;
+      esac
+    }
+    rc=0; merge_gate seg27 br27 >/dev/null 2>&1 || rc=$?
+    printf '%s/%s/%s' "$rc" "$(grep -c . "$RJ27/merges" || true)" "$(grep -c . "$RJ27/lists" || true)"
+  )
+}
+RJ27_P='W1\tc1\tpass\n'
+check "재합류한 HEAD 의 둘째 목록에 진행 중 줄이 늘었으면 머지하지 않고 3 이다" \
+  "$(rj27 old "$RJ27_P" "${RJ27_P}W1\tc2\tpending\n")" "3/0/2"
+check "재합류한 HEAD 의 두 목록이 같아도 진행 중 줄이 있으면 3 이다" \
+  "$(rj27 old "${RJ27_P}W1\tc2\tpending\n" "${RJ27_P}W1\tc2\tpending\n")" "3/0/2"
+check "재합류한 HEAD 의 두 목록이 같고 모두 통과면 머지한다" "$(rj27 old "$RJ27_P" "$RJ27_P")" "0/1/2"
+check "재합류한 HEAD 의 목록이 비었으면 3 이다" "$(rj27 old '' '')" "3/0/1"
+check "HEAD 가 리뷰한 그대로면 목록을 더 읽지 않고 머지한다" "$(rj27 "$RJ27_HEAD" '' '')" "0/1/0"
+unset -f rj27
 unset CC_ORCH_CHECKS_POLL_SEC CC_ORCH_CHECKS_WAIT_SEC
 
 # `gh` 만 걷는다 — 이것은 드라이버의 함수가 아니라 PATH 의 실물이라 지워야 뒤쪽
