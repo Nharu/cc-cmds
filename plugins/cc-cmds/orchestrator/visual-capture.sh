@@ -25,7 +25,11 @@
 # image, so a --size width below 500 is captured through a throwaway wrapper
 # page whose one iframe has the requested width and height: the screen is laid
 # out, and its media queries answer, at the width that was asked for. From 500
-# up the screen is opened directly.
+# up the screen is opened directly. The page first gets a viewport shorter than
+# the window and grows to the requested height only for the screenshot, which
+# may be taken before the newly exposed bottom of the iframe is painted and
+# leaves it white; `will-change: transform` makes Chrome paint the iframe well
+# past the viewport beforehand.
 #
 # --out must be an existing directory outside every git tree: the screenshots
 # are evidence for one comparison, never a file of the repository.
@@ -108,7 +112,7 @@ run_chrome() {
   if [ "${#width}" -lt 4 ] && [ "$width" -lt "$MIN_WINDOW_WIDTH" ]; then
     FRAME_DIR=$(mktemp -d "${TMPDIR:-/tmp}/visual-capture-frame.XXXXXX")
     FRAME_DIR=$(cd "$FRAME_DIR" && pwd -P)
-    printf '<!doctype html><meta charset="utf-8"><style>html,body{margin:0;overflow:hidden}iframe{display:block;border:0}</style><iframe src="%s" width="%s" height="%s"></iframe>\n' \
+    printf '<!doctype html><meta charset="utf-8"><style>html,body{margin:0;overflow:hidden}iframe{display:block;border:0;will-change:transform}</style><iframe src="%s" width="%s" height="%s"></iframe>\n' \
       "$url" "$width" "$height" > "$FRAME_DIR/frame.html"
     url="file://$(url_path "$FRAME_DIR/frame.html")"
   fi

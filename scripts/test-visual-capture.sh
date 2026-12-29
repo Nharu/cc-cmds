@@ -236,6 +236,9 @@ screen_url=$(file_url "$T/site/screen.html")
 ncap ok ref "$T/site/screen.html" --out "$T/out" --size 499x700
 [ "$RC" = 0 ] && [ "$(cat "$T/cap.out")" = "찍음 $T/out/ref.png" ] && pass "narrow ref: 출력 문면은 넓은 폭과 같다" || fail "narrow ref = ${RC} $(cat "$T/cap.out")"
 [ "$(frame)" = "${screen_url} 499 700" ] && pass "narrow ref: iframe 하나가 원래 주소를 요청한 폭과 높이로 연다" || fail "narrow ref iframe = $(frame)"
+# Without it the real Chrome leaves the image's bottom white in some runs only,
+# so the real narrow render below cannot be relied on to catch its loss.
+grep -qE 'iframe\{[^}]*will-change:transform' "$LOG.frame" && pass "narrow ref: iframe 을 뷰포트 밖까지 미리 그리게 한다" || fail "narrow ref: 감싸는 HTML 의 iframe 에 will-change:transform 이 없다"
 grep -qxF 'arg=--window-size=499,700' "$LOG" && pass "narrow ref: --window-size 는 요청한 크기 그대로" || fail "narrow ref --window-size = $(grep -- '--window-size' "$LOG")"
 no_frame_left "narrow ref"
 
