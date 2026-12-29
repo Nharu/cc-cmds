@@ -1093,17 +1093,42 @@ def left(kind="sl"):
     return sorted(os.listdir(observer.obs_path(kind)))
 
 
+def passes(x, a, b):
+    """Passes from `a` to `b`, as far apart as still counts as running on."""
+    for t in range(a, b + 1, 30):
+        x.step(t)
+
+
 ALL = ["s.facts", "s.reg", "s.seen"]
 x = Fx()
-x.step(T)
-x.step(T + 600)
+passes(x, T, T + 600)
 check("22 .seen 이 600초 묵기까지는 등록이 남는다", left(), ALL)
 x.step(T + 601)
 check("22 600초를 넘게 묵으면 세 파일을 모두 지운다", (left(), left("pane")), ([], []))
 check("22 내린 세션의 기록도 잊는다", (x.d.facts, x.d.facts_started), ({}, {}))
 
+# The machine slept: no pass ran, and no session could draw.
 x = Fx()
-for t in range(T, T + 3000, 60):
+x.step(T)
+x.step(T + 9000)
+check("22 패스가 600초 넘게 비었다 이어져도 등록이 남는다", (left(), left("pane")), (ALL, ALL))
+passes(x, T + 9000, T + 9600)
+check("22 이어진 뒤 600초까지는 그리지 않아도 남는다", (left(), left("pane")), (ALL, ALL))
+x.step(T + 9601)
+check("22 이어진 뒤에도 그리지 않으면 600초를 넘겨 내린다", (left(), left("pane")), ([], []))
+
+# The observer that slept was replaced before its first pass.
+for label, last, want in (("오래 비었으면 등록을 남긴다", T, ALL),
+                          ("끊기지 않았으면 묵은 등록을 내린다", T + 8980, []),
+                          ("없으면 묵은 등록을 내린다", None, [])):
+    x = Fx()
+    x.d = observer.Daemon(last)
+    x.d.start_facts = x.start
+    x.step(T + 9000)
+    check("22 새 관측기는 앞 관측기의 하트비트가 %s" % label, left(), want)
+
+x = Fx()
+for t in range(T, T + 3000, 30):
     for k in ("sl", "pane"):
         put(observer.obs_path(k, "s.seen"), "1", t)
     x.step(t)
@@ -1112,8 +1137,7 @@ check("22 그리는 동안에는 50분이 지나도 등록이 남는다", (left(
 x = Fx()
 for k in ("sl", "pane"):
     os.unlink(observer.obs_path(k, "s.seen"))
-x.step(T)
-x.step(T + 9000)
+passes(x, T, T + 660)
 check("22 .seen 이 없는 등록은 내리지 않는다", left(), ["s.facts", "s.reg"])
 
 os.environ["XDG_STATE_HOME"] = os.path.join(ROOT, "reg")
@@ -1390,6 +1414,8 @@ gone = later + 700
 r.seen(later)
 for _, o in runs[:2]:
     o.seen(gone)
+for t in range(later, gone, 30):
+    d.registrations(t)
 compute(d, gone)
 check("24 그리지 않은 끝난 세션은 내려간다",
       [os.path.exists(observer.obs_path(k, r.sid + e)) for k in ("sl", "pane")
@@ -1491,6 +1517,26 @@ GP=$(cat "$GD/cc-cmds/observer/observer.pid" 2>/dev/null | tr -d '[:space:]')
 if [ -n "$GP" ] && wait_until gone; then ok "27 그리는 세션이 없어 등록이 모두 내려가면 유예 뒤 끝난다"
 else bad "27 등록이 모두 내려간 뒤의 유예 종료" "pid ${GP:-없음}"; fi
 check "27 내려간 등록의 파일이 남지 않는다" "$(ls -A "$GD/cc-cmds/observer/sl")" ""
+
+# 28. After a long sleep a draw may find the observer hung before its first pass
+# and replace it. The new one is told when the old one last beat, so it keeps
+# the registrations. A stopped process stands in for the sleeping machine.
+WD="$WORK/woken"; WO="$WD/cc-cmds/observer"; ROOTS="$ROOTS $WD"
+mkdir -p "$WD/cc-cmds/run" "$WD/cc-cmds/session" "$WO/sl"
+printf '' > "$WD/cc-cmds/session/old"
+printf 'script=%s\nsid=old\ntranscript=\ncwd=/\n' "$TA/orchestrator/statusline.sh" > "$WO/sl/old.reg"
+printf 1 > "$WO/sl/old.seen"
+woken_ensure() { env XDG_STATE_HOME="$WD" CC_OBSERVER_PERIOD=0.2 python3 "$OA" ensure; }
+woken_facts() { [ -s "$WO/sl/old.facts" ]; }
+woken_ensure; wait_until woken_facts
+WP=$(tr -d '[:space:]' < "$WO/observer.pid")
+kill -STOP "$WP"; STRAYS="$STRAYS $WP"
+rm -f "$WO/sl/old.facts"
+age_back "$WO/sl/old.seen" 700; age_back "$WO/heartbeat" 700
+woken_ensure
+differ "28 잠든 관측기는 교체된다" "$(tr -d '[:space:]' < "$WO/observer.pid")" "$WP"
+if wait_until woken_facts && [ -e "$WO/sl/old.reg" ]; then ok "28 교체한 관측기가 잠들기 전의 등록을 남기고 계산한다"
+else bad "28 교체한 관측기가 잠들기 전의 등록을 남기고 계산한다" "$(ls -A "$WO/sl" | tr '\n' ' ')"; fi
 
 for n in $FX_NAMES; do
   eval "wait \"\$FX_PID_$n\""; rc=$?

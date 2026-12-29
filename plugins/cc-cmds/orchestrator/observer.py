@@ -8,7 +8,9 @@
     python3 observer.py adopt --run-dir <RUN_DIR> --job <job> -- <the job's own arguments...>
                                      hand one job of one run to the observer; 0 only
                                      when the observer wrote its pid into the job's pid file
-    python3 observer.py serve        the observer itself; started by `ensure` only
+    python3 observer.py serve [<epoch>]
+                                     the observer itself; started by `ensure` only,
+                                     with the time of the last heartbeat before it
 
 THE LIFECYCLE IS `dashboard.py`'S. A record file written through a temporary
 file and a rename, a lock directory with a holder pid and fingerprint, a judge
@@ -105,6 +107,9 @@ FACTS_RECOMPUTE_MAX_S = 300
 FACTS_RENEW_S = 60
 # A registration nobody has drawn from for this long is dropped.
 SEEN_MAX_S = 600
+# Passes further apart than this mean that nothing ran in between, as while the
+# machine slept. No session could draw then either, so that time is not counted.
+PASS_GAP_S = 30
 # What a session's inputs are compared by. Each run's own files are listed from
 # these directories, and a file up to `SMALL_FILE` bytes is compared by content.
 SESSION_DIRS = ("", "apply", "clause-exec", "halt", "halt/shift")
@@ -544,8 +549,11 @@ def stop_process(pid, fp):
     return not same_process(pid, fp)
 
 
-def spawn():
+def spawn(last_beat=None):
     """Double fork and setsid, as dashboard.py's `spawn`. Returns the grandchild pid."""
+    argv = [sys.executable, os.path.abspath(__file__), "serve"]
+    if last_beat is not None:
+        argv.append("%d" % last_beat)
     logf = obs_path("observer.log")
     r, w = os.pipe()
     pid = os.fork()
@@ -577,7 +585,7 @@ def spawn():
                 # a job module runs `gh` by name, and on a host whose `gh` lives in
                 # /usr/bin a leading /usr/bin would shadow the one the caller picked.
                 env["PATH"] = (env["PATH"] + ":" if env.get("PATH") else "") + "/usr/bin:/bin"
-                os.execve(sys.executable, [sys.executable, os.path.abspath(__file__), "serve"], env)
+                os.execve(sys.executable, argv, env)
             os.write(w, b"%d\n" % gpid)
         except BaseException:
             pass
@@ -665,6 +673,9 @@ def write_record(gpid, mine):
 
 def ensure_daemon():
     mine = plugin_version()
+    # Read before anything is judged or stopped: the observer being replaced may
+    # beat once more, and `write_record` beats for the new one.
+    last_beat = mtime_of(obs_path("heartbeat"))
     verdict, theirs = judge(read_record())
     if verdict == "ours" and semver(mine) <= semver(theirs):
         return 0
@@ -678,7 +689,7 @@ def ensure_daemon():
         if verdict in ("ours", "hung"):
             if not stop_process(rec["pid"], rec.get("fingerprint", "")):
                 return 0
-        gpid = spawn()
+        gpid = spawn(last_beat)
         if gpid is None:
             return 0
         try:
@@ -965,8 +976,13 @@ def kill_group(p):
 
 
 class Daemon:
-    def __init__(self):
+    def __init__(self, last_beat=None):
         self.pid = os.getpid()
+        # The last pass that aged the registrations, at first the heartbeat of
+        # the observer before this one; and the instant their age counts from
+        # when they were last drawn before it.
+        self.aged_at = last_beat
+        self.age_from = float("-inf")
         self.started = time.monotonic()
         self.period = env_float("CC_OBSERVER_PERIOD", DEFAULT_PERIOD)
         self.grace = env_float("CC_OBSERVER_GRACE", DEFAULT_GRACE)
@@ -1614,7 +1630,11 @@ class Daemon:
 
     def registrations(self, now):
         """kind -> {sid: registration}, dropping the ones that no longer hold
-        and the ones nobody has drawn from for `SEEN_MAX_S`."""
+        and the ones nobody has drawn from for `SEEN_MAX_S`. After a gap between
+        passes, or a clock set back, every session gets that long again."""
+        if self.aged_at is not None and not 0 <= now - self.aged_at <= PASS_GAP_S:
+            self.age_from = now
+        self.aged_at = now
         out = {}
         # A session with a child running is left alone whole: started beside it,
         # its other block would be computed apart and stay out of step.
@@ -1638,7 +1658,7 @@ class Daemon:
                         or not script_ok(reg.get("script", ""), KINDS[kind]["script"]) \
                         or (kind == "pane" and not index_ok(reg.get("index", ""))) \
                         or (kind == "sl" and not os.path.isfile(os.path.join(session_dir(), sid))) \
-                        or (seen is not None and now - seen > SEEN_MAX_S):
+                        or (seen is not None and now - max(seen, self.age_from) > SEEN_MAX_S):
                     self.forget(kind, sid)
                     continue
                 out[kind][sid] = reg
@@ -2078,8 +2098,8 @@ def parent_note():
     return "%d:%s" % (ppid, "".join(name.split()) or "?")
 
 
-def serve():
-    d = Daemon()
+def serve(argv):
+    d = Daemon(int(argv[0]) if argv and argv[0].isdigit() else None)
 
     def on_signal(signum, frame):
         d.signum = signum
@@ -2104,7 +2124,7 @@ def main(argv):
     if cmd == "adopt":
         return adopt(rest)
     if cmd == "serve":
-        return serve()
+        return serve(rest)
     sys.stderr.write(__doc__)
     return 2
 
