@@ -2584,12 +2584,15 @@ done <<'EOF'
 상한 통과|visual-unattended/SKILL.md|The one exception is a 상한 통과 (`contract.md` §3)
 상한 통과|visual-unattended/SKILL.md|After the third failed round, a 상한 통과 (`contract.md` §3) goes to Step 4; any other halts at `review-cap`
 셋째 회차 바이트|visual/references/contract.md|**생성 검토의 셋째 회차는 `REJECT` 여도 다듬지 않는다.** 그 회차의 검토자가 본 뒤에는 화면 파일의 바이트를 바꾸지 않는다
+셋째 회차 바이트|visual/references/contract.md|다듬기도 토큰 블록 채우기도 하지 않는다. 그래서 그 회차의 `scan` 에 남은 토큰 블록 발견은 수정 목록 건수에 그대로 센다.
 셋째 회차 바이트|visual/references/contract.md|`3회 — 수정 목록 <n>건 — 건너뜀`
+셋째 회차 바이트|visual/references/contract.md|수정 반영 회차는 저자가 검토보다 먼저 고치므로 이 문단에 해당하지 않는다
 셋째 회차 바이트|visual/references/sidecar.md|생성 검토의 셋째 회차는 수정 목록이 있어도 `건너뜀` 이다
 셋째 회차 바이트|visual/SKILL.md|`REJECT` in round 1 or 2 → build the fix list and polish it
 셋째 회차 바이트|visual/SKILL.md|but do not polish: the screen files keep the bytes that round's reviewer saw
+셋째 회차 바이트|visual/SKILL.md|`REJECT` in round 3 → build the fix list and write the `**다듬기**` line with `건너뜀`
 셋째 회차 바이트|visual-unattended/SKILL.md|in rounds 1 and 2 polish it per `contract.md` §7
-셋째 회차 바이트|visual-unattended/SKILL.md|in round 3 do not polish it: the screen files keep the bytes that round's reviewer saw
+셋째 회차 바이트|visual-unattended/SKILL.md|in round 3 do not polish it: the screen files keep the bytes that round's reviewer saw, and the `**다듬기**` line reads `건너뜀`
 자기 확인|visual/references/contract.md|**자기 확인.** 생성한 화면을 쓰고 토큰 블록을 채운 뒤, 첫 검토 회차 전에
 자기 확인|visual/SKILL.md|run the 자기 확인 of `contract.md` §6 once before the first review round
 자기 확인|visual-unattended/SKILL.md|run the 자기 확인 of `contract.md` §6 once before the first review round
