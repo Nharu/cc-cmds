@@ -44397,7 +44397,7 @@ ppk_go() {  # ppk_go <세그먼트> [필드…] — back to 실행중; leaves PP
   PPK_R="$rc/$(($(ppk_n segment) - n))"
 }
 ppk_row P 실행중 없음; ppk_row P park 없음
-for ppk_s in A B C D E F G H K V; do ppk_row "$ppk_s" 실행중; done
+for ppk_s in A B C D E F G H K N R U V W; do ppk_row "$ppk_s" 실행중; done
 # A — the cone row stands first, and the refusal comes after it.
 ppk_cone A
 check "34q: 답이 없는 세그먼트의 미완 선행 원뿔은 선다" "$PPK_R" "0/1"
@@ -44426,11 +44426,21 @@ ppk_row H park; ppk_spend J-ppkh1 H '거절 소비'
 hw_row 승인 '승인 id=A-ppkk1' 상태=대기 대상=infra 절단점=PR '막는 세그먼트=K' '질문 문면=사전 인가 밖 행위를 수행할까요'
 hw_row 승인 '승인 id=A-ppkk1' 상태=거부 '질문 문면=사전 인가 밖 행위를 수행할까요'
 ppk_row K park
+# N — a refusal the gate gave by itself, then the predecessor's park.
+ppk_ask J-ppkn1 N 팀-구성; ppk_ans J-ppkn1 거부 '자동 해소'; ppk_row N park
+# R — the gate declares the segment's files again between the answer and its park.
+hw_row '중단 답' 세그먼트=R "중단 기록=$CAP_DIR/halt/R#1.md" 스킬=implement-unattended '선택지=세그먼트 park' '답한 주체=사람' '근거=픽스처'
+hw_row segment 교대=0 id=R "워크트리=$CONE_C" 상태=실행중 선행=P '재선언=reconverge#1'
+ppk_row R park
+# U — a voided question no row spends. W — a halt answered `보류` whose record is gone.
+ppk_ask J-ppku1 U; ppk_ans J-ppku1 무효; ppk_row U park
+hw_row '중단 답' 세그먼트=W "중단 기록=$CAP_DIR/halt/W#1.md" 스킬=implement-unattended '선택지=보류' '답한 주체=사람' '근거=픽스처'
+ppk_row W park
 # V — parked for a visual approval the person then gave.
 ppk_row V park; ppk_ask J-ppkv1 V 시각-승인; ppk_ans J-ppkv1 승인; ppk_spend J-ppkv1 V 채택
 check "34q: 스냅숏의 사람 park 가 사람의 답이 멈춘 세그먼트만 true 로 낸다" \
   "$(hw_snap | jq -r '[.segments[] | .id + "=" + (.["사람 park"] | tostring)] | sort | join(",")')" \
-  "A=true,B=true,C=true,D=true,E=false,F=false,G=true,H=true,K=true,P=false,V=false"
+  "A=true,B=true,C=true,D=true,E=false,F=false,G=true,H=true,K=true,N=false,P=false,R=true,U=true,V=false,W=true"
 ppk_row P 실행중 없음
 ppk_go A
 check "34q: 원뿔이 먼저 섰어도 사람이 거부한 세그먼트는 선행이 풀려 실행중이 되지 않는다" "$PPK_R" "3/0"
@@ -44446,6 +44456,10 @@ ppk_go D
 check "34q: 세그먼트 park 로 답한 세그먼트는 실행중이 되지 않는다" "$PPK_R" "3/0"
 ppk_go K
 check "34q: 행위 승인이 거부되어 park 된 세그먼트는 실행중이 되지 않는다" "$PPK_R" "3/0"
+ppk_go R
+check "34q: 답과 park 사이에 선 재선언 행은 사람의 답을 지우지 않는다" "$PPK_R" "3/0"
+ppk_go N
+check "34q: 게이트가 자동 해소로 닫은 거부는 실행중 복귀를 막지 않는다" "$PPK_R" "0/1"
 ppk_go E '재개 승인=J-ppkc1'
 check "34q: 사람의 답으로 멈추지 않은 세그먼트의 재개 승인은 거절된다" "$PPK_R" "3/0"
 ppk_go E

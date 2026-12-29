@@ -48768,7 +48768,7 @@ gate_record_row() {
       # A SEGMENT A PERSON'S ANSWER MAY HAVE STOPPED GOES BACK TO WORK ONLY ON
       # A PERSON'S DIRECTION. The router puts a segment back once the
       # predecessors it waited on are released, and that release says nothing
-      # about the answer. So the three states in which it works again are
+      # about the answer. So the four states in which it works again are
       # refused unless the row names, in `재개 승인`, the `사람-결정` a person
       # answered after the park (`gate_segment_resume_approval_ok`). The other
       # states are not a return to work. The field is refused where there is
@@ -48779,7 +48779,7 @@ gate_record_row() {
         case "$ra_f" in '재개 승인='*) ra_have=1; ra_id=${ra_f#*=} ;; esac
       done
       case "$st" in
-        계획됨|실행중|리뷰중) ra_ln=$(gate_segment_person_park_line "$seg") || ra_rc=$? ;;
+        계획됨|실행중|리뷰중|사후리뷰) ra_ln=$(gate_segment_person_park_line "$seg") || ra_rc=$? ;;
         *) ra_rc=1 ;;
       esac
       case "$ra_rc:$ra_have" in
@@ -53800,7 +53800,9 @@ gate_segment_person_park_line() {
   # person stopped come back as one that only waited.
   #
   # Any of four answers counts. The stretch is what follows the segment's last
-  # `segment` row that is not `park`:
+  # `segment` row that is not `park` and carries no `재선언`: the gate writes a
+  # `재선언` row in the state the segment already had, so it is not the segment
+  # going on from an answer.
   #   1. a refusal or a free-text answer an `자율 승인` row of the segment spends
   #      (`결정=거절 소비`, `결정=자유 입력 소비`) inside the stretch. The router
   #      spends a refusal only once the `park` row stands, so the spending row
@@ -53819,7 +53821,9 @@ gate_segment_person_park_line() {
   #      the step up for (`보류`, `파킹`, `런 밖에서 처리`) count as parks too.
   # Free text may say anything, a park included, and only a person can tell. The
   # answer row carries neither the class nor the segment, so both are taken from
-  # any row of the approval id, as `gate_approval_field` takes them.
+  # any row of the approval id, as `gate_approval_field` takes them. An approval
+  # the gate closed itself (`처분 사유=자동 해소`) is no person's answer and does
+  # not count, refused or not.
   #
   # AN ANSWER GIVEN BEFORE THE SEGMENT'S LAST `재개 승인` ROW NEVER COUNTS. That
   # row put the segment back to work on a person's later direction, so it takes
@@ -53843,7 +53847,7 @@ gate_segment_person_park_line() {
       if (fv("id") != ENVIRON["GATE_PPL_S"]) next
       st = fv("상태")
       if (fv("재개 승인") != "") lr = NR
-      if (st != "park") l0 = NR
+      if (st != "park" && fv("재선언") == "") l0 = NR
       next
     }
     index($0, "- `승인` ") == 1 {
@@ -53869,7 +53873,7 @@ gate_segment_person_park_line() {
         if (n > lr) print "P\t" n
       }
       for (id in as) {
-        if ((id in used) || id == X || seg[id] != S || al[id] <= lr) continue
+        if ((id in used) || id == X || seg[id] != S || al[id] <= lr || why[id] == "자동 해소") continue
         person = (cls[id] == "사람-결정" || cls[id] == "시각-승인")
         if ((as[id] == "거부" || as[id] == "무효") && (person || al[id] > l0)) print "P\t" al[id]
         else if (person && as[id] == "승인" && why[id] == "자유 입력") print "P\t" al[id]
