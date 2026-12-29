@@ -3462,12 +3462,13 @@ ev() {
   wait_until grep -q '^hostq: 줄에 섬' "$work/$1.err"
 }
 ms() { perl -MTime::HiRes=time -e 'printf "%d", time * 1000'; }
-# ev_in <name> <pid> <tag>: that run goes in within ten seconds of $t0.
+# ev_in <name> <pid> <tag>: that run goes in. The time it took since $t0 is
+# printed, not judged.
 ev_in() {
-  local d
-  wait_until gone "$2"
+  local d end=0
+  wait_until gone "$2" || end=1
   d=$(($(ms) - t0))
-  if [[ "$d" -le 10000 && "$(cat "$work/$3.out")" == in ]]; then ok "wait: $1"; else bad "wait: $1" "${d}ms $(cat "$work/$3.err")"; fi
+  if [[ "$end" == 0 && "$(cat "$work/$3.out")" == in ]]; then ok "wait: $1"; else bad "wait: $1" "${d}ms $(cat "$work/$3.err")"; fi
   echo "  ${d}ms"
 }
 still() { if kill -0 "$2" 2>/dev/null; then ok "wait: $1"; else bad "wait: $1"; fi; }

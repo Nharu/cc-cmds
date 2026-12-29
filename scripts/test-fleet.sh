@@ -2932,6 +2932,7 @@ EOF
   for rd in "$XDG_STATE_HOME/cc-cmds/run"/*; do
     [ -d "$rd" ] && [ ! -e "$rd/done" ] || continue
     mt=$(fleet_mtime "$rd")
+    # lint-test-clock: disable=elapsed-compare 판정이 아니라 비교할 답을 만드는 읽기이고, 픽스처의 시각은 경계에서 멀다
     [ -n "$mt" ] && [ $(( now - mt )) -le "$FLEET_LANE_HORIZON_SECONDS" ] || continue
     m=$(sed -n 's/^manifest=//p' "$rd/seat-call" 2>/dev/null | sed -n '1p' || true)
     [ -n "$m" ] && [ -r "$m" ] || continue
@@ -3063,7 +3064,7 @@ g_read() {
   export -p | grep -q 'FLEET_MASTER_CRED' && open="$open,내보냄"
   printf '%s/%s/%s' "$rc" "$(cat "$G_DIR/out")" "$open"
 }
-g_call() { : > "$G_LOG"; G_T=$SECONDS; G_OUT=$(FX_GH="$G_DIR/gh" fx_call "$WORK/xdg" g_read "$1" 2>/dev/null); G_T=$((SECONDS - G_T)); }
+g_call() { : > "$G_LOG"; G_OUT=$(FX_GH="$G_DIR/gh" fx_call "$WORK/xdg" g_read "$1" 2>/dev/null); }
 for via in pipe nofifo; do
   if [ "$via" = pipe ]; then FX_PATH=""; how="파이프"; want=0; else FX_PATH="$G_DIR/nofifo"; how="파이프를 못 만들면 sleep"; want=1; fi
   g_call now;  check "읽기의 끝($how): 출력과 종료 코드 0" "$G_OUT" "0/body/닫힘"
@@ -3074,8 +3075,9 @@ for via in pipe nofifo; do
     "$G_OUT/$(kill -0 "$(cat "$G_LOG.pid" 2>/dev/null)" 2>/dev/null && echo 남음 || echo 없음)" "124//닫힘/없음"
 done
 FX_PATH=""
+# A read waited for up to the limit answers 124.
 g_call die
-check "알리지 못하고 죽은 읽기는 상한을 기다리지 않는다" "${G_OUT%%/*}/$([ "$G_T" -lt 15 ] && echo 빠름 || echo "$G_T초")" "137/빠름"
+check "알리지 못하고 죽은 읽기는 상한을 기다리지 않는다" "${G_OUT%%/*}" "137"
 g_call now
 check "gh 는 기다리는 쪽의 서술자를 물려받지 않고, 자격은 gh 에만 간다" "$(cat "$G_LOG")" "token t0"
 check "읽기가 끝나면 임시 디렉터리에 파이프가 남지 않는다" "$(ls "$G_DIR" | grep -c '\.done$' || true)" "0"
@@ -3095,7 +3097,7 @@ idle_quiet() {
   /bin/sleep 1; [ "$(tool_calls)" = "$n" ]
 }
 for via in pipe nofifo; do
-  /bin/sleep 300 & IDLE_JOB=$!; BG_PIDS="$BG_PIDS $IDLE_JOB"
+  wait_holder >/dev/null 2>&1 & IDLE_JOB=$!; BG_PIDS="$BG_PIDS $IDLE_JOB"
   if [ "$via" = pipe ]; then p="$TOOLS"; else p="$G_DIR/nofifo"; fi
   : > "$TOOL_LOG"
   # `fp_of` reads the start time in UTC, so the child must too.
@@ -3112,8 +3114,7 @@ for via in pipe nofifo; do
     check "파이프를 만들지 못한 관측 자식은 sleep 으로 쉰다" "$(idle_slept && echo 예 || echo 아니오)" "예"
   fi
   kill "$IDLE_JOB" 2>/dev/null; wait "$IDLE_JOB" 2>/dev/null
-  t0=$SECONDS; wait "$IDLE_W"
-  [ $((SECONDS - t0)) -le 10 ] && ok "잡이 끝나면 관측 자식도 곧 끝난다 ($via)" || bad "잡이 끝나면 관측 자식도 곧 끝난다 ($via)" "$((SECONDS - t0))초"
+  wait_pid_gone "$IDLE_W" && ok "잡이 끝나면 관측 자식도 끝난다 ($via)" || bad "잡이 끝나면 관측 자식도 끝난다 ($via)" "살아 있다"
   check "끝난 관측 자식은 자리를 남기지 않는다 ($via)" "$(ls -d "$PACE/master"/watch.* 2>/dev/null | count_lines /dev/stdin)" "0"
 done
 

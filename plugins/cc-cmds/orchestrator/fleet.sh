@@ -3561,8 +3561,8 @@ EOF
   done
   if [ "${#dirs[@]}" -gt 0 ]; then
     # BSD stat, else GNU stat, whose `-f` prints something else.
-    out=$(stat -f '%m %N' "${dirs[@]}" 2>/dev/null || true)
-    case "$out" in [0-9]*' /'*) ;; *) out=$(stat -c '%Y %n' "${dirs[@]}" 2>/dev/null || true) ;; esac
+    out=$(stat -f '%m %N' "${dirs[@]}" 2>/dev/null || true)   # lint-bash-portability: disable=stat -f
+    case "$out" in [0-9]*' /'*) ;; *) out=$(stat -c '%Y %n' "${dirs[@]}" 2>/dev/null || true) ;; esac   # lint-bash-portability: disable=stat -c
     while IFS= read -r line; do
       mt="${line%% *}"; rd="${line#* }"
       case "$mt" in ''|*[!0-9]*) continue ;; esac
