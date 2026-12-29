@@ -2667,6 +2667,9 @@ done <<'EOF'
 금지 절 표시|_common/approval-reflection.md|, or whose colliding binding sentence stands in one of those sections,
 방향 후보|visual/references/contract.md|**저자는 하나만 받는다.** 후보마다 새 저자 하나를 띄우고
 방향 후보|visual/references/contract.md|고르지 않은 후보의 파일과 설명은 저자에게도 검토자에게도 주지 않는다.
+방향 후보|visual/references/contract.md|사람이 `지금 디자인 시스템으로 만든다` 를 고른 때의 첫 생성도 아래 규칙을 따른다.
+방향 후보|visual/SKILL.md|so read its `system.md` again as Step 1.3 does, right before the copy, and go by what stands there now
+방향 후보|visual/SKILL.md|Any other usable one → overwrite nothing in `docs/visual-system/`.
 EOF
 # The implementation builds a line the approval kept as the document has it
 # and stops for nothing: no instruction to write the kept-drift stop may come
