@@ -674,9 +674,9 @@ group_cut() {
   cut_stopped() {
     local p pid
     # shellcheck disable=SC2009
-    has_seat() { ps -axo command= | grep -F "$d/stopped/" | grep -q '/seat 86400$'; }
+    has_seat() { [ -n "$(ps -axo command= | grep -F "$d/stopped/" | grep '/seat 86400$')" ]; }
     # shellcheck disable=SC2009
-    has_tick() { ps -axo command= | grep -F "$d/stopped.tree/orchestrator/fleet.sh dispatch" | grep -qvF 'grep -F'; }
+    has_tick() { [ -n "$(ps -axo command= | grep -F "$d/stopped.tree/orchestrator/fleet.sh dispatch" | grep -vF 'grep -F')" ]; }
     cut_start stopped
     wait_until has_tick
     check "끊기 — 재는 트리의 틱이 돌고 있다" "$?" 0
