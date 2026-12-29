@@ -1904,17 +1904,18 @@ if [ "$sl_obs_on" != 0 ] && [ -f "$CC_SL_DIR/observer.py" ]; then
           --sl-script "$sl_self" --sl-transcript "$sl_tp"
       } </dev/null >/dev/null 2>&1 &
     fi
-    if [ "${sl_dorm[$best_i]}" != 1 ] \
-       && [ -f "$best_rd/plugin/cc-cmds/orchestrator/observer-protocol" ]; then
-      sl_p=""; sl_hbe=""
-      { IFS= read -r sl_p || [ -n "$sl_p" ]; } 2>/dev/null < "$sl_od/observer.pid" || sl_p=""
-      case "$sl_p" in ''|*[!0123456789]*) sl_p="" ;; esac
-      if [ -z "$sl_p" ] || ! cc_pid_exists "$sl_p"; then
-        sl_stale_mark=" · 관측기 낡음"
-      else
-        { IFS= read -r sl_hbe || [ -n "$sl_hbe" ]; } 2>/dev/null < "$sl_od/heartbeat" || sl_hbe=""
-        case "$sl_hbe" in ''|*[!0123456789]*) sl_hbe=0 ;; esac
-        [ $((now - sl_hbe)) -gt 30 ] && sl_stale_mark=" · 관측기 낡음"
+    if [ "${sl_dorm[$best_i]}" != 1 ]; then
+      if [ -f "$best_rd/plugin/cc-cmds/orchestrator/observer-protocol" ]; then
+        sl_p=""; sl_hbe=""
+        { IFS= read -r sl_p || [ -n "$sl_p" ]; } 2>/dev/null < "$sl_od/observer.pid" || sl_p=""
+        case "$sl_p" in ''|*[!0123456789]*) sl_p="" ;; esac
+        if [ -z "$sl_p" ] || ! cc_pid_exists "$sl_p"; then
+          sl_stale_mark=" · 관측기 낡음"
+        else
+          { IFS= read -r sl_hbe || [ -n "$sl_hbe" ]; } 2>/dev/null < "$sl_od/heartbeat" || sl_hbe=""
+          case "$sl_hbe" in ''|*[!0123456789]*) sl_hbe=0 ;; esac
+          [ $((now - sl_hbe)) -gt 30 ] && sl_stale_mark=" · 관측기 낡음"
+        fi
       fi
     fi
   fi
