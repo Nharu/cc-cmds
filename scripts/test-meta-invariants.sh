@@ -2557,9 +2557,10 @@ done
 # The visual review judges completeness on the render, and what it could not
 # get fixed reaches the person who approves. The contract holds the axis, its
 # four items, the cap pass and the author's look at its own render; the two
-# generating skills each name the cap pass where they stop at the cap; the two
-# places that ask for approval show the findings left. A copy that loses one
-# passes a plain screen on zero findings, stops where it should go on, or
+# generating skills each name the cap pass where they stop at the cap and keep
+# the third round's bytes unpolished; the two places that ask for approval show
+# the findings left. A copy that loses one passes a plain screen on zero
+# findings, passes bytes no reviewer saw, stops where it should go on, or
 # drops the findings left without anyone seeing them, and stays green.
 # ---------------------------------------------------------------------------
 while IFS='|' read -r who file lit; do
@@ -2582,6 +2583,13 @@ done <<'EOF'
 상한 통과|visual/SKILL.md|On `ACCEPT` or a 상한 통과 (`contract.md` §3)
 상한 통과|visual-unattended/SKILL.md|The one exception is a 상한 통과 (`contract.md` §3)
 상한 통과|visual-unattended/SKILL.md|After the third failed round, a 상한 통과 (`contract.md` §3) goes to Step 4; any other halts at `review-cap`
+셋째 회차 바이트|visual/references/contract.md|**생성 검토의 셋째 회차는 `REJECT` 여도 다듬지 않는다.** 그 회차의 검토자가 본 뒤에는 화면 파일의 바이트를 바꾸지 않는다
+셋째 회차 바이트|visual/references/contract.md|`3회 — 수정 목록 <n>건 — 건너뜀`
+셋째 회차 바이트|visual/references/sidecar.md|생성 검토의 셋째 회차는 수정 목록이 있어도 `건너뜀` 이다
+셋째 회차 바이트|visual/SKILL.md|`REJECT` in round 1 or 2 → build the fix list and polish it
+셋째 회차 바이트|visual/SKILL.md|but do not polish: the screen files keep the bytes that round's reviewer saw
+셋째 회차 바이트|visual-unattended/SKILL.md|in rounds 1 and 2 polish it per `contract.md` §7
+셋째 회차 바이트|visual-unattended/SKILL.md|in round 3 do not polish it: the screen files keep the bytes that round's reviewer saw
 자기 확인|visual/references/contract.md|**자기 확인.** 생성한 화면을 쓰고 토큰 블록을 채운 뒤, 첫 검토 회차 전에
 자기 확인|visual/SKILL.md|run the 자기 확인 of `contract.md` §6 once before the first review round
 자기 확인|visual-unattended/SKILL.md|run the 자기 확인 of `contract.md` §6 once before the first review round

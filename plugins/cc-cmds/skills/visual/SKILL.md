@@ -82,7 +82,7 @@ At the start of every phase that generates or polishes locally, tell the person 
 3. Spawn a fresh reviewer with `contract.md` §3, the screens, the renders, the scan output and the ban list's `판단` items. The verdict is the structural rule of §3, never the reviewer's opinion.
 4. Record each reviewer candidate under `### 금지 후보`.
 5. `ACCEPT` → set `**상태**: 검토 통과`, update `**검토**`, remove the render directory and go to Step 4 only if the person asks; otherwise end with the next-step line `/cc-cmds:visual <문서>` (발행).
-6. `REJECT` → build the fix list and polish it per `contract.md` §7, the polish author taking the round's renders (`contract.md` §6), write the `**다듬기**` line, next round.
+6. `REJECT` in round 1 or 2 → build the fix list and polish it per `contract.md` §7, the polish author taking the round's renders (`contract.md` §6), write the `**다듬기**` line, next round. `REJECT` in round 3 → build the fix list and write the `**다듬기**` line with `건너뜀`, but do not polish: the screen files keep the bytes that round's reviewer saw (`contract.md` §7).
 7. **상한 통과** — the third round is `REJECT` and meets the 상한 통과 condition of `contract.md` §3 → write the findings left under `### 남은 완성도 발견`, write `**검토**` as that paragraph says, show the findings to the person, and go on as 5 does on `ACCEPT`.
 
 - `등급 2` After the third failed round that is not a 상한 통과, AskUserQuestion with 옵션 `방향을 바꿔 다시 생성` / `로컬 초안으로 둔다` / `중단`, showing the last round's findings. The sidecar stays `로컬 초안` unless the person chooses otherwise.
