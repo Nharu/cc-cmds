@@ -215,10 +215,19 @@
 # the next short run waits until that lease is gone. A ticket says it is short
 # with `short=1`; one without the line, written by an older engine, is not.
 #
+# A waiting run looks at the store every 2 seconds without the lock and without
+# starting a process, by the rules it is admitted by, and takes the lock to be
+# judged and admitted only when that look gives it a reason to (hq_look). The
+# load is read only for a run that nothing but the load holds back. Every 60
+# seconds the wait prints its progress line and checks with one `ps` that the
+# owners in the store are still the processes that wrote themselves down.
+#
 # The variables HOSTQ_TEST_NOW, HOSTQ_TEST_LOAD1 and HOSTQ_TEST_NCPU (a value,
 # or a file holding one), HOSTQ_TEST_POLL and HOSTQ_TEST_LOCK_SECS stand in for
 # the clock, the load, the CPU count, the 2-second poll and the 120-second lock
-# limit; only the test suite sets them.
+# limit; only the test suite sets them. The first four are read anew at every
+# look. A poll that is not a whole number of seconds is slept with `sleep`, any
+# other one is a timed `read` on a pipe nobody writes to.
 
 HQ_FORMAT="cc-hostq v1"
 # The seconds from which a run has a measured weight and under which its record
@@ -275,6 +284,20 @@ HQ_SIGNAL=""
 # file of `held` this request's `포기` goes to.
 HQ_TOP_RAW=""
 HQ_HOLD=""
+# What a waiting engine keeps between two looks: the clock (hq_now_set), the CPU
+# count of the host, the load it read in this turn, the entries it saw last, of
+# these the ones whose owner looked gone and the ones a reap left there all the
+# same, the owners as `<pid><TAB><start time>` lines, and the descriptor of the
+# pipe it pauses on with the name that pipe had.
+HQ_CLOCK0=""
+HQ_HOST_NCPU=""
+HQ_LOAD1=""
+HQ_SEEN=$'\n'
+HQ_BAD=$'\n'
+HQ_STUCK=$'\n'
+HQ_OWNERS=""
+HQ_PIPE_FD=""
+HQ_PIPE=""
 
 # Called after a builtin of this shell whose output may not have been written. bash 3.2 keeps the
 # bytes a failed write left behind and puts them before the next output, that of
@@ -288,38 +311,60 @@ hq_msg() {
   printf 'hostq: %s\n' "$1" >&2 || hq_drop_unwritten
 }
 
-# A test stand-in: the value of variable $1, or the content of the file it
-# names. Empty when unset.
+# A waiting engine looks at the store every 2 seconds, and a host may hold many
+# of them. So what a look calls starts no process: such a function leaves its
+# answer in a variable, and one that others call in a command substitution has a
+# short form beside it that prints the variable.
+
+# A test stand-in: sets HQ_STAND to the value $1, or to the content of the file
+# it names. Empty when unset.
 hq_stand_in() {
-  local v=$1
-  [ -n "$v" ] || return 0
-  if [ -f "$v" ]; then
-    IFS= read -r v < "$v" 2>/dev/null || true
+  HQ_STAND=$1
+  [ -n "$HQ_STAND" ] || return 0
+  if [ -f "$HQ_STAND" ]; then
+    IFS= read -r HQ_STAND < "$HQ_STAND" 2>/dev/null || true
   fi
-  printf '%s' "$v"
 }
 
+# Sets HQ_NOW to the time. While HQ_CLOCK0 is set, which is the time at which
+# SECONDS was 0, the clock is not asked again.
+hq_now_set() {
+  hq_stand_in "${HOSTQ_TEST_NOW:-}"
+  case "$HQ_STAND" in
+    ''|*[!0-9]*) if [ -n "$HQ_CLOCK0" ]; then HQ_NOW=$((HQ_CLOCK0 + SECONDS)); else HQ_NOW=$(date +%s); fi ;;
+    *) HQ_NOW=$HQ_STAND ;;
+  esac
+}
 hq_now() {
-  local v
-  v=$(hq_stand_in "${HOSTQ_TEST_NOW:-}")
-  case "$v" in ''|*[!0-9]*) date +%s ;; *) printf '%s' "$v" ;; esac
+  hq_now_set
+  printf '%s' "$HQ_NOW"
 }
 
+# Sets HQ_NCPU to the CPU count, which the host is asked for once.
+hq_ncpu_set() {
+  hq_stand_in "${HOSTQ_TEST_NCPU:-}"
+  if [ -n "$HQ_STAND" ]; then
+    HQ_NCPU=$HQ_STAND
+  else
+    [ -n "$HQ_HOST_NCPU" ] || HQ_HOST_NCPU=$(getconf _NPROCESSORS_ONLN 2>/dev/null)
+    HQ_NCPU=$HQ_HOST_NCPU
+  fi
+  case "$HQ_NCPU" in ''|*[!0-9]*) HQ_NCPU=4 ;; esac
+  [ "${#HQ_NCPU}" -le 6 ] && [ "$((10#$HQ_NCPU))" -ge 1 ] || HQ_NCPU=4
+  HQ_NCPU=$((10#$HQ_NCPU))
+}
 hq_ncpu() {
-  local c
-  c=$(hq_stand_in "${HOSTQ_TEST_NCPU:-}")
-  [ -n "$c" ] || c=$(getconf _NPROCESSORS_ONLN 2>/dev/null)
-  case "$c" in ''|*[!0-9]*) c=4 ;; esac
-  [ "${#c}" -le 6 ] && [ "$((10#$c))" -ge 1 ] || c=4
-  printf '%s' "$((10#$c))"
+  hq_ncpu_set
+  printf '%s' "$HQ_NCPU"
 }
 
-# The 1-minute load average; empty when it cannot be read.
-hq_load1() {
+# Sets HQ_LOAD1 to the 1-minute load average; empty when it cannot be read.
+hq_load1_set() {
   local v out
-  v=$(hq_stand_in "${HOSTQ_TEST_LOAD1:-}")
+  hq_stand_in "${HOSTQ_TEST_LOAD1:-}"
+  v=$HQ_STAND
   if [ -z "$v" ]; then
-    if out=$(sysctl -n vm.loadavg 2>/dev/null) && [ -n "$out" ]; then
+    if out=$(exec sysctl -n vm.loadavg 2>/dev/null) && [ -n "$out" ]; then
       # shellcheck disable=SC2086
       set -- $out
       [ "${1:-}" != "{" ] || shift
@@ -333,13 +378,18 @@ hq_load1() {
     fi
   fi
   case "$v" in ''|*[!0-9.]*) v="" ;; esac
-  printf '%s' "$v"
+  HQ_LOAD1=$v
+}
+hq_load1() {
+  hq_load1_set
+  printf '%s' "$HQ_LOAD1"
 }
 
+# Sets HQ_POLL to the seconds between two looks at the queue.
 hq_poll() {
   local v=${HOSTQ_TEST_POLL:-}
   case "$v" in ''|*[!0-9.]*) v=2 ;; esac
-  printf '%s' "$v"
+  HQ_POLL=$v
 }
 
 # The start time of pid $1 as one line, in the C locale; nothing when it is gone.
@@ -366,7 +416,8 @@ hq_sha() {
 
 hq_conf_load() {
   local line key val n=0 why share="" reserve=""
-  C_CAPACITY=$(hq_ncpu)
+  hq_ncpu_set
+  C_CAPACITY=$HQ_NCPU
   C_MIN_SHARE=$((C_CAPACITY / 2))
   C_MACOS_RESERVE=$(((C_CAPACITY + 1) / 2))
   C_LINUX_MAX=2
@@ -640,8 +691,9 @@ hq_rec_read() {
       admitted=*) R_admitted=${line#admitted=} ;;
     esac
   done 2>/dev/null < "$1" || return 1
-  case "$R_weight" in ''|*[!0-9]*) R_weight=1 ;; esac
-  case "$R_arrived" in ''|*[!0-9]*) R_arrived=0 ;; esac
+  # A number with leading zeros would end this shell in an arithmetic expansion.
+  case "$R_weight" in ''|*[!0-9]*) R_weight=1 ;; *) R_weight=$((10#$R_weight)) ;; esac
+  case "$R_arrived" in ''|*[!0-9]*) R_arrived=0 ;; *) R_arrived=$((10#$R_arrived)) ;; esac
   # A ticket without the line, written by an older engine, is heavy.
   [ "$R_light" = 1 ] || R_light=0
   [ "$R_short" = 1 ] || R_short=0
@@ -1032,10 +1084,10 @@ hq_weight_file() {
 # 0 when the exact duration record of weight key $1 has a median under
 # HQ_SHORT_SECS.
 hq_short_rec() {
-  local f v=""
-  f=$(hq_dur_file exact "$1")
-  [ -f "$f" ] || return 1
-  { IFS= read -r v; } 2>/dev/null < "$f" || true
+  local v=""
+  hq_dur_path exact "$1"
+  [ -f "$HQ_DUR" ] || return 1
+  { IFS= read -r v; } 2>/dev/null < "$HQ_DUR" || true
   case "$v" in ''|*[!0-9]*) return 1 ;; esac
   [ "${#v}" -le 9 ] && [ "$((10#$v))" -lt "$HQ_SHORT_SECS" ]
 }
@@ -1185,9 +1237,9 @@ hq_child_ms() {
 
 # --- durations ---------------------------------------------------------------------------
 
-# The duration record of key $2; $1 is `exact` or `family`.
-hq_dur_file() {
-  printf '%s/durations/%s/%s' "$HQ_DIR" "$1" "${2//\//%2F}"
+# Sets HQ_DUR to the duration record of key $2; $1 is `exact` or `family`.
+hq_dur_path() {
+  HQ_DUR="$HQ_DIR/durations/$1/${2//\//%2F}"
 }
 
 # Sets HQ_FAMILY to the family key of weight key $1, or to nothing: a key with
@@ -1248,15 +1300,18 @@ samples=${keep[*]}" 2>/dev/null
 # end together may lose one of the two samples.
 hq_dur_note() {
   case "$2" in ''|*[!0-9]*) return 0 ;; esac
-  hq_dur_add "$(hq_dur_file exact "$1")" "$2" || true
+  hq_dur_path exact "$1"
+  hq_dur_add "$HQ_DUR" "$2" || true
   hq_family_key "$1"
-  [ -z "$HQ_FAMILY" ] || hq_dur_add "$(hq_dur_file family "$HQ_FAMILY")" "$2"
+  [ -n "$HQ_FAMILY" ] || return 0
+  hq_dur_path family "$HQ_FAMILY"
+  hq_dur_add "$HQ_DUR" "$2"
 }
 
 # Sets HQ_EST to the recorded seconds of weight key $1 and HQ_EST_SRC to the
 # record they came from, `exact` or else `family`; both empty without one.
 hq_dur_est() {
-  local src key=$1 v f
+  local src key=$1 v
   HQ_EST=""
   HQ_EST_SRC=""
   for src in exact family; do
@@ -1265,10 +1320,10 @@ hq_dur_est() {
       key=$HQ_FAMILY
     fi
     [ -n "$key" ] || continue
-    f=$(hq_dur_file "$src" "$key")
-    [ -f "$f" ] || continue
+    hq_dur_path "$src" "$key"
+    [ -f "$HQ_DUR" ] || continue
     v=""
-    { IFS= read -r v; } 2>/dev/null < "$f" || true
+    { IFS= read -r v; } 2>/dev/null < "$HQ_DUR" || true
     case "$v" in ''|*[!0-9]*) continue ;; esac
     [ "${#v}" -le 9 ] || continue
     HQ_EST=$((10#$v))
@@ -1278,11 +1333,11 @@ hq_dur_est() {
   return 0
 }
 
-# Epoch $1 as `HH:MM` in the zone of CC_CMDS_AUTOPILOT_TZ: `UTC` or `Z`, a
-# `±HH:MM` from -12:00 to +14:00, else +09:00. The rule is the one of the
-# orchestrator's display-tz.sh, written out here because the runner hook copy
+# Sets HQ_HHMM to epoch $1 as `HH:MM` in the zone of CC_CMDS_AUTOPILOT_TZ: `UTC`
+# or `Z`, a `±HH:MM` from -12:00 to +14:00, else +09:00. The rule is the one of
+# the orchestrator's display-tz.sh, written out here because the runner hook copy
 # holds only the queue's own files.
-hq_clock() {
+hq_clock_set() {
   local v=${CC_CMDS_AUTOPILOT_TZ-} off=32400 o s
   case "$1" in ''|*[!0-9]*) return 1 ;; esac
   case "$v" in
@@ -1294,7 +1349,11 @@ hq_clock() {
       ;;
   esac
   s=$(((($1 + off) % 86400 + 86400) % 86400))
-  printf '%02d:%02d' $((s / 3600)) $((s % 3600 / 60))
+  printf -v HQ_HHMM '%02d:%02d' $((s / 3600)) $((s % 3600 / 60))
+}
+hq_clock() {
+  hq_clock_set "$1" || return 1
+  printf '%s' "$HQ_HHMM"
 }
 
 # --- admission ----------------------------------------------------------------------------
@@ -1343,7 +1402,8 @@ reason=$why"
 # an older ticket of the name is then removed too.
 hq_ticket_put() {
   local now grade
-  now=$(hq_now)
+  hq_now_set
+  now=$HQ_NOW
   if [ -z "${HQ_ARRIVED:-}" ] || [ "$HQ_ARRIVED" -gt "$now" ]; then HQ_ARRIVED=$now; fi
   grade=b
   [ "$O_KIND" != 대화형 ] || grade=a
@@ -1448,35 +1508,74 @@ hq_place() {
   fi
 }
 
-# 0 when the load is below the factor times the CPU count, or cannot be read.
+# Sets HQ_LIMIT to the factor times the CPU count as an integer, in units of the
+# last of HQ_DIGITS decimals: hundredths, or finer when the factor has more
+# decimals. 1 when the factor is too long for that.
+hq_load_limit() {
+  local whole=${C_LOAD_FACTOR%%.*} frac=""
+  case "$C_LOAD_FACTOR" in *.*) frac=${C_LOAD_FACTOR#*.} ;; esac
+  while [ "${#frac}" -lt 2 ]; do frac="${frac}0"; done
+  [ $((${#whole} + ${#frac})) -le 11 ] || return 1
+  hq_ncpu_set
+  HQ_DIGITS=${#frac}
+  HQ_LIMIT=$((10#$whole$frac * HQ_NCPU))
+}
+
+# 0 when the load is below the factor times the CPU count, or cannot be read. A
+# load already in HQ_LOAD1 is not read again. The decimals cut off a load do not
+# matter: it is below the limit when what is left of it is.
 hq_load_ok() {
-  local l
-  l=$(hq_load1)
-  [ -n "$l" ] || return 0
-  awk -v l="$l" -v f="$C_LOAD_FACTOR" -v n="$(hq_ncpu)" 'BEGIN { exit !(l + 0 < f * n) }'
+  local whole frac=""
+  [ -n "$HQ_LOAD1" ] || hq_load1_set
+  [ -n "$HQ_LOAD1" ] || return 0
+  if hq_load_limit; then
+    whole=${HQ_LOAD1%%.*}
+    case "$HQ_LOAD1" in *.*) frac=${HQ_LOAD1#*.} ;; esac
+    if [ "${#whole}" -le 7 ] && [[ "$whole$frac" =~ ^[0-9]+$ ]]; then
+      frac="${frac}00000000000"
+      [ "$((10#$whole${frac:0:HQ_DIGITS}))" -lt "$HQ_LIMIT" ]
+      return
+    fi
+  fi
+  hq_ncpu_set
+  awk -v l="$HQ_LOAD1" -v f="$C_LOAD_FACTOR" -v n="$HQ_NCPU" 'BEGIN { exit !(l + 0 < f * n) }'
 }
 
-# The load below which hq_load_ok passes.
+# Sets HQ_LINE to the load below which hq_load_ok passes.
 hq_load_line() {
-  awk -v f="$C_LOAD_FACTOR" -v n="$(hq_ncpu)" 'BEGIN { printf "%g", f * n }'
+  local d
+  if hq_load_limit; then
+    printf -v d '%0*d' $((HQ_DIGITS + 1)) "$HQ_LIMIT"
+    printf -v HQ_LINE '%g' "${d:0:${#d}-HQ_DIGITS}.${d:${#d}-HQ_DIGITS}"
+  else
+    hq_ncpu_set
+    HQ_LINE=$(awk -v f="$C_LOAD_FACTOR" -v n="$HQ_NCPU" 'BEGIN { printf "%g", f * n }')
+  fi
 }
 
-# The seconds of the settle time left at time $1; 0 or less once it is past.
+# Sets HQ_LEFT to the seconds of the settle time left at time $1; 0 or less once
+# it is past.
 hq_settle_left() {
   local last=""
   if [ -f "$HQ_DIR/last-admit" ]; then
     IFS= read -r last < "$HQ_DIR/last-admit" 2>/dev/null || true
   fi
-  case "$last" in ''|*[!0-9]*) printf 0; return 0 ;; esac
-  printf '%s' $((C_SETTLE_SECS - ($1 - last)))
+  case "$last" in
+    ''|*[!0-9]*) HQ_LEFT=0 ;;
+    *) HQ_LEFT=$((C_SETTLE_SECS - ($1 - 10#$last))) ;;
+  esac
 }
 
-# The tickets in admission order at time $1, one `<rank> <arrived> <name>
-# <weight> <light> <share> <short> <rule> <reserve> <linux_max> <device>` line
-# each. Rank 0 is a macos ticket and every one older than C_AGE_SECS; then come
-# the interactive ones (a) and the others (b).
+# Sets HQ_ORDER to the tickets in admission order at time $1, one `<rank>
+# <arrived> <name> <weight> <light> <share> <short> <rule> <reserve> <linux_max>
+# <device>` line each. Rank 0 is a macos ticket and every one older than
+# C_AGE_SECS; then come the interactive ones (a) and the others (b). In one rank
+# the earlier arrival goes first, then the lower name.
 hq_ticket_order() {
-  local f nl=$'\n' lines="" name eg
+  local f nl=$'\n' name eg n=0 i j
+  # Names compare by byte: every waiting engine has to see the same order.
+  local LC_ALL=C
+  local -a ranks=() times=() names=() lines=()
   for f in "$HQ_DIR"/tickets/[ab]-*; do
     [ -f "$f" ] || continue
     hq_rec_read "$f" || continue
@@ -1484,11 +1583,30 @@ hq_ticket_order() {
     name=${f##*/}
     eg=${name:0:1}
     if [ "$R_rule" = macos ] || [ $(($1 - R_arrived)) -gt "$C_AGE_SECS" ]; then eg=0; fi
+    i=$n
+    while [ "$i" -gt 0 ]; do
+      j=$((i - 1))
+      if [[ "${ranks[j]}" < "$eg" ]]; then break; fi
+      if [ "${ranks[j]}" = "$eg" ]; then
+        if [ "${times[j]}" -lt "$R_arrived" ]; then break; fi
+        if [ "${times[j]}" -eq "$R_arrived" ] && [[ "${names[j]}" < "$name" ]]; then break; fi
+      fi
+      ranks[i]=${ranks[j]}
+      times[i]=${times[j]}
+      names[i]=${names[j]}
+      lines[i]=${lines[j]}
+      i=$j
+    done
+    ranks[i]=$eg
+    times[i]=$R_arrived
+    names[i]=$name
     # The device is the last field: `read` hands it the rest of the line, so a
     # device key with a space (a simulator name) stays whole.
-    lines="$lines$eg $R_arrived $name $R_weight $R_light $R_share $R_short $R_rule $R_reserve $R_linux_max ${R_device:--}$nl"
+    lines[i]="$eg $R_arrived $name $R_weight $R_light $R_share $R_short $R_rule $R_reserve $R_linux_max ${R_device:--}"
+    n=$((n + 1))
   done
-  printf '%s' "$lines" | LC_ALL=C sort -k1,1 -k2,2n -k3,3
+  HQ_ORDER=""
+  for ((i = 0; i < n; i++)); do HQ_ORDER="$HQ_ORDER${lines[i]}$nl"; done
 }
 
 # Estimates the wait of ticket $1 with weight key $2, as if every live lease and
@@ -1499,7 +1617,8 @@ hq_ticket_order() {
 # not in the queue. Reads the store without the lock.
 hq_eta() {
   local f name left found=0
-  HQ_ETA_NOW=$(hq_now)
+  hq_now_set
+  HQ_ETA_NOW=$HQ_NOW
   HQ_ETA_START=0
   HQ_ETA_OWN=""
   HQ_ETA_UNKNOWN=0
@@ -1514,6 +1633,7 @@ hq_eta() {
     [ -z "$HQ_EST" ] || left=$((HQ_EST - (HQ_ETA_NOW - 10#$R_admitted)))
     hq_eta_add "$left"
   done
+  hq_ticket_order "$HQ_ETA_NOW"
   while read -r _ _ name _; do
     [ -n "$name" ] || continue
     if [ "$name" = "$1" ]; then found=1; break; fi
@@ -1521,7 +1641,7 @@ hq_eta() {
     hq_dur_est "$R_key"
     hq_eta_add "${HQ_EST:--1}"
   done <<EOF
-$(hq_ticket_order "$HQ_ETA_NOW")
+$HQ_ORDER
 EOF
   [ "$found" = 1 ] || return 1
   hq_dur_est "$2"
@@ -1541,30 +1661,33 @@ hq_eta_add() {
   [ "$HQ_EST_SRC" != family ] || HQ_ETA_BORROWED=$((HQ_ETA_BORROWED + 1))
 }
 
-# The moment $1 seconds after $2 in words. The minutes round up; a lower bound
-# ($3 above 0) rounds down, so that it stays one.
+# Sets HQ_AT to the moment $1 seconds after $2 in words. The minutes round up; a
+# lower bound ($3 above 0) rounds down, so that it stays one.
 hq_eta_at() {
-  local c
   if [ "$3" -gt 0 ]; then
-    c=$(hq_clock $(($2 + $1))) || return 1
-    printf '최소 %s분 뒤(%s 이후)' $(($1 / 60)) "$c"
+    hq_clock_set $(($2 + $1)) || return 1
+    HQ_AT="최소 $(($1 / 60))분 뒤($HQ_HHMM 이후)"
   else
-    c=$(hq_clock $(($2 + $1 + 59))) || return 1
-    printf '%s(%s분 뒤)' "$c" $((($1 + 59) / 60))
+    hq_clock_set $(($2 + $1 + 59)) || return 1
+    HQ_AT="$HQ_HHMM($((($1 + 59) / 60))분 뒤)"
   fi
 }
 
-# The estimate part of a wait line for ticket $1 with weight key $2.
+# The estimate part of a wait line for ticket $1 with weight key $2, printed and
+# left in HQ_ETA_TEXT. 1 with neither when there is none.
 hq_eta_text() {
   local s e="모름(이 실행의 기록 없음)" more=""
   hq_eta "$1" "$2" || return 1
-  s=$(hq_eta_at "$HQ_ETA_START" "$HQ_ETA_NOW" "$HQ_ETA_UNKNOWN") || return 1
+  hq_eta_at "$HQ_ETA_START" "$HQ_ETA_NOW" "$HQ_ETA_UNKNOWN" || return 1
+  s=$HQ_AT
   if [ -n "$HQ_ETA_OWN" ]; then
-    e=$(hq_eta_at $((HQ_ETA_START + HQ_ETA_OWN)) "$HQ_ETA_NOW" "$HQ_ETA_UNKNOWN") || return 1
+    hq_eta_at $((HQ_ETA_START + HQ_ETA_OWN)) "$HQ_ETA_NOW" "$HQ_ETA_UNKNOWN" || return 1
+    e=$HQ_AT
   fi
   [ "$HQ_ETA_UNKNOWN" -eq 0 ] || more=" · 근거 없는 실행 ${HQ_ETA_UNKNOWN}개"
   [ "$HQ_ETA_BORROWED" -eq 0 ] || more="$more · 어림 ${HQ_ETA_BORROWED}개(비슷한 명령의 기록)"
-  printf '예상 시작 %s · 끝 %s%s · 하나씩 돌 때 기준' "$s" "$e" "$more"
+  HQ_ETA_TEXT="예상 시작 $s · 끝 $e$more · 하나씩 돌 때 기준"
+  printf '%s' "$HQ_ETA_TEXT"
 }
 
 # When the lease in the R_ variables ends, as `status` shows it at time $1.
@@ -1610,10 +1733,17 @@ hq_lease_end() {
 # no stay ticket, even with no lease there. Of the heavy tickets it holds back
 # later linux ones only. HQ_MACOS is 1 when a heavy macos run is there or waits,
 # else 0.
+#
+# With `look` as $2 this is the look a waiting engine takes without the lock. It
+# differs in one thing: the load is read only for this engine's own ticket, when
+# nothing else holds that back. A heavy ticket of another owner that may be held
+# back by the load, and by nothing else, counts as blocked by it, and the
+# tickets after it are judged: when the load does let it in, its owner sees to
+# that.
 hq_decide() {
-  local now=$1 f nl=$'\n' used=0 nlease=0 ldevs="" sorted arr name w d lt ahead=0 mine_seen=0 o
-  local blocked=0 guard=0 fits left why share st taken=0 extra
-  local rule res lmax nmac=0 nlin=0 rest=0 wmac=0 wstay=0 rblocked=0 lblocked=0 held rwhy lwhy
+  local now=$1 look=${2:-} f nl=$'\n' used=0 nlease=0 ldevs="" arr name w d lt ahead=0 mine_seen=0 o
+  local blocked=0 guard=0 fits why share st taken=0 extra
+  local rule res lmax nmac=0 nlin=0 rest=0 wmac=0 wstay=0 rblocked=0 lblocked=0 held rwhy lwhy over
   HQ_CAND=""
   HQ_CAND_EXTRA=0
   HQ_WHY=""
@@ -1633,7 +1763,7 @@ hq_decide() {
       linux) rest=$((rest + R_weight)); nlin=$((nlin + 1)) ;;
     esac
   done
-  sorted=$(hq_ticket_order "$now")
+  hq_ticket_order "$now"
   HQ_USED=$used
   while read -r _ _ _ _ _ _ _ rule _; do
     case "$rule" in
@@ -1641,7 +1771,7 @@ hq_decide() {
       stay|old-stay) wstay=$((wstay + 1)) ;;
     esac
   done <<EOF
-$sorted
+$HQ_ORDER
 EOF
   HQ_MACOS=0
   [ $((nmac + wmac)) -eq 0 ] || HQ_MACOS=1
@@ -1687,11 +1817,8 @@ EOF
       [ "$fits" = 1 ] || why="무게 $((used + w))/${C_CAPACITY}"
       if [ "$lt" != 1 ]; then
         if [ "$nlease" -gt 0 ]; then
-          left=$(hq_settle_left "$now")
-          [ "$left" -le 0 ] || why="${why:+$why, }안정 ${left}초 남음"
-          if [ $((used + w)) -gt "$share" ] && ! hq_load_ok; then
-            why="${why:+$why, }부하 선 $(hq_load_line)"
-          fi
+          hq_settle_left "$now"
+          [ "$HQ_LEFT" -le 0 ] || why="${why:+$why, }안정 ${HQ_LEFT}초 남음"
           if [ "$rule" != macos ] && [ "$res" -gt 0 ] && [ "$rest" -gt 0 ] && [ $((rest + w)) -gt $((C_CAPACITY - res)) ]; then
             rwhy="macOS 몫 $((rest + w))/$((C_CAPACITY - res))"
           fi
@@ -1700,6 +1827,21 @@ EOF
           [ "$nlin" -lt "$lmax" ] || lwhy="맥의 Linux $nlin/$lmax"
           [ "$HQ_MACOS" = 0 ] || lwhy="${lwhy:+$lwhy, }macOS 실행 먼저"
           [ "$wstay" -eq 0 ] || lwhy="${lwhy:+$lwhy, }맥에 남는 실행 먼저"
+        fi
+        if [ "$nlease" -gt 0 ] && [ $((used + w)) -gt "$share" ]; then
+          if [ -z "$look" ]; then
+            over=1
+            ! hq_load_ok || over=0
+          else
+            over=0
+            if [ -z "$why$rwhy$lwhy" ]; then
+              if [ "$name" != "$HQ_TICKET" ] || ! hq_load_ok; then over=1; fi
+            fi
+          fi
+          if [ "$over" = 1 ]; then
+            hq_load_line
+            why="${why:+$why, }부하 선 $HQ_LINE"
+          fi
         fi
         if [ "$fits" = 0 ] && [ $((now - arr)) -gt "$C_AGE_SECS" ]; then guard=1; fi
       fi
@@ -1720,9 +1862,22 @@ EOF
       HQ_WHY_NAME=$name
     fi
   done <<EOF
-$sorted
+$HQ_ORDER
 EOF
   HQ_AHEAD=$ahead
+}
+
+# 0 when this engine's ticket, not to go in at time $1 by what hq_decide has just
+# set, is a linux one to send, for the reason in HQ_SEND_WHY.
+hq_send_due() {
+  [ "$HQ_RULE" = linux ] || return 1
+  if [ "$HQ_MACOS" = 1 ]; then
+    HQ_SEND_WHY=스팟-macos
+  elif [ "$C_LINUX_MAX" -eq 0 ] || [ $(($1 - HQ_ARRIVED)) -ge "$C_SPOT_AFTER_SECS" ]; then
+    HQ_SEND_WHY=스팟-넘침
+  else
+    return 1
+  fi
 }
 
 # One admission decision, under the lock. 0 when this engine's ticket was
@@ -1732,7 +1887,9 @@ EOF
 # the extra place has weight 0. Leaves what hq_decide set for the progress line.
 hq_try_admit() {
   local now w
-  now=$(hq_now)
+  hq_now_set
+  now=$HQ_NOW
+  HQ_LOAD1=""
   hq_reap "$now"
   if [ ! -f "$HQ_DIR/tickets/$HQ_TICKET" ]; then
     if ! hq_put "$HQ_DIR/tickets/$HQ_TICKET" "$HQ_T_BODY"; then
@@ -1742,14 +1899,7 @@ hq_try_admit() {
   fi
   hq_decide "$now"
   if [ "$HQ_CAND" != "$HQ_TICKET" ]; then
-    [ "$HQ_RULE" = linux ] || return 1
-    if [ "$HQ_MACOS" = 1 ]; then
-      HQ_SEND_WHY=스팟-macos
-    elif [ "$C_LINUX_MAX" -eq 0 ] || [ $((now - HQ_ARRIVED)) -ge "$C_SPOT_AFTER_SECS" ]; then
-      HQ_SEND_WHY=스팟-넘침
-    else
-      return 1
-    fi
+    hq_send_due "$now" || return 1
     return 3
   fi
   hq_rec_read "$HQ_DIR/tickets/$HQ_TICKET" || return 1
@@ -1803,6 +1953,7 @@ hq_spot_drop() {
 hq_on_wait_signal() {
   trap '' INT TERM HUP
   hq_unlock
+  [ -z "$HQ_PIPE" ] || rm -f "$HQ_PIPE"
   [ -z "$HQ_TICKET" ] || hq_rm "$HQ_DIR/tickets/$HQ_TICKET" || true
   [ -z "$HQ_LEASE" ] || hq_rm "$HQ_DIR/leases/$HQ_LEASE" || true
   hq_spot_drop
@@ -1852,51 +2003,204 @@ hq_spot_take() {
   return 0
 }
 
+# Looks through the entries of the store. Sets HQ_SEEN to their names, HQ_BAD to
+# the names of those that cannot be read or whose owner looks gone, HQ_OWNERS to
+# the owners of the others, and HQ_NEWS to 1 when a name was not in HQ_SEEN
+# before or a bad one is not in HQ_STUCK, else 0.
+hq_scan() {
+  local f name nl=$'\n' tab=$'\t' seen=$'\n' bad=$'\n'
+  HQ_NEWS=0
+  HQ_OWNERS=""
+  for f in "$HQ_DIR"/spot/[ab]-* "$HQ_DIR"/tickets/[ab]-* "$HQ_DIR"/leases/[ab]-*; do
+    [ -f "$f" ] || continue
+    name=${f#"$HQ_DIR"/}
+    seen="$seen$name$nl"
+    case "$HQ_SEEN" in *"$nl$name$nl"*) ;; *) HQ_NEWS=1 ;; esac
+    if hq_rec_read "$f"; then
+      case "$R_pid" in
+        ''|*[!0-9]*) ;;
+        *)
+          if [ -n "$R_fp" ] && kill -0 "$R_pid" 2>/dev/null; then
+            HQ_OWNERS="$HQ_OWNERS$R_pid$tab$R_fp$nl"
+            continue
+          fi
+          ;;
+      esac
+    elif [ ! -f "$f" ]; then
+      continue
+    fi
+    bad="$bad$name$nl"
+    case "$HQ_STUCK" in *"$nl$name$nl"*) ;; *) HQ_NEWS=1 ;; esac
+  done
+  HQ_SEEN=$seen
+  HQ_BAD=$bad
+}
+
+# Notes the store as a refused try under the lock left it. An entry that looked
+# bad before that try and does still is one the reap keeps, as of a process of
+# another user, which `kill -0` cannot tell from a dead one: it goes to HQ_STUCK
+# and is no reason to take the lock again.
+hq_scan_kept() {
+  local before=$HQ_BAD name nl=$'\n'
+  hq_scan
+  HQ_STUCK=$nl
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    case "$HQ_BAD" in *"$nl$name$nl"*) HQ_STUCK="$HQ_STUCK$name$nl" ;; esac
+  done <<EOF
+$before
+EOF
+}
+
+# 0 when an owner in HQ_OWNERS is no longer the process that started then, judged
+# by one ps. 1 also when ps says nothing.
+hq_owner_changed() {
+  local pids="" pid fp a b c d e out have=$'\n' nl=$'\n'
+  while IFS=$'\t' read -r pid _; do
+    [ -z "$pid" ] || pids="$pids,$pid"
+  done <<EOF
+$HQ_OWNERS
+EOF
+  [ -n "$pids" ] || return 1
+  out=$(LC_ALL=C exec ps -o pid=,lstart= -p "${pids#,}" 2>/dev/null)
+  [ -n "$out" ] || return 1
+  while read -r pid a b c d e _; do
+    have="$have$pid $a $b $c $d $e$nl"
+  done <<EOF
+$out
+EOF
+  while IFS=$'\t' read -r pid fp; do
+    [ -n "$pid" ] || continue
+    case "$have" in *"$nl$pid $fp$nl"*) ;; *) return 0 ;; esac
+  done <<EOF
+$HQ_OWNERS
+EOF
+  return 1
+}
+
+# The look of a waiting engine at time $1, without the lock. 0 when there is a
+# reason to take the lock and be judged again: this engine's ticket is gone, an
+# owner is, an entry is there that was not or cannot be read, or the ticket may
+# go in or is to be sent. With 1 as $2 it leaves in the variables of hq_decide
+# what a try under the lock would, for the progress line.
+hq_look() {
+  local how=look
+  [ -f "$HQ_DIR/tickets/$HQ_TICKET" ] || return 0
+  if [ "$2" = 1 ]; then
+    how=""
+    HQ_STUCK=$'\n'
+  fi
+  hq_scan
+  [ "$HQ_NEWS" = 0 ] || return 0
+  hq_decide "$1" "$how"
+  [ "$HQ_CAND" != "$HQ_TICKET" ] || return 0
+  hq_send_due "$1"
+}
+
+# Opens a pipe nobody writes to, on the first free descriptor from 9 down, for a
+# pause that starts no process. HQ_PIPE_FD stays empty when that cannot be done.
+hq_pipe_open() {
+  local fd
+  HQ_PIPE_FD=""
+  for fd in 9 8 7 6 5 4 3; do
+    if ! { eval ": >&$fd"; } 2>/dev/null && ! { eval ": <&$fd"; } 2>/dev/null; then
+      HQ_PIPE="${TMPDIR:-/tmp}/cc-hostq-wait.$$.$RANDOM"
+      if mkfifo -m 600 "$HQ_PIPE" 2>/dev/null; then
+        if { eval "exec $fd<>\"\$HQ_PIPE\""; } 2>/dev/null; then HQ_PIPE_FD=$fd; fi
+        rm -f "$HQ_PIPE"
+      fi
+      HQ_PIPE=""
+      return 0
+    fi
+  done
+}
+
+# Closes it again, so that no command started later holds it.
+hq_pipe_close() {
+  [ -n "$HQ_PIPE_FD" ] || return 0
+  eval "exec $HQ_PIPE_FD>&-"
+  HQ_PIPE_FD=""
+}
+
 # Waits until this engine's ticket is admitted, printing one line when the first
 # try is refused and the progress line every 60 seconds. 0 when admitted, 2 when
 # the queue broke on the way, 3 when the run is to be made by spot.sh: its spot
 # record is then written, its ticket gone and no lease held. A run whose spot
 # record cannot be made waits on as a stay one, after one warning.
+#
+# The first turn takes the lock, and so does one after the ticket was written
+# again or an owner was found changed (`try`); any other one only when hq_look
+# says so.
 hq_wait() {
-  local start now last poll eta first=1 rc
-  poll=$(hq_poll)
-  start=$(hq_now)
+  local start now last first=1 try=1 minute rc
+  HQ_CLOCK0=""
+  hq_now_set
+  case "$HQ_NOW" in ''|*[!0-9]*) ;; *) HQ_CLOCK0=$((HQ_NOW - SECONDS)) ;; esac
+  start=$HQ_NOW
   last=$start
   while :; do
-    hq_lock || return 2
-    hq_try_admit
-    rc=$?
-    hq_unlock
-    [ "$rc" -ne 0 ] || return 0
-    [ "$rc" -ne 2 ] || return 2
-    if [ "$rc" -eq 3 ]; then
-      hq_spot_ready
-      if [ -z "$HQ_READY" ]; then
-        hq_spot_take
-        rc=$?
-        [ "$rc" -ne 0 ] || return 3
-        [ "$rc" -ne 2 ] || return 2
-        hq_msg "경고 — 스팟 기록을 쓸 수 없음(${HQ_DIR}), 맥에서 기다린다"
-        hq_stay_put "맥-스팟불가:실행기없음" || return 2
+    hq_now_set
+    now=$HQ_NOW
+    HQ_LOAD1=""
+    minute=0
+    [ $((now - last)) -lt 60 ] || minute=1
+    if [ "$try" = 1 ] || hq_look "$now" "$minute"; then
+      try=0
+      rc=2
+      hq_lock || break
+      hq_try_admit
+      rc=$?
+      [ "$rc" -ne 1 ] || hq_scan_kept
+      hq_unlock
+      case "$rc" in 0|2) break ;; esac
+      if [ "$rc" -eq 3 ]; then
+        try=1
+        hq_spot_ready
+        if [ -z "$HQ_READY" ]; then
+          hq_spot_take
+          rc=$?
+          [ "$rc" -ne 0 ] || rc=3
+          [ "$rc" -eq 1 ] || break
+          hq_msg "경고 — 스팟 기록을 쓸 수 없음(${HQ_DIR}), 맥에서 기다린다"
+          rc=2
+          hq_stay_put "맥-스팟불가:실행기없음" || break
+          continue
+        fi
+        hq_msg "스팟으로 보낼 수 없음(${HQ_READY}) — 맥에서 기다린다"
+        rc=2
+        hq_stay_put "맥-스팟불가:$HQ_READY" || break
         continue
       fi
-      hq_msg "스팟으로 보낼 수 없음(${HQ_READY}) — 맥에서 기다린다"
-      hq_stay_put "맥-스팟불가:$HQ_READY" || return 2
-      continue
+      hq_now_set
+      now=$HQ_NOW
     fi
     if [ "$first" = 1 ]; then
       first=0
-      eta=$(hq_eta_text "$HQ_TICKET" "$O_KEY" 2>/dev/null) || eta=""
-      hq_msg "줄에 섬 — 앞 ${HQ_AHEAD:-?}개${eta:+ · $eta}"
+      hq_pipe_open
+      HQ_ETA_TEXT=""
+      hq_eta_text "$HQ_TICKET" "$O_KEY" > /dev/null 2>&1 || HQ_ETA_TEXT=""
+      hq_msg "줄에 섬 — 앞 ${HQ_AHEAD:-?}개${HQ_ETA_TEXT:+ · $HQ_ETA_TEXT}"
     fi
-    now=$(hq_now)
     if [ $((now - last)) -ge 60 ]; then
-      eta=$(hq_eta_text "$HQ_TICKET" "$O_KEY" 2>/dev/null) || eta=""
-      hq_msg "대기 $((now - start))초 — 앞 ${HQ_AHEAD}개 · 사용 무게 ${HQ_USED}/${C_CAPACITY} · load1 $(hq_load1)${eta:+ · $eta} · 막힘 ${HQ_WHY:-없음}"
+      HQ_ETA_TEXT=""
+      hq_eta_text "$HQ_TICKET" "$O_KEY" > /dev/null 2>&1 || HQ_ETA_TEXT=""
+      [ -n "$HQ_LOAD1" ] || hq_load1_set
+      hq_msg "대기 $((now - start))초 — 앞 ${HQ_AHEAD}개 · 사용 무게 ${HQ_USED}/${C_CAPACITY} · load1 ${HQ_LOAD1}${HQ_ETA_TEXT:+ · $HQ_ETA_TEXT} · 막힘 ${HQ_WHY:-없음}"
       last=$now
+      if hq_owner_changed; then
+        try=1
+        continue
+      fi
     fi
-    sleep "$poll"
+    hq_poll
+    case "$HQ_PIPE_FD:$HQ_POLL" in
+      [3-9]:[1-9]|[3-9]:[1-9][0-9]) read -r -t "$HQ_POLL" -u "$HQ_PIPE_FD" _ || true ;;
+      *) sleep "$HQ_POLL" ;;
+    esac
   done
+  hq_pipe_close
+  HQ_CLOCK0=""
+  return "$rc"
 }
 
 # --- subcommands ---------------------------------------------------------------------------
