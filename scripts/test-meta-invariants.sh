@@ -2554,6 +2554,44 @@ for f in _common/approval-reflection.md design-reconverge/SKILL.md; do
   check "반영 종단 ${f} 가 두 번째 같은 종단에 실패 줄을 쓰지 않는다" "$(( ${n:-0} + ${n2:-0} ))" "0"
 done
 # ---------------------------------------------------------------------------
+# The visual review judges completeness on the render, and what it could not
+# get fixed reaches the person who approves. The contract holds the axis, its
+# four items, the cap pass and the author's look at its own render; the two
+# generating skills each name the cap pass where they stop at the cap; the two
+# places that ask for approval show the findings left. A copy that loses one
+# passes a plain screen on zero findings, stops where it should go on, or
+# drops the findings left without anyone seeing them, and stays green.
+# ---------------------------------------------------------------------------
+while IFS='|' read -r who file lit; do
+  [ -n "$file" ] || continue
+  n=$(grep -cF -- "$lit" "$SK/$file" || true)
+  check "$who ${file} 가 「${lit}」 을 싣는다" "$([ "${n:-0}" -ge 1 ] && echo 예 || echo 아니오)" "예"
+done <<'EOF'
+완성도 축|visual/references/contract.md|**여섯 축**
+완성도 축|visual/references/contract.md|6. **시각적 완성도** — 렌더 이미지에서 아래 네 항목을 화면마다 판정한다.
+완성도 축|visual/references/contract.md|- `위계` — 첫 화면에서 이 화면의 주된 정보나 행동이
+완성도 축|visual/references/contract.md|- `여백과 밀도` — 한 그룹 안의 간격이
+완성도 축|visual/references/contract.md|- `구성` — 쓰임이 다른 구역이 눈으로 갈리고
+완성도 축|visual/references/contract.md|- `정렬` — 같은 단의 요소가 시작선이나 끝선을 함께 쓰고
+완성도 축|visual/references/contract.md|렌더가 있는데 이 줄이나 항목이 빠진 회차는 판정을 내지 못한 회차다.
+상한 통과|visual/references/contract.md|셋째 회차가 유효한 판정을 냈고, 막는 발견이 시각적 완성도 발견뿐이면 상한 통과다.
+상한 통과|visual/references/contract.md|하나라도 있거나 셋째 회차가 판정을 내지 못했으면 상한 통과가 아니고
+상한 통과|visual/references/contract.md|수정 반영 회차에는 상한 통과가 없다
+상한 통과|visual/SKILL.md|except on a 상한 통과 (`contract.md` §3), when only completeness findings are left after a third round that gave a valid verdict
+상한 통과|visual/SKILL.md|After the third failed round that is not a 상한 통과, AskUserQuestion
+상한 통과|visual/SKILL.md|On `ACCEPT` or a 상한 통과 (`contract.md` §3)
+상한 통과|visual-unattended/SKILL.md|The one exception is a 상한 통과 (`contract.md` §3)
+상한 통과|visual-unattended/SKILL.md|After the third failed round, a 상한 통과 (`contract.md` §3) goes to Step 4; any other halts at `review-cap`
+자기 확인|visual/references/contract.md|**자기 확인.** 생성한 화면을 쓰고 토큰 블록을 채운 뒤, 첫 검토 회차 전에
+자기 확인|visual/SKILL.md|run the 자기 확인 of `contract.md` §6 once before the first review round
+자기 확인|visual-unattended/SKILL.md|run the 자기 확인 of `contract.md` §6 once before the first review round
+남은 완성도 발견|visual/references/sidecar.md|- <화면 id> · <항목> · <렌더의 자리> — <까닭>
+남은 완성도 발견|visual/SKILL.md|that screen's lines of `### 남은 완성도 발견`
+남은 완성도 발견|visual/SKILL.md|「완성도 판정 안 함 — 렌더 불가」
+남은 완성도 발견|visual-publish-unattended/SKILL.md|a group headed 「남은 완성도 발견 — 발행을 막지 않음」 with those screens' lines alone
+남은 완성도 발견|visual-publish-unattended/SKILL.md|「완성도 판정 안 함 — 렌더 불가」
+EOF
+# ---------------------------------------------------------------------------
 # A base resolution narrows its push check to the files both sides of the merge
 # changed, so each sentence that keeps the narrowing safe is pinned: the
 # definition, the ban on gathering earlier stages' items, the workflow path
