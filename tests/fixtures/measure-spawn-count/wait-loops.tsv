@@ -22,6 +22,8 @@ plugins/cc-cmds/orchestrator/gate.sh	gate_perform_label_ack	제외	살아 있는
 plugins/cc-cmds/orchestrator/gate.sh	gate_sup_await_dispatch	제외	살아 있는 스테이지를 기다리지 않는다 — 자기를 띄운 파견 행위가 락을 놓거나 죽을 때까지 0.2초마다 보고, 그 행위가 끝나면 끝난다
 plugins/cc-cmds/orchestrator/gate.sh	gate_launch_stage	제외	스테이지의 끝을 기다리지 않는다 — 막 띄운 스테이지의 pid 파일이 생기기를 0.2초 간격, 25회 상한(약 5초) 안에서 본다
 plugins/cc-cmds/orchestrator/gate.sh	gate_relay_route	제외	폴링 대기가 아니다 — 교대를 전경에서 다시 띄우는 반복이고, 한 바퀴는 교대 하나가 끝난 뒤에 돈다
+plugins/cc-cmds/orchestrator/ci-budget.sh	cc_ci_budget_fetch	제외	살아 있는 스테이지를 기다리지 않는다 — Actions 잡 수를 읽는 gh 호출 자식들을 CC_CI_BUDGET_READ_SECONDS 초 안에서 0.1초마다 본다
+plugins/cc-cmds/orchestrator/ci-budget.sh	cc_ci_budget_count	제외	살아 있는 스테이지를 기다리지 않는다 — 다른 프로세스가 Actions 잡 수를 다 읽기를 CC_CI_BUDGET_READ_SECONDS 초 안에서 0.5초마다 본다
 plugins/cc-cmds/orchestrator/route.sh	route__lock_acquire	제외	살아 있는 스테이지를 기다리지 않는다 — 라우팅 표의 락을 대기 예산 안에서 다시 시도한다
 plugins/cc-cmds/orchestrator/fleet.sh	fleet_shift_chain	제외	폴링 대기가 아니다 — 교대 호출을 전경에서 다시 부르는 반복이고, 한 바퀴는 교대 하나가 끝난 뒤에 돈다
 plugins/cc-cmds/orchestrator/fleet.sh	fleet_job_wait_repairs	제외	살아 있는 스테이지를 기다리지 않는다 — 잡 끝에서 수리 런이 끝나기를 FLEET_REPAIR_WAIT_MAX_SECONDS 안에서 1초마다 본다
@@ -45,7 +47,7 @@ plugins/cc-cmds/orchestrator/visual-capture.sh	run_chrome	제외	살아 있는 �
 plugins/cc-cmds/orchestrator/visual-capture.sh	cmd_app	제외	살아 있는 스테이지를 기다리지 않는다 — 화면을 찍을 루프백 서버가 포트를 알리기를 0.2초 간격, 50회 상한(약 10초) 안에서 본다
 plugins/cc-cmds/orchestrator/apply-statusline.sh	sl_verify	제외	설치할 때만 돈다 — 상태 줄 명령의 확인 실행을 0.1초 간격, 10회 상한 안에서 본다
 plugins/cc-cmds/hostq/hostq.sh	hq_lock	제외	대기 집합의 폴링이 아니다 — 큐 락을 정해진 초 안에서 0.2초마다 다시 시도하고, 큐를 기다리는 비용은 hq_wait 의 단위가 센다
-plugins/cc-cmds/hostq/hostq.sh	hq_cmd_run	제외	쉬는 동안 돌지 않는다 — 막 띄운 명령의 표지가 생기기를 0.01초마다 보고, 그 명령이 준비되거나 죽으면 끝난다
+plugins/cc-cmds/hostq/hostq.sh	hq_launch	제외	쉬는 동안 돌지 않는다 — 막 띄운 명령의 표지가 생기기를 0.01초마다 보고, 그 명령이 준비되거나 죽으면 끝난다
 plugins/cc-cmds/hostq/install-runner-hooks.sh	(main)	제외	설치할 때만 돈다 — 러너가 하던 잡이 끝나기를 제한 시간 안에서 본다
 plugins/cc-cmds/hostq/spot-agent.sh	sa_pusher	제외	이 호스트에서 돌지 않는다 — 원격 스팟 인스턴스 안에서 출력 조각을 올린다
 plugins/cc-cmds/hostq/spot-agent.sh	sa_push_start	제외	이 호스트에서 돌지 않는다 — 원격 스팟 인스턴스 안에서 출력 FIFO 가 열리기를 SA_FIFO_WAIT 초 안에서 본다

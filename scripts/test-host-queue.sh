@@ -1035,12 +1035,10 @@ set_load 9
 bgrun lt10 -- bash -c 'true || adb -s emu1 shell input tap 1 2; echo in'
 wait_until gone "$bg" && [[ "$(cat "$work/lt10.out")" == in ]] \
   && ok "light: a first run of device operations only goes in while load1 is high" || bad "light: a first run of device operations only goes in while load1 is high" "$(cat "$work/lt10.err")"
-bgrun lt10b -- bash -c 'true || adb -s emu1 shell input tap 1 2 || make build; echo in'
-wait_until is_n tickets 1
-sleep 0.5
-if kill -0 "$bg" 2>/dev/null; then ok "light: a first run with a build beside the device operation waits"; else bad "light: a first run with a build beside the device operation waits"; fi
+bgrun lt10b -- bash -c 'true || adb -s emu1 shell input tap 1 2 || make build; cat "$CC_HOSTQ_DIR/leases/$CC_HOSTQ_LEASE"'
+wait_until gone "$bg" && grep -qx 'light=0' "$work/lt10b.out" && grep -qx 'rule=macos' "$work/lt10b.out" \
+  && ok "light: a first run with a build beside the device operation is a heavy macos one" || bad "light: a first run with a build beside the device operation is a heavy macos one" "$(cat "$work/lt10b.out" "$work/lt10b.err")"
 set_load 0.1
-wait_until gone "$bg"
 drop "$h1"
 
 # The argument shape the gate builds: --kind 무인 --key <key> --device <device> --.
@@ -1054,12 +1052,11 @@ wait_until gone "$bg" && [[ "$(cat "$work/lt10g.out")" == in ]] \
   && ok "light: a first run of device operations with the gate's --key and --device goes in while load1 is high" || bad "light: a first run of device operations with the gate's --key and --device goes in while load1 is high" "$(cat "$work/lt10g.err")"
 mkdir -p "$CC_HOSTQ_DIR/weights"
 echo 3 > "$CC_HOSTQ_DIR/weights/gate%2Fdevop-heavy"
-bgrun lt10m --kind 무인 --key gate/devop-heavy --device device:android:emu1 -- bash -c 'true || adb -s emu1 shell input tap 1 2; echo in'
-wait_until is_n tickets 1
-sleep 0.5
-if kill -0 "$bg" 2>/dev/null; then ok "light: a measured weight above 1 comes before the device operation default"; else bad "light: a measured weight above 1 comes before the device operation default"; fi
+bgrun lt10m --kind 무인 --key gate/devop-heavy --device device:android:emu1 -- bash -c 'true || adb -s emu1 shell input tap 1 2; cat "$CC_HOSTQ_DIR/leases/$CC_HOSTQ_LEASE"'
+wait_until gone "$bg" && grep -qx 'weight=2' "$work/lt10m.out" && grep -qx 'light=0' "$work/lt10m.out" \
+  && ok "light: a measured weight above 1 comes before the device operation default" || bad "light: a measured weight above 1 comes before the device operation default" "$(cat "$work/lt10m.out" "$work/lt10m.err")"
+grep -qx 'rule=macos' "$work/lt10m.out" && ok "macos: a heavy run with a device goes in at once beside a stay one while load1 is high" || bad "macos: a heavy run with a device goes in at once beside a stay one while load1 is high" "$(cat "$work/lt10m.out")"
 set_load 0.1
-wait_until gone "$bg"
 drop "$h1"
 
 # A device key with a space (a simulator name) stays whole in the admission order.
@@ -1202,9 +1199,10 @@ mkdir -p "$tbin"
 chmod +x "$tbin/mktemp"
 # win_case <stub directory> <signal> <exit status> <test name> [group]
 # With `group` the engine leads a process group of its own and the signal goes to
-# the whole group; the directory must then have been made in spite of it.
+# the whole group; the directory must then have been made in spite of it. The
+# request, which had its place already, is written down as given up.
 win_case() {
-  local rc to
+  local rc to ev
   rm -f "$work"/win.*
   fresh
   [[ "${5:-}" != group ]] || set -m
@@ -1218,10 +1216,11 @@ win_case() {
   : > "$work/win.go"
   wait "$bg"
   rc=$?
-  if [[ "$rc" == "$3" && "$(leases)" == 0 && "$(tickets)" == 0 && -e "$work/win.made" && ! -e "$work/win.sig" && ! -e "$work/win.started" ]]; then
+  ev=$(cat "$CC_HOSTQ_DIR"/starts/*.tsv 2>/dev/null | cut -f 2)
+  if [[ "$rc" == "$3" && "$ev" == 포기 && "$(leases)" == 0 && "$(tickets)" == 0 && -e "$work/win.made" && ! -e "$work/win.sig" && ! -e "$work/win.started" ]]; then
     ok "$4"
   else
-    bad "$4" "rc=$rc leases=$(leases) tickets=$(tickets) made=$([[ -e "$work/win.made" ]] && echo yes || echo no) sent to the child=[$(cat "$work/win.sig" 2>/dev/null)] started=$([[ -e "$work/win.started" ]] && echo yes || echo no)"
+    bad "$4" "rc=$rc events=[$ev] leases=$(leases) tickets=$(tickets) made=$([[ -e "$work/win.made" ]] && echo yes || echo no) sent to the child=[$(cat "$work/win.sig" 2>/dev/null)] started=$([[ -e "$work/win.started" ]] && echo yes || echo no)"
   fi
 }
 win_case "$mbin" TERM 143 "signal: TERM as the lease is placed frees it without starting the command"
@@ -1559,10 +1558,10 @@ keysha=$( . "$engine"; hq_sha "$work/key.raw" )
 fresh
 ( cd "$org" && bash "$engine" run --kind 무인 --weight 2 --key 'secret/key word' -- sh -c 'exit 3; : hidden-text' ) 2> "$work/s1.err"
 rc=$?
-want=$(printf 'v1\t시작\t1000000\tASKED\t맥\t-\t2\t0\t무인\tAcme/app\t%s\t-\t-' "$keysha")
+want=$(printf 'v1\t시작\t1000000\tASKED\t맥\tstay\t2\t0\t무인\tAcme/app\t%s\tWHY\t-' "$keysha")
 asked=$(scol 4)
 got=$(starts)
-[[ "$rc" == 3 && "$(nstarts)" == 1 && "${got/$'\t'$asked$'\t'맥/$'\t'ASKED$'\t'맥}" == "$want" && ! -s "$work/s1.err" ]] \
+[[ "$rc" == 3 && "$(nstarts)" == 1 && "$(starts | awk -F '\t' -v OFS='\t' '{ $4 = "ASKED"; if ($12 ~ /^맥-남김:./) $12 = "WHY"; print }')" == "$want" && ! -s "$work/s1.err" ]] \
   && ok "starts: a run leaves one line of 13 columns" || bad "starts: a run leaves one line of 13 columns" "rc=$rc [$got] want [$want]"
 [[ "$keysha" =~ ^[0-9a-f]{64}$ && "$(scol 11)" == "$keysha" ]] && ok "starts: the key is a sha256" || bad "starts: the key is a sha256" "[$(scol 11)]"
 in_range "$asked" 999900 1000000 && ok "starts: without --arrived the request time is when the engine started" || bad "starts: without --arrived the request time is when the engine started" "asked=[$asked]"
@@ -1617,7 +1616,7 @@ wait_signal() {
   kill "-$1" "$bg"
   wait "$bg"
   rc=$?
-  [[ "$rc" == "$2" && "$(sevents)" == "시작 포기 " && "$(starts | tail -n 1 | cut -f 3-10)" == $'1000700\t1000040\t-\t-\t2\t0\t대화형\t'* && "$(tickets)" == 0 && ! -s "$work/ws.out" ]] \
+  [[ "$rc" == "$2" && "$(sevents)" == "시작 포기 " && "$(starts | tail -n 1 | cut -f 3-10)" == $'1000700\t1000040\t-\tstay\t2\t0\t대화형\t'* && "$(tickets)" == 0 && ! -s "$work/ws.out" ]] \
     && ok "starts: $1 while waiting leaves one 포기 line and exits $2" || bad "starts: $1 while waiting leaves one 포기 line and exits $2" "rc=$rc $(starts)"
   drop "$holder"
 }
@@ -1634,7 +1633,7 @@ kill9 "$bg"
 drop "$holder"
 set_now 1000900
 bash "$engine" run -- true
-want=$(printf 'v1\t포기\t1000900\t1000050\t-\t-\t2\t0\t무인\tAcme/app\t%s\t-\t-' "$keysha")
+want=$(printf 'v1\t포기\t1000900\t1000050\t-\tstay\t2\t0\t무인\tAcme/app\t%s\t-\t-' "$keysha")
 [[ "$(sevents)" == "시작 포기 시작 " && "$(starts | sed -n 2p)" == "$want" && "$(tickets)" == 0 ]] \
   && ok "starts: a waiting run killed outright gets its line from the next run" || bad "starts: a waiting run killed outright gets its line from the next run" "$(starts)"
 
@@ -2348,6 +2347,866 @@ st=$(bash "$engine" status)
   && ok "status: a stale copy is reported first and logged" || bad "status: a stale copy is reported first and logged" "$st"
 rm -rf "$inst"
 
+# --- placement: which ticket goes in ---------------------------------------------------
+# A copy of the engine and the classifier beside a mock `spot.sh`, which answers
+# from the files of $mk: `class` (its output; none: exit 3), `ready` (one line for
+# each call, the last one kept: 0, a reason, or `!<n>` for exit <n>) and `run`,
+# shell code that may call `verdict <결과> <종료코드> <사유> <id> <시작>`. It writes
+# its arguments to `log`, tab-separated, what it saw of a run to `ran` and the
+# signals it got to `sig`.
+
+pdir="$work/plugin"
+mk="$work/mock"
+mkdir -p "$pdir" "$work/plugin0" "$mk"
+cp "$src/hostq.sh" "$src/classify.sh" "$pdir/"
+cp "$src/hostq.sh" "$src/classify.sh" "$work/plugin0/"
+{
+  printf '#!/usr/bin/env bash\nm="%s"\n' "$mk"
+  cat <<'EOF'
+sub=$1
+shift
+{ printf '%s' "$sub"; for a in "$@"; do printf '\t%s' "$a"; done; echo; } >> "$m/log"
+case "$sub" in
+  class)
+    [ -e "$m/class" ] || exit 3
+    cat "$m/class"
+    ;;
+  ready)
+    a=$(head -n 1 "$m/ready")
+    if [ "$(grep -c . "$m/ready")" -gt 1 ]; then
+      tail -n +2 "$m/ready" > "$m/ready.new" && mv "$m/ready.new" "$m/ready"
+    elif [ -e "$m/last.do" ]; then
+      . "$m/last.do"
+    fi
+    case "$a" in 0) exit 0 ;; '!'*) exit "${a#!}" ;; esac
+    echo "$a"
+    exit 1
+    ;;
+  run)
+    id=$4 v=$6
+    printf 'id=%s\nlease=%s\nleases=%s\nspot=%s\n' "$id" "${CC_HOSTQ_LEASE-none}" \
+      "$(ls "$CC_HOSTQ_DIR/leases" | grep -c .)" "$(ls "$CC_HOSTQ_DIR/spot" | grep -c .)" > "$m/ran"
+    for s in INT TERM HUP; do trap "echo $s >> '$m/sig'" "$s"; done
+    verdict() {
+      printf 'v=1\n결과=%s\n종료코드=%s\n사유=%s\n실행id=%s\n시작=%s\n비용=-\n' "$@" > "$v.new"
+      mv "$v.new" "$v"
+    }
+    . "$m/run"
+    ;;
+esac
+EOF
+} > "$pdir/spot.sh"
+engine="$pdir/hostq.sh"
+cd "$org" || exit 2
+
+# pfresh [<class>[:<reason>]] [<ready answers>]: a fresh store and mock; without
+# arguments a linux run that can be sent, whose command ended with 0.
+pfresh() {
+  local c=${1:-linux} why=-
+  fresh
+  rm -f "$mk"/*
+  case "$c" in *:*) why=${c#*:}; c=${c%%:*} ;; esac
+  printf '%s\tAcme/app\t%s\n' "$c" "$why" > "$mk/class"
+  printf '%s\n' "${2:-0}" > "$mk/ready"
+  echo 'echo remote; verdict 돌았음 0 - "$id" 1000007' > "$mk/run"
+}
+# lcols <list>: columns of the last start record, joined by spaces.
+lcols() { starts | tail -n 1 | cut -f "$1" | tr '\t' ' '; }
+mlog() { grep "^$1" "$mk/log" 2>/dev/null; }
+nlog() { mlog "$1" | grep -c .; }
+clean_spot() { [[ -z "$(ls -A "$CC_HOSTQ_DIR/spot" 2>&1)" ]]; }
+hexid() { [[ "$1" =~ ^[0-9a-f]{32}$ ]]; }
+
+# lse <name> <rule> <weight> [device] [kind]: a lease by hand. tkt <name> <arrived>
+# <rule> <weight> [reserve] [linux_max] [device] [kind]: a ticket by hand. The rule
+# `light` makes a light run, `old` a record of an engine that writes no rule.
+# CLS gives a class other than the rule, OPID and OFP a living owner.
+rule_lines() {
+  case "$1" in
+    old) ;;
+    light) printf 'light=1\nclass=-\nrule=-\n' ;;
+    *) printf 'light=0\nclass=%s\nrule=%s\n' "${CLS:-$1}" "$1" ;;
+  esac
+}
+lse() {
+  mkdir -p "$CC_HOSTQ_DIR/leases" "$CC_HOSTQ_DIR/tickets"
+  { printf 'pid=%s\nfp=%s\nweight=%s\ndevice=%s\nkind=%s\nkey=k\ncmd=c\narrived=999000\nadmitted=999000\nrole=%s\ntop=-\n' \
+      "${OPID:-1}" "${OFP:-x}" "$3" "${4:--}" "${5:-무인}" "${ROLE:--}"
+    rule_lines "$2"; } > "$CC_HOSTQ_DIR/leases/$1"
+}
+tkt() {
+  mkdir -p "$CC_HOSTQ_DIR/leases" "$CC_HOSTQ_DIR/tickets"
+  { printf 'pid=%s\nfp=%s\nweight=%s\ndevice=%s\nkind=%s\nkey=k\ncmd=c\narrived=%s\nshare=4\nrole=-\ntop=-\n' \
+      "${OPID:-1}" "${OFP:-x}" "$4" "${7:--}" "${8:-무인}" "$2"
+    rule_lines "$3"
+    printf 'reserve=%s\nlinux_max=%s\nid=-\nreason=-\n' "${5:-0}" "${6:-2}"; } > "$CC_HOSTQ_DIR/tickets/$1"
+}
+# room: a fresh store of capacity 8, where a heavy run weighs 4 at most and the
+# load line is 6.
+room() {
+  fresh
+  printf 'HOSTQ_CAPACITY=8\n' > "$conf"
+}
+# pick <name> <ticket that goes in, or empty> [<why the first blocked one waits>]
+pick() {
+  local got
+  got=$( . "$engine"; hq_conf_load; hq_decide 1000000; printf '%s|%s' "$HQ_CAND" "$HQ_WHY" )
+  if [[ "${got%%|*}" == "$2" && ( -z "${3:-}" || "${got#*|}" == "$3" ) ]]; then ok "place: $1"; else bad "place: $1" "got [$got] want [$2|${3:-any}]"; fi
+}
+
+room
+lse a-1 stay 4
+lse a-2 stay 4
+tkt b-1 999500 stay 2 4
+tkt b-2 999900 macos 2
+set_load 9
+echo 999999 > "$CC_HOSTQ_DIR/last-admit"
+pick "a macos ticket goes in whatever the capacity, the load and the settle time" b-2
+tkt b-1 999000 stay 2 4
+pick "and whatever holds back an aged ticket before it" b-2
+room
+lse a-1 macos 4
+tkt b-1 999900 macos 4
+pick "beside another macos run a macos ticket that fits goes in" b-1
+set_load 9
+pick "beside one it is held to the load" "" "부하 선 6"
+set_load 0.1
+lse a-2 light 1
+pick "beside one it is held to the capacity" "" "무게 9/8"
+echo 999999 > "$CC_HOSTQ_DIR/last-admit"
+rm -f "$CC_HOSTQ_DIR/leases/a-2"
+pick "beside one it is held to the settle time" "" "안정 14초 남음"
+room
+lse a-1 macos 3
+lse a-2 stay 2
+tkt b-1 999000 stay 4 0
+tkt b-2 999900 macos 2
+pick "beside one it waits behind a blocked ticket" "" "무게 9/8"
+room
+lse a-1 light 1 device:ios:A
+tkt b-1 999800 macos 2 0 2 device:ios:A
+pick "a macos ticket waits for its device" "" "장치 device:ios:A"
+tkt b-2 999900 macos 2 0 2 device:ios:B
+pick "and holds back no later one meanwhile" b-2 "장치 device:ios:A"
+
+room
+lse a-1 stay 2
+tkt b-1 999900 stay 2 4
+pick "a stay ticket goes in up to the capacity less the reserve" b-1
+tkt b-1 999900 stay 3 4
+pick "beyond that it waits" "" "macOS 몫 5/4"
+tkt b-1 999900 stay 3 0
+pick "with a reserve of 0 it goes in" b-1
+room
+lse a-1 macos 4
+tkt b-1 999900 stay 4 4
+pick "a macos run takes nothing from what stay runs may use" b-1
+tkt b-1 999900 stay 2 4
+set_load 9
+pick "a macos run counts toward the share" "" "부하 선 6"
+room
+lse a-1 light 2
+lse a-2 stay 2
+tkt b-1 999900 stay 2 4
+pick "a light run's weight is left out of the reserve" b-1
+room
+ROLE=serve lse a-1 stay 4
+lse a-2 stay 0
+lse a-3 stay 2
+tkt b-1 999900 stay 2 4
+pick "a dev server and the extra place are left out of it too" b-1
+room
+tkt b-1 999900 stay 4 6
+pick "with no run there a stay ticket goes in whatever the reserve" b-1
+room
+lse a-1 macos 1
+lse a-2 stay 4
+tkt b-1 999000 stay 1 4
+tkt b-2 999900 macos 2
+pick "a ticket held back by the reserve alone holds back no macos ticket" b-2 "macOS 몫 5/4"
+room
+lse a-1 stay 3
+tkt b-1 999800 stay 2 4
+tkt b-2 999900 stay 1 4
+pick "it holds back a later stay ticket" "" "macOS 몫 5/4"
+tkt b-1 999000 stay 2 4
+tkt b-2 999900 light 1
+pick "but no light one, even past the age limit" b-2
+room
+tkt b-1 999399 stay 2 4
+tkt b-2 999400 macos 2
+pick "past the age limit a stay ticket ranks with the macos ones" b-1
+tkt b-1 999400 stay 2 4
+tkt b-2 999900 macos 2
+pick "at the limit it does not yet" b-2
+
+room
+lse a-1 linux 1
+tkt b-1 999990 linux 1 4
+pick "a linux ticket goes in beside one linux run" b-1
+lse a-2 linux 1
+pick "the third linux run waits" "" "맥의 Linux 2/2"
+tkt b-1 999990 linux 1 4 3
+pick "the limit is the one on the ticket" b-1
+CLS=linux lse a-2 stay 1
+tkt b-1 999990 linux 1 4
+pick "a run back from a spot host counts toward no limit" b-1
+CLS=linux tkt b-0 999980 stay 4 4
+pick "one that waits comes before a linux ticket" "" "macOS 몫 6/4"
+room
+tkt b-1 999990 linux 1 4 0
+pick "a limit of 0 holds with no run there" "" "맥의 Linux 0/0"
+room
+lse a-1 macos 1
+tkt b-1 999990 linux 1 4
+pick "a macos run keeps linux tickets out" "" "macOS 실행 먼저"
+room
+lse a-1 light 1 device:ios:A
+tkt b-1 999990 linux 1 4
+tkt b-2 999995 macos 1 0 2 device:ios:A
+pick "so does a macos ticket" "" "장치 device:ios:A"
+room
+lse a-1 light 1 device:ios:A
+tkt b-1 999990 linux 1 4
+tkt b-2 999995 stay 1 4 2 device:ios:A
+pick "and a stay ticket" "" "맥에 남는 실행 먼저"
+room
+lse a-1 linux 1
+tkt b-1 999980 linux 1 4 1
+tkt b-2 999990 linux 1 4 2
+pick "a blocked linux ticket holds back a later linux one" "" "맥의 Linux 1/1"
+tkt b-2 999990 stay 1 4
+pick "but no stay one" b-2
+room
+lse a-1 stay 4
+lse a-2 macos 3
+tkt b-1 999400 linux 4 4
+tkt b-2 999990 light 1
+pick "nor a light one up to the age limit" b-2 "무게 11/8, macOS 몫 8/4, macOS 실행 먼저"
+tkt b-1 999399 linux 4 4
+pick "past it one that lacks capacity holds back a light one" "" "무게 11/8, macOS 몫 8/4, macOS 실행 먼저"
+tkt b-0 999000 stay 1 4
+pick "but not while it stands behind a blocked heavy ticket" b-2 "macOS 몫 5/4"
+
+# reserve_room <capacity> <reserve>: a fresh store with those two settings.
+reserve_room() {
+  fresh
+  printf 'HOSTQ_CAPACITY=%s\nHOSTQ_MACOS_RESERVE=%s\n' "$1" "$2" > "$conf"
+}
+for s in "7 4 3" "8 6 2"; do
+  read -r cap res free <<< "$s"
+  reserve_room "$cap" "$res"
+  lse a-1 light 1
+  tkt b-1 999900 stay 4 "$res"
+  pick "capacity $cap, reserve $res: beside light runs alone a heavier stay ticket goes in" b-1
+  lse a-2 stay 1
+  pick "capacity $cap, reserve $res: beside a stay run it waits" "" "macOS 몫 5/$free"
+  rm -f "$CC_HOSTQ_DIR"/leases/*
+  for n in 1 2 3 4 5; do lse "a-$n" light 1; done
+  tkt b-1 999399 stay 4 "$res"
+  tkt b-2 999990 light 1
+  pick "capacity $cap, reserve $res: light runs that fill the capacity end up behind it" "" "무게 9/$cap"
+done
+reserve_room 7 4
+lse a-1 stay 4
+lse a-2 light 1
+tkt b-1 999990 macos 4
+set_load 9
+echo 999999 > "$CC_HOSTQ_DIR/last-admit"
+pick "beside a stay run heavier than the reserve leaves the first macos ticket goes in" b-1
+
+# The reasons as a reader gets them. The owner lives, so nothing is reaped, and
+# is no ancestor of the run below, which would else count as nested in its lease.
+room
+wait_holder > /dev/null 2>&1 &
+OPID=$!
+holders+=("$OPID")
+OFP=$( . "$engine"; hq_fp "$OPID" )
+lse a-1 stay 4
+lse a-2 macos 1
+tkt a-0000999990-1 999990 linux 1 4 0
+tkt a-0000999991-1 999991 stay 4 4
+want="막힘 a-0000999990-1 macOS 몫 5/4, 맥의 Linux 0/0, macOS 실행 먼저, 맥에 남는 실행 먼저"
+st=$(bash "$engine" status | grep '^사용 무게 ')
+[[ "$st" == *"$want" ]] && ok "place: status names every reason" || bad "place: status names every reason" "$st"
+bgrun prog --weight 2 -- true
+# The wait has begun once this line is out: the clock moves only then.
+wait_until grep -q '^hostq: 줄에 섬' "$work/prog.err"
+set_now 1000070
+wait_until grep -q "^hostq: 대기 .* · ${want/a-0000999990-1 /}\$" "$work/prog.err" && ok "place: so does the progress line" || bad "place: so does the progress line" "$(cat "$work/prog.err")"
+kill -TERM "$bg"
+wait "$bg" 2>/dev/null
+drop "$OPID"
+unset OPID OFP
+
+room
+lse a-1 stay 1
+tkt b-1 999980 old 1
+tkt b-2 999990 linux 1 4
+pick "a ticket of an older engine is judged by today's order" b-1
+tkt b-1 999980 old 1 0 2 - ci
+pick "a CI job's too" b-1
+room
+lse a-1 light 1 device:ios:A
+tkt b-1 999980 old 1 0 2 device:ios:A
+tkt b-2 999990 linux 1 4
+pick "one that waits for a device counts as a macos ticket" "" "장치 device:ios:A"
+[[ "$( . "$engine"; hq_conf_load; hq_decide 1000000; printf '%s' "$HQ_MACOS" )" == 1 ]] && ok "place: and sends linux runs off" || bad "place: and sends linux runs off"
+room
+lse a-1 stay 4
+lse a-2 old 4 - ci
+tkt b-1 999990 macos 1
+pick "a lease of an older engine for a CI job counts as a macos run" "" "무게 9/8"
+room
+lse a-1 old 4
+tkt b-1 999990 stay 1 4
+pick "any other one counts as a stay run" "" "macOS 몫 5/4"
+
+# --- placement: the class of a run -------------------------------------------------------
+
+# class_of <name> <want: class and reason> <command...>
+class_of() {
+  local name=$1 want=$2
+  shift 2
+  "$@" > "$work/p.out" 2> "$work/p.err"
+  if [[ "$(nstarts)" == 1 && "$(lcols 6,12)" == "$want" ]]; then ok "class: $name"; else bad "class: $name" "want [$want] $(starts) $(cat "$work/p.err")"; fi
+}
+pfresh
+class_of "a CI job is macos" "macos 맥-macos" bash "$engine" run --kind ci --weight 2 -- true
+[[ ! -e "$mk/log" ]] && ok "class: spot.sh is asked nothing for it" || bad "class: spot.sh is asked nothing for it" "$(cat "$mk/log")"
+pfresh
+class_of "a run with a device is macos" "macos 맥-macos" bash "$engine" run --device device:ios:A --weight 2 -- true
+pfresh
+class_of "an acquire is stay" "stay 맥-남김:자리만" hold --weight 2
+[[ "$(cat "$mk/log")" == ready ]] && ok "class: only whether spot is on is asked for it" || bad "class: only whether spot is on is asked for it" "$(cat "$mk/log")"
+drop "$holder"
+pfresh
+class_of "a dev server is stay" "stay 맥-남김:로컬결과" env PATH="$dbin:$PATH" bash "$engine" run --weight 2 -- npm run dev
+pfresh macos
+class_of "macos from spot.sh" "macos 맥-macos" bash "$engine" run --weight 2 -- true
+[[ "$(mlog class)" == "class"$'\t'"--top"$'\t'"$org"$'\t'"--"$'\t'"true" && "$(nlog ready)" == 0 ]] \
+  && ok "class: spot.sh gets the top level and the command" || bad "class: spot.sh gets the top level and the command" "$(cat "$mk/log")"
+pfresh macos 꺼짐
+class_of "macos with spot off" "macos 맥-macos" bash "$engine" run --weight 2 -- true
+for why in 비밀 로컬결과 미등록 커밋안됨 꺼짐 설정오류 대역; do
+  pfresh "stay:$why"
+  class_of "stay, $why" "stay 맥-남김:$why" bash "$engine" run --weight 2 -- true
+done
+pfresh
+class_of "a linux run that finds room here" "linux 맥-한가" bash "$engine" run --weight 2 -- true
+pfresh linux 상한
+class_of "a linux run that cannot be sent" "linux 맥-스팟불가:상한" bash "$engine" run --weight 2 -- true
+pfresh
+class_of "a light run has none" "- -" bash "$engine" run --weight 1 -- true
+[[ ! -e "$mk/log" ]] && ok "class: a light run is not classified" || bad "class: a light run is not classified" "$(cat "$mk/log")"
+pfresh
+class_of "no spot.sh" "stay 맥-남김:설정오류" bash "$work/plugin0/hostq.sh" run --weight 2 -- true
+pfresh
+class_of "no git top level" "stay 맥-남김:설정오류" in_dir "$work/nogit" bash "$engine" run --weight 2 -- true
+pfresh
+rm -f "$mk/class"
+class_of "a spot.sh that fails" "stay 맥-남김:설정오류" bash "$engine" run --weight 2 -- true
+pfresh windows
+class_of "an answer that cannot be read" "stay 맥-남김:설정오류" bash "$engine" run --weight 2 -- true
+
+# reserve_case <ready answer> <want: reserve|rule|reason>: capacity 4.
+reserve_case() {
+  local got
+  pfresh linux "$1"
+  got=$( . "$engine"
+    hq_conf_load
+    hq_store_init
+    hq_parse_opts --
+    O_KIND=무인
+    hq_derive true
+    HQ_LIGHT=0
+    hq_place true
+    printf '%s|%s|%s' "$HQ_RESERVE" "$HQ_RULE" "$HQ_REASON" )
+  same "reserve: ready answers [$1]" "$got" "$2"
+}
+reserve_case 0 "2|linux|-"
+for why in 설정없음 꺼짐 실행기없음 도구없음; do reserve_case "$why" "0|stay|맥-스팟불가:$why"; done
+reserve_case '!5' "0|stay|맥-스팟불가:실행기없음"
+reserve_case nonsense "0|stay|맥-스팟불가:실행기없음"
+for why in 자격없음 상한 동시상한 용량없음; do reserve_case "$why" "2|stay|맥-스팟불가:$why"; done
+
+fresh
+printf 'HOSTQ_CAPACITY=7\n' > "$conf"
+three() { ( . "$engine"; hq_conf_load; printf '%s %s %s' "$C_MACOS_RESERVE" "$C_LINUX_MAX" "$C_SPOT_AFTER_SECS" ) 2> "$work/conf.err"; }
+same "settings: the defaults of the three placement keys" "$(three)" "4 2 30"
+printf 'HOSTQ_CAPACITY=7\nHOSTQ_MACOS_RESERVE=0\nHOSTQ_LINUX_MAX=0\nHOSTQ_SPOT_AFTER_SECS=0\n' > "$conf"
+same "settings: each takes 0" "$(three) $(cat "$work/conf.err")" "0 0 0 "
+printf 'HOSTQ_CAPACITY=7\nHOSTQ_MACOS_RESERVE=x\nHOSTQ_LINUX_MAX=-1\nHOSTQ_SPOT_AFTER_SECS=\n' > "$conf"
+same "settings: a wrong value is ignored with a warning" "$(three) $(grep -c '경고' "$work/conf.err")" "4 2 30 3"
+
+# --- placement: runs sent to a spot host --------------------------------------------------
+
+# pbg <tag> <run's arguments>: like bgrun, in a way that INT reaches the engine.
+pbg() { bgrun_int "$@"; }
+always() { printf 'HOSTQ_CAPACITY=4\nHOSTQ_LINUX_MAX=0\n' > "$conf"; }
+
+pfresh
+hold --kind ci --weight 2
+h1=$holder
+bash "$engine" run --weight 2 --key 'r|spot' -- sh -c 'echo mac' > "$work/p.out" 2> "$work/p.err"
+rc=$?
+id=$(sed -n 's/^id=//p' "$mk/ran" 2>/dev/null)
+[[ "$rc" == 0 && "$(cat "$work/p.out")" == remote && "$(lcols 2,3,5,6,7,8,12)" == "시작 1000007 스팟 linux 2 0 스팟-macos" ]] \
+  && ok "spot: beside a macos run a linux one is sent at once" || bad "spot: beside a macos run a linux one is sent at once" "rc=$rc $(cat "$work/p.out" "$work/p.err") $(starts)"
+hexid "$id" && [[ "$(scol 13)" == "$id" ]] && ok "spot: the start record carries the run id" || bad "spot: the start record carries the run id" "id=[$id] $(starts)"
+[[ "$(mlog run)" == "run"$'\t'"--top"$'\t'"$org"$'\t'"--id"$'\t'"$id"$'\t'"--verdict"$'\t'"$CC_HOSTQ_DIR/spot/.verdict.$id"$'\t'"--"$'\t'"sh"$'\t'"-c"$'\t'"echo mac" ]] \
+  && ok "spot: spot.sh gets the top level, the id, the verdict file and the command" || bad "spot: spot.sh gets the top level, the id, the verdict file and the command" "$(cat "$mk/log")"
+[[ "$(sed 1d "$mk/ran" | tr '\n' ' ')" == "lease=none leases=1 spot=1 " ]] && ok "spot: a sent run holds a spot record and no lease" || bad "spot: a sent run holds a spot record and no lease" "$(cat "$mk/ran")"
+[[ "$(nstarts)" == 2 && ! -e "$CC_HOSTQ_DIR/durations" && "$(count "$CC_HOSTQ_DIR/weights")" == 0 ]] && clean_spot \
+  && ok "spot: it leaves one line, no weight or duration record and nothing in the store" || bad "spot: it leaves one line, no weight or duration record and nothing in the store" "$(starts) $(ls -A "$CC_HOSTQ_DIR/spot")"
+drop "$h1"
+
+pfresh
+hold --weight 2
+h1=$holder
+set_now 1000100
+set_load 9
+pbg p30 --weight 2 -- echo mac
+wait_until is_n tickets 1
+set_now 1000129
+sleep 0.5
+[[ "$(tickets) $(nlog run)" == "1 0" ]] && ok "spot: a linux run waits 29 seconds for room here" || bad "spot: a linux run waits 29 seconds for room here" "$(tickets) $(cat "$mk/log")"
+set_now 1000130
+wait_until gone "$bg"
+[[ "$(cat "$work/p30.out")" == remote && "$(lcols 4,5,12)" == "1000100 스팟 스팟-넘침" ]] \
+  && ok "spot: at 30 seconds it is sent" || bad "spot: at 30 seconds it is sent" "$(cat "$work/p30.err") $(starts)"
+drop "$h1"
+
+# One that is not sent for a long time and lacks capacity holds back light runs
+# once it is past the age limit.
+for age in 600 601; do
+  pfresh
+  printf 'HOSTQ_CAPACITY=4\nHOSTQ_SPOT_AFTER_SECS=100000\n' > "$conf"
+  hold --weight 2
+  h1=$holder
+  hold --weight 1
+  h2=$holder
+  set_now 1000100
+  pbg age --weight 2 --arrived $((1000100 - age)) -- echo mac
+  x1=$bg
+  wait_until is_n tickets 1
+  bgrun lt --weight 1 -- echo in
+  if [[ "$age" == 600 ]]; then
+    wait_until gone "$bg" && [[ "$(cat "$work/lt.out")" == in && "$(tickets)" == 1 ]] \
+      && ok "spot: up to the age limit a waiting linux run lets a light one by" || bad "spot: up to the age limit a waiting linux run lets a light one by" "$(cat "$work/lt.err")"
+  else
+    wait_until is_n tickets 2
+    sleep 0.5
+    [[ "$(tickets)" == 2 && ! -s "$work/lt.out" ]] && ok "spot: past it the light one waits" || bad "spot: past it the light one waits" "$(cat "$work/lt.err")"
+  fi
+  drop "$h1"
+  drop "$h2"
+  wait_until gone "$bg"
+  wait_until gone "$x1"
+  [[ "$(cat "$work/age.out" "$work/lt.out" | tr '\n' ' ') $(nlog run)" == "mac in  0" ]] && ok "spot: both run here in the end ($age)" || bad "spot: both run here in the end ($age)" "$(cat "$work/age.err" "$work/lt.err")"
+done
+
+# Refused right before it is sent, for good even: the reserve stays as it was.
+pfresh linux $'0\n꺼짐'
+hold --weight 2
+h1=$holder
+printf '0\n꺼짐\n' > "$mk/ready"
+set_now 1000100
+set_load 9
+pbg pref --weight 2 --arrived 1000060 -- echo mac
+refused() { grep -qx 'reason=맥-스팟불가:꺼짐' "$CC_HOSTQ_DIR"/tickets/a-* 2>/dev/null; }
+wait_until refused
+t=$(cat "$CC_HOSTQ_DIR"/tickets/a-* 2>/dev/null)
+[[ "$t" == *$'\nclass=linux\nrule=stay\nreserve=2\nid=-\n'* && "$t" == *"arrived=1000060"* ]] \
+  && ok "spot: refused right before it is sent, it waits on as a stay run with its reserve" || bad "spot: refused right before it is sent, it waits on as a stay run with its reserve" "$t"
+drop "$h1"
+wait_until gone "$bg"
+[[ "$(cat "$work/pref.out")" == mac && "$(nlog run)" == 0 && "$(lcols 4,5,6,12,13)" == "1000060 맥 linux 맥-스팟불가:꺼짐 -" ]] \
+  && ok "spot: it then runs here with that reason" || bad "spot: it then runs here with that reason" "$(cat "$work/pref.err") $(starts)"
+
+# result <name> <what the mock does> <exit status> <output> <columns 3, 5, 6 and 12>
+result() {
+  local rc id
+  pfresh
+  always
+  printf '%s\n' "$2" > "$mk/run"
+  bash "$engine" run --weight 2 --arrived 999990 -- sh -c 'echo mac; exit 5' > "$work/p.out" 2> "$work/p.err"
+  rc=$?
+  id=$(sed -n 's/^id=//p' "$mk/ran" 2>/dev/null)
+  if [[ "$rc" == "$3" && "$(cat "$work/p.out")" == "$4" && "$(lcols 3,5,6,12)" == "$5" && "$(scol 13)" == "$id" && "$(scol 4)" == 999990 \
+    && "$(nstarts) $(nlog run) $(tickets) $(leases)" == "1 1 0 0" ]] && hexid "$id" && clean_spot; then
+    ok "result: $1"
+  else
+    bad "result: $1" "rc=$rc out=[$(cat "$work/p.out")] $(starts) $(cat "$work/p.err")"
+  fi
+}
+result "a command that ended with 0" 'verdict 돌았음 0 - "$id" 1000007; exit 9' 0 "" "1000007 스팟 linux 스팟-넘침"
+result "a command that failed is not run again" 'verdict 돌았음 7 - "$id" 1000007' 7 "" "1000007 스팟 linux 스팟-넘침"
+result "no start time: the time it was sent" 'verdict 돌았음 0 - "$id" -' 0 "" "1000000 스팟 linux 스팟-넘침"
+result "not run" 'verdict 안돌았음 - 중단 "$id" -' 5 mac "1000000 맥 linux 맥-복귀:중단"
+result "not run, for a reason nobody knows" 'verdict 안돌았음 - 이상함 "$id" -' 5 mac "1000000 맥 linux 맥-복귀:결과없음"
+result "no verdict file, whatever the exit status" 'exit 0' 5 mac "1000000 맥 linux 맥-복귀:결과없음"
+result "a verdict of another run" 'verdict 돌았음 0 - 0123456789abcdef0123456789abcdef 1000007' 5 mac "1000000 맥 linux 맥-복귀:결과없음"
+result "a verdict whose exit status is no number" 'verdict 돌았음 x - "$id" 1000007' 5 mac "1000000 맥 linux 맥-복귀:결과없음"
+result "a verdict of another version" 'verdict 돌았음 0 - "$id" 1; sed "s/^v=1/v=2/" "$v" > "$v.new"; mv "$v.new" "$v"' 5 mac "1000000 맥 linux 맥-복귀:결과없음"
+
+# Back without a result, a run waits at its old place as a stay one.
+pfresh
+hold --kind ci --weight 2
+h1=$holder
+set_load 9
+echo 'verdict 안돌았음 - 용량없음 "$id" -' > "$mk/run"
+pbg back --weight 2 --arrived 999000 -- echo mac
+back() { grep -qx 'reason=맥-복귀:용량없음' "$CC_HOSTQ_DIR"/tickets/a-* 2>/dev/null; }
+wait_until back
+tk=$(cd "$CC_HOSTQ_DIR/tickets" && ls)
+id=$(sed -n 's/^id=//p' "$mk/ran")
+[[ "$tk" == a-0000999000-* && "$(cat "$CC_HOSTQ_DIR/tickets/$tk")" == *$'\nclass=linux\nrule=stay\nreserve=2\nid='"$id"$'\n'* ]] && clean_spot \
+  && ok "back: its ticket keeps the arrival time, the reserve and the id" || bad "back: its ticket keeps the arrival time, the reserve and the id" "$tk $(cat "$CC_HOSTQ_DIR/tickets/$tk")"
+drop "$h1"
+wait_until gone "$bg"
+[[ "$(cat "$work/back.out")" == mac && "$(nlog run)" == 1 && "$(lcols 4,5,6,12)" == "999000 맥 linux 맥-복귀:용량없음" ]] \
+  && ok "back: it is not sent again" || bad "back: it is not sent again" "$(cat "$work/back.err") $(starts)"
+
+# A signal that comes back here, as the command is being launched on this host.
+# The stub `perl` holds only a start made after the mock wrote `held`.
+hbin="$work/hbin"
+mkdir -p "$hbin"
+{
+  printf '#!/bin/sh\nif [ -e "%s/held" ]; then\n' "$mk"
+  printf '  : > "%s"\n' "$work/win.up"
+  printf '  while [ ! -e "%s" ] && kill -0 %s 2>/dev/null; do sleep 0.05; done\n' "$work/win.go" "$$"
+  printf 'fi\nexec "%s" "$@"\n' "$realperl"
+} > "$hbin/perl"
+chmod +x "$hbin/perl"
+pfresh
+always
+rm -f "$work"/win.*
+echo 'verdict 안돌았음 - 중단 "$id" -; : > "$m/held"' > "$mk/run"
+PATH="$hbin:$PATH" bgrun bl --weight 2 -- sh -c ": > '$work/win.started'"
+wait_until test -e "$work/win.up"
+kill -TERM "$bg"
+sleep 0.3
+: > "$work/win.go"
+wait "$bg"
+rc=$?
+[[ "$rc" == 143 && "$(nlog run)" == 1 && "$(sevents)" == "포기 " && "$(tickets) $(leases)" == "0 0" && ! -e "$work/win.started" ]] && clean_spot \
+  && ok "back: a signal as the command is launched here ends the run without starting it" || bad "back: a signal as the command is launched here ends the run without starting it" "rc=$rc $(starts) $(cat "$work/bl.err")"
+
+# sent_signal <signal> <exit status> <what the mock does once it got it> <name> <columns 2, 5, 6 and 12>
+sent_signal() {
+  local rc
+  pfresh
+  always
+  printf ': > "$m/up"\nwhile [ ! -s "$m/sig" ] && kill -0 %s 2>/dev/null; do sleep 0.05; done\n%s\n' "$$" "$3" > "$mk/run"
+  pbg ps --weight 2 -- echo mac
+  wait_until test -e "$mk/up"
+  kill "-$1" "$bg"
+  wait "$bg"
+  rc=$?
+  if [[ "$rc" == "$2" && "$(cat "$mk/sig")" == "$1" && "$(lcols 2,5,6,12)" == "$5" && "$(nstarts) $(tickets) $(leases)" == "1 0 0" && ! -s "$work/ps.out" ]] \
+    && [[ "$(scol 13)" == "$(sed -n 's/^id=//p' "$mk/ran")" ]] && clean_spot; then
+    ok "signal: $4"
+  else
+    bad "signal: $4" "rc=$rc sig=[$(cat "$mk/sig" 2>/dev/null)] $(starts) $(cat "$work/ps.err")"
+  fi
+}
+sent_signal INT 130 'verdict 안돌았음 - 중단 "$id" -' "INT reaches a sent run, which has then given up" "포기 - linux -"
+sent_signal TERM 143 'verdict 안돌았음 - 중단 "$id" -' "TERM reaches a sent run, which has then given up" "포기 - linux -"
+sent_signal HUP 129 'exit 1' "HUP reaches a sent run, which has then given up" "포기 - linux -"
+sent_signal TERM 143 'verdict 돌았음 x - "$id" 1000007' "a sent run ended by a signal, whose exit status is no number, has given up" "포기 - linux -"
+sent_signal TERM 3 'verdict 돌았음 3 - "$id" 1000007' "a sent run that ended in spite of it keeps its result" "시작 스팟 linux 스팟-넘침"
+
+# The stub `mktemp` fails for the store directories that `noput` names, so no file
+# can be put there while every other write works.
+xbin="$work/xbin"
+mkdir -p "$xbin"
+{
+  printf '#!/bin/sh\nfor n in $(cat "%s/noput" 2>/dev/null); do\n' "$mk"
+  printf '  case "$*" in */"$n"/.tmp.*) exit 1 ;; esac\ndone\nexec "%s" "$@"\n' "$realmktemp"
+} > "$xbin/mktemp"
+chmod +x "$xbin/mktemp"
+# unwritable <name> <columns 2, 5, 6 and 12>: the run in $bg goes ahead without a
+# lease after one warning and leaves one line and nothing else.
+unwritable() {
+  wait_until gone "$bg" || kill -KILL "$bg" 2>/dev/null
+  wait "$bg" 2>/dev/null
+  if [[ "$(cat "$work/pw.out")" == "mac none" && "$(grep -c '큐 고장' "$work/pw.err")" == 1 && "$(lcols 2,5,6,12)" == "$2" && "$(nstarts) $(tickets) $(leases)" == "1 0 0" ]] && clean_spot; then
+    ok "unwritable: $1"
+  else
+    bad "unwritable: $1" "$(cat "$work/pw.out" "$work/pw.err") $(starts)"
+  fi
+}
+nolease='echo "mac ${CC_HOSTQ_LEASE:-none}"'
+pfresh
+echo leases > "$mk/noput"
+PATH="$xbin:$PATH" bgrun pw --weight 2 -- sh -c "$nolease"
+unwritable "a lease" "시작 맥 linux 맥-한가"
+pfresh
+echo tickets > "$mk/noput"
+PATH="$xbin:$PATH" bgrun pw --weight 2 -- sh -c "$nolease"
+unwritable "a ticket" "시작 맥 linux 맥-한가"
+pfresh
+always
+# The first ticket is written before the mock names the directories.
+printf '0\n0\n' > "$mk/ready"
+echo 'echo spot tickets > "$m/noput"' > "$mk/last.do"
+PATH="$xbin:$PATH" bgrun pw --weight 2 -- sh -c "$nolease"
+unwritable "a spot record and then the stay ticket" "시작 맥 linux 맥-스팟불가:실행기없음"
+[[ "$(nlog run)" == 0 ]] && ok "unwritable: spot.sh was not run for it" || bad "unwritable: spot.sh was not run for it" "$(cat "$mk/log")"
+
+# A spot record alone that cannot be written leaves the queue working: the run
+# waits as a stay one and gets a lease.
+pfresh
+echo spot > "$mk/noput"
+hold --kind ci --weight 2
+h1=$holder
+set_load 9
+PATH="$xbin:$PATH" bgrun pw --weight 2 --arrived 999990 -- sh -c 'echo "mac ${CC_HOSTQ_LEASE:+lease}"'
+unsent() { grep -qx 'reason=맥-스팟불가:실행기없음' "$CC_HOSTQ_DIR"/tickets/a-* 2>/dev/null; }
+wait_until unsent
+t=$(cat "$CC_HOSTQ_DIR"/tickets/a-* 2>/dev/null)
+[[ "$t" == *$'\nclass=linux\nrule=stay\nreserve=2\nid=-\n'* && "$t" == *"arrived=999990"* ]] \
+  && ok "unwritable: without a spot record the run waits on as a stay one" || bad "unwritable: without a spot record the run waits on as a stay one" "$t"
+drop "$h1"
+wait_until gone "$bg"
+[[ "$(cat "$work/pw.out")" == "mac lease" && "$(nlog run)" == 0 && "$(lcols 2,4,5,6,12,13)" == "시작 999990 맥 linux 맥-스팟불가:실행기없음 -" \
+  && "$(grep -c '경고 — 스팟 기록을 쓸 수 없음' "$work/pw.err")" == 1 ]] && ! grep -q '큐 고장' "$work/pw.err" && clean_spot \
+  && ok "unwritable: it then runs here with a lease, after one warning" || bad "unwritable: it then runs here with a lease, after one warning" "$(cat "$work/pw.out" "$work/pw.err") $(starts)"
+
+# The lock is lost right before the run is sent: `ready` answers once another
+# engine holds it.
+pfresh
+always
+printf '0\n0\n' > "$mk/ready"
+printf ': > "$m/asked"\nwhile [ ! -e "$m/go" ] && kill -0 %s 2>/dev/null; do sleep 0.05; done\n' "$$" > "$mk/last.do"
+HOSTQ_TEST_LOCK_SECS=2 bgrun pw --weight 2 -- sh -c "$nolease"
+wait_until test -e "$mk/asked"
+lock_hold
+: > "$mk/go"
+unwritable "the lock right before the run is sent" "시작 맥 linux 맥-한가"
+[[ "$(nlog run)" == 0 ]] && ok "unwritable: nor was it run without the lock" || bad "unwritable: nor was it run without the lock" "$(cat "$mk/log")"
+kill9 "$lp"
+pfresh linux $'0\n상한'
+always
+echo 'echo tickets > "$m/noput"' > "$mk/last.do"
+PATH="$xbin:$PATH" bgrun pw --weight 2 -- sh -c "$nolease"
+unwritable "the stay ticket of a refused run" "시작 맥 linux 맥-스팟불가:상한"
+pfresh
+always
+echo 'echo tickets > "$m/noput"; verdict 안돌았음 - 중단 "$id" -' > "$mk/run"
+PATH="$xbin:$PATH" bgrun pw --weight 2 -- sh -c "$nolease"
+unwritable "the stay ticket of a run that came back" "시작 맥 linux 맥-복귀:중단"
+pfresh
+echo leases > "$mk/noput"
+wait_holder > /dev/null 2>&1 &
+ohp=$!
+holders+=("$ohp")
+PATH="$xbin:$PATH" bash "$engine" acquire --owner-pid "$ohp" --weight 2 > /dev/null 2> "$work/pw.err" &
+bg=$!
+wait_until gone "$bg" || kill -KILL "$bg" 2>/dev/null
+wait "$bg"
+rc=$?
+[[ "$rc" == 0 && "$(sevents)" == "시작 " && "$(tickets) $(leases)" == "0 0" ]] && ok "unwritable: an acquire whose lease cannot be written exits 0" || bad "unwritable: an acquire whose lease cannot be written exits 0" "rc=$rc $(starts)"
+
+# A sent run whose engine was killed outright: the next engine writes its line.
+# reaped <name> [ticket]: with `ticket` its ticket is left there too.
+reaped() {
+  local id tk
+  pfresh
+  always
+  printf ': > "$m/up"\nwhile [ ! -e "$m/go" ] && kill -0 %s 2>/dev/null; do sleep 0.05; done\n' "$$" > "$mk/run"
+  bgrun pk --weight 2 -- echo mac
+  wait_until test -e "$mk/up"
+  tk=$(cd "$CC_HOSTQ_DIR/spot" && ls)
+  id=$(sed -n 's/^id=//p' "$mk/ran")
+  [[ -z "${2:-}" ]] || cp "$CC_HOSTQ_DIR/spot/$tk" "$CC_HOSTQ_DIR/tickets/$tk"
+  kill9 "$bg"
+  : > "$mk/go"
+  : > "$CC_HOSTQ_DIR/spot/.verdict.$id"
+  set_now 1000900
+  bash "$engine" run --weight 1 -- true
+  if [[ "$(sevents)" == "포기 시작 " && "$(starts | sed -n 1p | cut -f 3,6,13)" == $'1000900\tlinux\t'"$id" && "$(tickets)" == 0 ]] && clean_spot; then
+    ok "reaped: $1"
+  else
+    bad "reaped: $1" "$(starts) $(ls -A "$CC_HOSTQ_DIR/spot" "$CC_HOSTQ_DIR/tickets")"
+  fi
+}
+reaped "a spot record of a dead engine leaves one line"
+reaped "one whose ticket is there too leaves one line as well" ticket
+
+pfresh
+hold --kind ci --weight 2
+h1=$holder
+printf ': > "$m/up"\nwhile [ ! -e "$m/go" ] && kill -0 %s 2>/dev/null; do sleep 0.05; done\nverdict 돌았음 0 - "$id" 1000007\n' "$$" > "$mk/run"
+bgrun pst --weight 2 -- echo mac
+x1=$bg
+wait_until test -e "$mk/up"
+set_load 9
+bgrun pst2 --kind ci --weight 2 -- echo in
+x2=$bg
+wait_until is_n tickets 1
+set_now 1000012
+st=$(bash "$engine" status)
+id=$(sed -n 's/^id=//p' "$mk/ran")
+tk=$(cd "$CC_HOSTQ_DIR/spot" && ls)
+same "status: a run on a spot host" "$(printf '%s\n' "$st" | grep '^스팟 ')" "스팟 $tk · 출처 대화형 · 소유 pid $x1 · 실행 $id · 사유 스팟-macos · 보낸 지 12초 · echo mac"
+[[ "$st" == *"리스 "*"소유 pid $h1 · 분류 macos · "* && "$st" == *"표 "*"출처 ci · 분류 macos · "* ]] && ok "status: leases and tickets show their class" || bad "status: leases and tickets show their class" "$st"
+: > "$mk/go"
+wait_until gone "$x1"
+set_load 0.1
+set_now 1000100
+wait_until gone "$x2"
+drop "$h1"
+
+# --- placement: calls that are part of a spot run -----------------------------------------
+
+# With spot off no room is left aside, so two stay leases fill the store.
+part='echo "[${CC_HOSTQ_PART_OF-unset}]"'
+pfresh stay:미등록 꺼짐
+hold --weight 2
+h1=$holder
+set_now 1000100
+hold --weight 2
+h2=$holder
+set_load 9
+n=$(nstarts)
+CC_HOSTQ_PART_OF=x bgrun pp --weight 2 -- sh -c "$part; cat \"\$CC_HOSTQ_DIR/leases/\$CC_HOSTQ_LEASE\""
+wait_until gone "$bg"
+[[ "$(head -n 1 "$work/pp.out")" == "[unset]" && "$(nstarts)" == "$n" ]] && grep -qx 'rule=macos' "$work/pp.out" \
+  && ok "part: a heavy one goes in as a macos run, leaves no line and does not pass the mark on" || bad "part: a heavy one goes in as a macos run, leaves no line and does not pass the mark on" "$(cat "$work/pp.out" "$work/pp.err") $(starts)"
+drop "$h1"
+drop "$h2"
+pfresh
+out=$(CC_HOSTQ_PART_OF=x bash "$engine" run --weight 1 -- sh -c "$part" 2>&1)
+[[ "$out" == "[unset]" && "$(nstarts)" == 0 ]] && ok "part: nor does a light one" || bad "part: nor does a light one" "$out $(starts)"
+out=$(bash "$engine" run --weight 1 -- env CC_HOSTQ_PART_OF=x bash "$engine" run -- sh -c "$part" 2>&1)
+[[ "$out" == "[unset]" ]] && ok "part: a nested one does not pass the mark on" || bad "part: a nested one does not pass the mark on" "$out"
+printf 'HOSTQ_DISABLE=1\n' > "$conf"
+out=$(CC_HOSTQ_PART_OF=x bash "$engine" run -- sh -c "$part" 2>&1)
+[[ "$out" == "[unset]" ]] && ok "part: nor does one with the queue off" || bad "part: nor does one with the queue off" "$out"
+pfresh
+hold --kind ci --weight 2
+h1=$holder
+set_load 9
+CC_HOSTQ_PART_OF=x bgrun pp --weight 2 -- echo mac
+wait_until is_n tickets 1
+grep -q '^asked=' "$CC_HOSTQ_DIR"/tickets/* && bad "part: its ticket has no request time" || ok "part: its ticket has no request time"
+kill -TERM "$bg"
+wait "$bg"
+rc=$?
+[[ "$rc" == 143 && "$(sevents)" == "시작 " && "$(tickets)" == 0 ]] && ok "part: ended by a signal it leaves no line" || bad "part: ended by a signal it leaves no line" "rc=$rc $(starts)"
+CC_HOSTQ_PART_OF=x bgrun pp --weight 2 -- echo mac
+wait_until is_n tickets 1
+kill9 "$bg"
+bash "$engine" run --weight 1 -- true
+[[ "$(sevents)" == "시작 시작 " && "$(tickets)" == 0 ]] && ok "part: reaped it leaves none either" || bad "part: reaped it leaves none either" "$(starts)"
+drop "$h1"
+
+# --- placement: the variables in front ----------------------------------------------------
+
+pfresh
+always
+bash "$engine" run --front FOO --front BAR_1 --weight 2 -- true > /dev/null 2>&1
+[[ "$(mlog class)" == *$'\t--\tenv\tFOO=\tBAR_1=\ttrue' && "$(mlog run)" == *$'\t--\ttrue' ]] \
+  && ok "front: the names reach spot.sh class alone" || bad "front: the names reach spot.sh class alone" "$(cat "$mk/log")"
+pfresh
+bash "$engine" run --weight 2 -- env FOO=1 true > /dev/null 2>&1
+[[ "$(mlog class)" == *$'\t--\tenv\tFOO=1\ttrue' ]] && ok "front: an env in the command reaches it as it is" || bad "front: an env in the command reaches it as it is" "$(cat "$mk/log")"
+for n in 1X A=B 'A B' ""; do
+  bash "$engine" run --front "$n" -- true > /dev/null 2>&1
+  rc=$?
+  [[ "$rc" == 2 ]] && ok "front: [$n] is a usage error" || bad "front: [$n] is a usage error" "rc=$rc"
+done
+hold --front FOO --weight 2
+rc=$?
+bash "$engine" release --front FOO --owner-pid "$holder"
+[[ "$rc $? $(leases)" == "0 0 0" ]] && ok "front: acquire and release take it" || bad "front: acquire and release take it" "rc=$rc leases=$(leases)"
+drop "$holder"
+
+# --- the rounds of an acquire and the reaping -----------------------------------------------
+
+# round <arrived>: an acquire that waits; its pid is in $bg.
+round() {
+  bash "$engine" acquire --owner-pid "$ohp" --weight 2 --key 'r|round' --arrived "$1" > /dev/null 2> "$work/rd.err" &
+  bg=$!
+}
+held_n() { count "$CC_HOSTQ_DIR/held"; }
+held_time() { cat "$CC_HOSTQ_DIR"/held/* 2>/dev/null | cut -f 2,3,4 | tr '\t' ' '; }
+pfresh
+hold --kind ci --weight 2
+h1=$holder
+set_load 9
+for t in 1000100 1000200; do
+  set_now "$t"
+  round 1000050
+  wait_until is_n tickets 1
+  kill -TERM "$bg"
+  wait "$bg" 2>/dev/null
+  same "rounds: the wait that ended at $t is the one kept" "$(held_n) $(held_time) $(sevents)" "1 포기 $t 1000050 시작 "
+done
+round 1000050
+wait_until is_n tickets 1
+kill9 "$bg"
+set_now 1000300
+bash "$engine" run --weight 1 -- true
+same "rounds: so is one whose engine was killed" "$(held_n) $(held_time) $(sevents)" "1 포기 1000300 1000050 시작 시작 "
+set_load 0.1
+round 1000050
+wait "$bg"
+same "rounds: a start removes it" "$(held_n) $(leases) $(sevents)" "0 2 시작 시작 시작 "
+bash "$engine" release --owner-pid "$ohp"
+set_load 9
+set_now 1000400
+round 1000350
+wait_until is_n tickets 1
+kill -TERM "$bg"
+wait "$bg" 2>/dev/null
+set_now $((1000400 + 86400))
+bash "$engine" run --weight 1 -- true
+same "rounds: after a day it is still kept" "$(held_n) $(sevents)" "1 시작 시작 시작 시작 "
+set_now $((1000400 + 86401))
+bash "$engine" run --weight 1 -- true
+same "rounds: after more than a day it moves to the start records with its time" "$(held_n) $(starts | grep 포기 | cut -f 3,4 | tr '\t' ' ')" "0 1000400 1000350"
+rm -rf "$CC_HOSTQ_DIR/held"
+: > "$CC_HOSTQ_DIR/held"
+n=$(starts | grep -c 포기)
+round 1000360
+wait_until is_n tickets 1
+kill -TERM "$bg"
+wait "$bg" 2>/dev/null
+[[ "$(starts | grep -c 포기)" == $((n + 1)) ]] && ok "rounds: with nowhere to keep it the line is written at once" || bad "rounds: with nowhere to keep it the line is written at once" "$(starts)"
+drop "$h1"
+
+# The clock runs on at every look, and a TERM comes between the removal of a dead
+# ticket and its line: the line is written all the same, at the time given.
+pfresh stay:미등록
+hold --kind ci --weight 2
+h1=$holder
+set_load 9
+bgrun rp --weight 2 --key 'r|dead' -- echo in
+wait_until is_n tickets 1
+kill9 "$bg"
+bash -c '. "$1"
+  clock=$2
+  HQ_MY_FP=$(hq_fp $$)
+  hq_parse_opts --kind 무인 --key own
+  hq_conf_load
+  hq_store_init
+  hq_now() { local t; t=$(cat "$clock"); echo $((t + 1000)) > "$clock"; printf "%s" "$t"; }
+  hq_bypass() { kill -TERM $$; }
+  hq_wait_traps
+  hq_reap 1000900
+  echo late' _ "$engine" "$nowf" > "$work/rp.out" 2>&1
+rc=$?
+[[ "$rc" == 143 && ! -s "$work/rp.out" && "$(tickets)" == 0 && "$(starts | sed -n 2p | cut -f 2,3)" == $'포기\t1000900' && "$(nstarts)" == 3 ]] \
+  && ok "reaped: a signal between the removal and the line loses neither, and the time is the decision's" || bad "reaped: a signal between the removal and the line loses neither, and the time is the decision's" "rc=$rc $(cat "$work/rp.out") $(starts)"
+drop "$h1"
+drop "$ohp"
+
+cd "$here" || exit 2
+engine="$src/hostq.sh"
+
 # --- the runner hooks ----------------------------------------------------------------
 
 fresh
@@ -2499,6 +3358,12 @@ hroot="$repo_root/plugins/cc-cmds"
 hrepo="$work/hrepo"
 mkdir -p "$hrepo/.git"
 hq_w="bash \"$hroot/hostq/hostq.sh\" run --"
+# hq_f <name...>: the wrapper that tells the queue of the variables in front.
+hq_f() {
+  local n s=""
+  for n in "$@"; do s="$s --front $n"; done
+  printf 'bash "%s/hostq/hostq.sh" run%s --' "$hroot" "$s"
+}
 hkstore="$work/hkq"
 
 # payload <command> [<run_in_background>|-] [<timeout>|-] [<agent id>] [<cwd>]:
@@ -2532,7 +3397,7 @@ hklog() { cat "$hkstore/hook.log" 2>/dev/null; }
 
 mkdir -p "$hkstore"
 run_case "감싸지 않은 make test 는 고친 명령과 함께 거부한다" deny \
-  "cd sub && FOO=1 $hq_w make test > log 2>&1" "$(payload 'cd sub && FOO=1 make test > log 2>&1' true 7200000)"
+  "cd sub && FOO=1 $(hq_f FOO) make test > log 2>&1" "$(payload 'cd sub && FOO=1 make test > log 2>&1' true 7200000)"
 run_case "거부 이유가 백그라운드와 timeout 7200000 을 함께 안내한다" deny \
   '`run_in_background` 를 참으로, `timeout` 을 7200000 으로' "$(payload 'make test' true 7200000)"
 run_case "두 큐 대상 조각은 그 자리에서 각각 감싼다" deny \
@@ -2552,24 +3417,97 @@ fix_case "주석과 here-doc 본문의 같은 글자는 바꾸지 않는다" \
   $'# make test\ncat <<E > f\nmake test\nE\nmake test' $'# make test\ncat <<E > f\nmake test\nE\n'"$hq_w make test"
 fix_case "한글이 앞에 있어도 조각의 자리가 맞다" "echo '빌드 make' && make test" "echo '빌드 make' && $hq_w make test"
 fix_case "따옴표 값의 대입은 bash 앞에 남는다" \
-  'NODE_OPTIONS="--max-old-space-size=4096 --x" npm test' "NODE_OPTIONS=\"--max-old-space-size=4096 --x\" $hq_w npm test"
+  'NODE_OPTIONS="--max-old-space-size=4096 --x" npm test' "NODE_OPTIONS=\"--max-old-space-size=4096 --x\" $(hq_f NODE_OPTIONS) npm test"
 fix_case "변수·치환·백슬래시 값의 대입은 bash 앞에 남는다" \
-  'A=$HOME B=$(echo a b) C=`echo c d` D=a\ b make test' "A=\$HOME B=\$(echo a b) C=\`echo c d\` D=a\\ b $hq_w make test"
+  'A=$HOME B=$(echo a b) C=`echo c d` D=a\ b make test' "A=\$HOME B=\$(echo a b) C=\`echo c d\` D=a\\ b $(hq_f A B C D) make test"
 fix_case "반복문의 do 는 bash 앞에 남는다" \
   'for i in 1 2 3; do make test; done' "for i in 1 2 3; do $hq_w make test; done"
 fix_case "조건문의 키워드는 bash 앞에 남는다" \
   'if ! make test; then make build; else { npm test; }; fi' "if ! $hq_w make test; then $hq_w make build; else { $hq_w npm test; }; fi"
-fix_case "time 과 그 뒤의 대입은 bash 앞에 남는다" 'time -p FOO=1 make test' "time -p FOO=1 $hq_w make test"
+fix_case "time 과 그 뒤의 대입은 bash 앞에 남는다" 'time -p FOO=1 make test' "time -p FOO=1 $(hq_f FOO) make test"
 fix_case "command 와 exec 는 bash 앞에 남는다" \
   'command make test && exec -a x make build' "command $hq_w make test && exec -a x $hq_w make build"
 fix_case "앞말에 붙은 리다이렉션은 띄어서 감싼다" \
   'FOO=1>log make test; B=a\ >log make test; if>log make build; then exec>log npm test; fi' \
-  "FOO=1 $hq_w >log make test; B=a\\  $hq_w >log make test; if $hq_w >log make build; then exec $hq_w >log npm test; fi"
+  "FOO=1 $(hq_f FOO) >log make test; B=a\\  $(hq_f B) >log make test; if $hq_w >log make build; then exec $hq_w >log npm test; fi"
 fix_case "괄호로 묶은 조각도 괄호 안에서 감싼다" '(cd web && npm test)' "(cd web && $hq_w npm test)"
 fix_case "기기 로그를 켠 채 같은 기기를 조작하면 조작만 감싼다" \
   'adb -s emu1 logcat > d.log & adb -s emu1 shell am start x; kill %1' \
   "adb -s emu1 logcat > d.log & $hq_w adb -s emu1 shell am start x; kill %1"
-fix_case "env 와 timeout 은 큐 안에서 돈다" 'FOO=1 env BAR=2 timeout 60 make test' "FOO=1 $hq_w env BAR=2 timeout 60 make test"
+fix_case "env 와 timeout 은 큐 안에서 돈다" 'FOO=1 env BAR=2 timeout 60 make test' "FOO=1 $(hq_f FOO) env BAR=2 timeout 60 make test"
+fix_case "큐 자신의 변수는 이름을 붙이지 않는다" 'CC_HOSTQ_DIR=/x HOSTQ_Y=1 FOO=1 make test' "CC_HOSTQ_DIR=/x HOSTQ_Y=1 FOO=1 $(hq_f FOO) make test"
+fix_case "감싼 호출 앞의 변수도 run 뒤에 이름을 붙인다" "FOO=1 $hq_w make test" "FOO=1 $(hq_f FOO) make test"
+fix_case "빠진 이름만 붙인다" "A=1 B=2 $(hq_f A) make test" "A=1 B=2 $(hq_f B A) make test"
+fix_case "감싼 호출 앞의 env 도 같다" "env FOO=1 $hq_w npm test" "env FOO=1 $(hq_f FOO) npm test"
+fix_case "감싼 호출과 감싸지 않은 명령을 한 번에 고친다" \
+  "FOO=1 $hq_w npm test && BAR=1 make test; A=1 $hq_w make build" "FOO=1 $(hq_f FOO) npm test && BAR=1 $(hq_f BAR) make test; A=1 $(hq_f A) make build"
+run_case "하위 에이전트의 감싸지 않은 명령에도 이름을 붙인다" deny "FOO=1 $(hq_f FOO) make test — " "$(payload 'FOO=1 make test' - - agent-1)"
+run_case "하위 에이전트의 감싼 호출에도 이름을 붙인다" deny "FOO=1 $(hq_f FOO) make test — " "$(payload "FOO=1 $hq_w make test" - - agent-1)"
+run_case "감싼 호출 앞에 큐 자신의 변수만 있으면 들인다" empty "" "$(payload "CC_HOSTQ_DIR=/x HOSTQ_Y=1 $hq_w make test" true 7200000)"
+run_case "없는 경로의 엔진을 부르는 호출은 들인다" empty "" "$(payload "FOO=1 bash /p/hostq/hostq.sh run -- make test" true 7200000)"
+# Copies of the engine at other paths, and one of an engine without `--front`.
+mkdir -p "$work/eng/hostq" "$work/oldeng/hostq" "$hrepo/hostq" "$hrepo/nested/hostq"
+for d in "$work/eng" "$hrepo" "$hrepo/nested"; do cp "$src/hostq.sh" "$d/hostq/hostq.sh"; done
+printf '#!/usr/bin/env bash\nexit 0\n' > "$work/oldeng/hostq/hostq.sh"
+fix_case "다른 절대 경로의 새 엔진에도 이름을 붙인다" \
+  "FOO=1 bash \"$work/eng/hostq/hostq.sh\" run -- make test" "FOO=1 bash \"$work/eng/hostq/hostq.sh\" run --front FOO -- make test"
+fix_case "상대 경로의 새 엔진도 같다" "FOO=1 bash hostq/hostq.sh run -- make test" "FOO=1 bash hostq/hostq.sh run --front FOO -- make test"
+rm -rf "$hrepo/hostq"
+fix_case "앞의 cd 로 옮긴 디렉터리에서 상대 경로를 찾는다" \
+  "cd nested && FOO=1 bash hostq/hostq.sh run -- make test" "cd nested && FOO=1 bash hostq/hostq.sh run --front FOO -- make test"
+HOME="$work" fix_case "홈으로 시작하는 경로도 찾는다" \
+  "FOO=1 bash ~/eng/hostq/hostq.sh run -- make test" "FOO=1 bash ~/eng/hostq/hostq.sh run --front FOO -- make test"
+run_case "하위 에이전트가 부른 다른 경로의 엔진도 같다" deny "run --front FOO -- make test — " \
+  "$(payload "FOO=1 bash \"$work/eng/hostq/hostq.sh\" run -- make test" - - agent-1)"
+run_case "이름을 모르는 옛 엔진은 들인다" empty "" "$(payload "FOO=1 bash \"$work/oldeng/hostq/hostq.sh\" run -- make test" true 7200000)"
+run_case "셸 변수가 든 경로의 엔진은 들인다" empty "" "$(payload "FOO=1 bash \"\$E/hostq/hostq.sh\" run -- make test" true 7200000)"
+cp -R "$hrepo/nested/hostq" "$hrepo/hostq"
+run_case "디렉터리를 알 수 없는 상대 경로의 엔진은 들인다" empty "" "$(payload "cd nested || FOO=1 bash hostq/hostq.sh run -- make test" true 7200000)"
+run_case "env -C 로 옮긴 상대 경로의 엔진은 들인다" empty "" "$(payload "env -C nested FOO=1 bash hostq/hostq.sh run -- make test" true 7200000)"
+rm -rf "$hrepo/hostq" "$hrepo/nested/hostq"
+gx="bash /p/orchestrator/gate.sh exec --manifest m --"
+run_case "큐 대상 게이트 exec 앞의 변수는 -- 뒤로 옮기라고 거부한다" deny '`env FOO=<값> <명령>`' "$(payload "FOO=1 $gx make test" true 7200000)"
+run_case "그 앞의 env 도 같다" deny '`env FOO=<값> <명령>`' "$(payload "env FOO=1 $gx make test" true 7200000)"
+run_case "하위 에이전트의 게이트 exec 도 같다" deny '`env FOO=<값> <명령>`' "$(payload "FOO=1 $gx make test" - - agent-1)"
+run_case "게이트와 큐의 변수는 그 앞에 둘 수 있다" empty "" "$(payload "CC_PIPELINE_A=1 CC_CMDS_B=1 CC_HOSTQ_DIR=/x HOSTQ_Y=1 $gx make test" true 7200000)"
+run_case "큐 대상이 아닌 게이트 exec 는 보지 않는다" empty "" "$(payload "FOO=1 $gx git status" false 120000)"
+ga="bash /p/orchestrator/gate.sh act --manifest m --kind"
+# lacks <name> <text...>: the output of the last case holds none of the texts.
+lacks() {
+  local name=$1 t hit=""
+  shift
+  for t in "$@"; do [[ "$(cat "$work/hk-out")" != *"$t"* ]] || hit="$hit [$t]"; done
+  if [[ -z "$hit" ]]; then ok "hook: $name"; else bad "hook: $name" "found$hit in $(cat "$work/hk-out")"; fi
+}
+run_case "큐 대상 게이트 act 앞의 변수도 -- 뒤로 옮기라고 거부한다" deny '`env FOO=<값> BAR=<값> <명령>`' \
+  "$(payload "FOO=zz9 BAR=zz9 $ga cut -- make test" false 120000)"
+lacks "그 안내에는 값도 백그라운드 요구도 짧은 기록도 없다" zz9 run_in_background 7200000 "짧게 끝난 기록"
+run_case "게이트 exec 앞의 변수가 여럿이면 모두 적는다" deny '`env FOO=<값> BAR=<값> <명령>`' "$(payload "FOO=zz9 BAR=zz9 $gx make test" true 7200000)"
+lacks "그 안내에는 값이 없다" zz9 export
+for g in "$gx" "$ga cut --"; do
+  v=${g#*gate.sh }
+  v=${v%% *}
+  for a in "" agent-1; do
+    [[ -z "$a" ]] && t='`timeout` 을 7200000 으로' || t='`timeout` 을 600000 으로'
+    run_case "게이트 $v 앞에 비밀로 보이는 이름이 있으면 큐를 직접 부르라고 한다${a:+(하위 에이전트)}" deny \
+      "\`API_TOKEN=<값> $(hq_f API_TOKEN) <명령>\`" "$(payload "API_TOKEN=hunter2 $g make test" - - "$a")"
+    lacks "그 안내에는 값도 export 도 없다($v${a:+, 하위 에이전트})" hunter2 export '`env '
+    run_case "게이트 $v 앞에 비밀과 다른 이름이 섞이면 모두 --front 로 적는다${a:+(하위 에이전트)}" deny \
+      "\`FOO=<값> db_password=<값> $(hq_f FOO db_password) <명령>\`" "$(payload "FOO=zz9 db_password=hunter2 $g make test" - - "$a")"
+    lacks "섞인 안내에도 값과 export 가 없다($v${a:+, 하위 에이전트})" hunter2 zz9 export '`env '
+    run_case "그 안내는 직접 부를 때의 timeout 을 적는다($v${a:+, 하위 에이전트})" deny "$t" "$(payload "FOO=zz9 db_password=hunter2 $g make test" - - "$a")"
+  done
+done
+run_case "안내한 직접 큐 호출은 들인다" empty "" "$(payload "FOO=1 db_password=hunter2 $(hq_f FOO db_password) make test" true 7200000)"
+run_case "고칠 조각이 함께 있으면 게이트 호출을 먼저 고치라고 한다" deny '게이트 호출을 먼저 고쳐' \
+  "$(payload "API_TOKEN=hunter2 $gx make test; BAR=zz9 $hq_w npm test; make build" true 7200000)"
+lacks "그 안내에는 고친 명령도 값도 없다" hunter2 zz9 "다음 명령으로"
+run_case "큐 대상이 아닌 게이트 act 는 보지 않는다" empty "" "$(payload "FOO=1 $ga cut -- git status" false 120000)"
+run_case "clause-exec 게이트 act 는 보지 않는다" empty "" "$(payload "FOO=1 $ga clause-exec --clause c1 -- make test" false 120000)"
+run_case "앞에 변수가 없는 게이트 act 는 전면 호출도 들인다" empty "" "$(payload "$ga cut -- make test" false 120000)"
+run_case "앞선 export 는 보지 못한다" empty "" "$(payload "export FOO=1; $gx make test" true 7200000)"
+same "hook: 비밀로 보는 이름의 목록이 spot.sh 와 같다" "$(grep -F '*TOKEN*|' "$hook_sh")" "$(grep -F '*TOKEN*|' "$src/spot.sh")"
+[[ "$(grep -cF '*TOKEN*|' "$hook_sh")" == 1 ]] && ok "hook: 그 목록은 한 줄이다" || bad "hook: 그 목록은 한 줄이다"
 run_case "하위 에이전트의 감싸지 않은 호출은 timeout 600000 을 안내한다" deny \
   '`timeout` 을 600000 으로' "$(payload 'make test' - - agent-1)"
 if [[ "$(cat "$work/hk-out")" != *run_in_background* ]]; then ok "hook: 하위 에이전트의 거부 이유에는 백그라운드 요구가 없다"; else bad "hook: 하위 에이전트의 거부 이유에는 백그라운드 요구가 없다" "$(cat "$work/hk-out")"; fi
@@ -2616,7 +3554,7 @@ fgsay="짧게 끝난 기록이 있는 명령이라 포그라운드로 불러도 
 short_pass() { run_case "$1" empty "" "$(payload "$2" false 600000)"; }
 short_deny() { run_case "$1" deny '7200000' "$(payload "$2" false 600000)"; }
 short_pass "감싼 짧은 명령은 전면 호출도 들인다" "$hq_w make test"
-short_pass "감싼 조각이 모두 짧으면 들인다" "FOO=1 $hq_w make test > log 2>&1; $hq_w npm test | tail"
+short_pass "감싼 조각이 모두 짧으면 들인다" "FOO=1 $(hq_f FOO) make test > log 2>&1; $hq_w npm test | tail"
 short_deny "하나라도 짧지 않으면 거부한다" "$hq_w make test && $hq_w cargo test"
 short_deny "기록이 없는 명령은 거부한다" "$hq_w cargo test"
 short_pass "감싼 호출의 선택도 엔진에 넘긴다" "$hq_o --key 'r|given' -- cargo test"
@@ -2640,7 +3578,7 @@ short_deny "대입이 붙은 cd 는 알 수 없다" "A=1 cd nested && $hq_w make
 short_deny "pushd 는 알 수 없다" "pushd nested && $hq_w make test"
 short_deny "env -C 로 옮긴 실행은 알 수 없다" "env -C nested $hq_w make test"
 run_case "감싸지 않은 짧은 명령은 포그라운드로 불러도 된다고 안내한다" deny \
-  "다시 부르십시오: cd nested && FOO=1 $hq_w go test ./... — $fgsay" "$(payload 'cd nested && FOO=1 go test ./...' false 600000)"
+  "다시 부르십시오: cd nested && FOO=1 $(hq_f FOO) go test ./... — $fgsay" "$(payload 'cd nested && FOO=1 go test ./...' false 600000)"
 [[ "$(cat "$work/hk-out")" != *run_in_background* ]] && ok "hook: 그 안내에는 백그라운드 요구가 없다" || bad "hook: 그 안내에는 백그라운드 요구가 없다" "$(cat "$work/hk-out")"
 run_case "감싼 조각이 짧지 않으면 백그라운드를 안내한다" deny '`timeout` 을 7200000 으로' "$(payload "make test; $hq_w cargo test" false 600000)"
 run_case "하위 에이전트의 안내는 짧은 명령에도 그대로다" deny '`timeout` 을 600000 으로' "$(payload 'make test' - - agent-1)"
