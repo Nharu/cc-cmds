@@ -763,9 +763,14 @@ pk_takes_next() {
   return 1
 }
 
-# 0 when word $1 is a signal option (`-9`, `-KILL`, `-SIGKILL`).
+# 0 when word $1 is a signal option (`-9`, `-KILL`, `-SIGKILL`) of PK_PROG. Linux
+# `killall` knows signals in capitals only: its `-io 5m` is `-i` and `-o 5m`.
 pk_is_sig() {
   local w=${1#-} rc=1
+  case "$PK_PROG:$PK_OS" in
+    killall:Darwin) ;;
+    killall:*) case "$w" in [A-Z0-9]*) ;; *) return 1 ;; esac ;;
+  esac
   case "$w" in ''|-*) return 1 ;; *[!0-9]*) ;; *) return 0 ;; esac
   shopt -s nocasematch
   case "${w#[Ss][Ii][Gg]}" in
@@ -778,13 +783,11 @@ pk_is_sig() {
 
 # 0 when option word $1 is a signal to PK_PROG although it is not the first word.
 # macOS `pkill` takes none there. Linux `pkill` takes the first one of its whole
-# command line; `killall` takes every one, on Linux in capitals only.
+# command line; `killall` takes every one.
 pk_late_sig() {
   case "$PK_PROG:$PK_OS" in
     pgrep:*|pkill:Darwin) return 1 ;;
     pkill:*) [ -z "$PK_SIG$PK_SIGW" ] || return 1 ;;
-    killall:Darwin) ;;
-    *) case "$1" in -[A-Z0-9]*|"-$PK_UNK") ;; *) return 1 ;; esac ;;
   esac
   [ "$1" = "-$PK_UNK" ] || pk_is_sig "$1"
 }
