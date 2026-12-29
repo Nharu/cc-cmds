@@ -2478,10 +2478,10 @@ others() {
 }
 others > "$T/dv.with"
 mv "$DV" "$T/dv.keep"; others > "$T/dv.without"
-if cmp -s "$T/dv.with" "$T/dv.without"; then pass "direction: 후보 디렉터리가 있어도 다른 하위 명령의 출력이 같다"; else fail "후보 디렉터리가 다른 하위 명령의 출력을 바꿨다: $(diff "$T/dv.without" "$T/dv.with" | head -5)"; fi
+if cmp -s "$T/dv.with" "$T/dv.without"; then pass "direction: 후보 디렉터리가 있어도 다른 하위 명령의 출력이 같다"; else fail "후보 디렉터리가 다른 하위 명령의 출력을 바꿨다: $(diff "$T/dv.without" "$T/dv.with" | sed -n 1,5p)"; fi
 awk '/^\*\*상태\*\*/ { print; print "**방향**: 후보 1-A — 사람 답 S2P#1.md"; next } { print }' "$RSC" > "$T/rsc.dir" && cp "$T/rsc.dir" "$RSC"
 others > "$T/dv.field"
-if cmp -s "$T/dv.without" "$T/dv.field"; then pass "사이드카의 방향 줄은 승인과 입력 묶음을 바꾸지 않는다"; else fail "방향 줄이 출력을 바꿨다: $(diff "$T/dv.without" "$T/dv.field" | head -5)"; fi
+if cmp -s "$T/dv.without" "$T/dv.field"; then pass "사이드카의 방향 줄은 승인과 입력 묶음을 바꾸지 않는다"; else fail "방향 줄이 출력을 바꿨다: $(diff "$T/dv.without" "$T/dv.field" | sed -n 1,5p)"; fi
 write_reuse 발행됨
 write_system
 
