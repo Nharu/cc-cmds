@@ -271,9 +271,6 @@ expect_eq '기다리는 항목의 상태와 앞에 선 수' "$(printf '기다림
 expect_eq '줄에 없는 항목의 시도' 1 "$(try_rc "$RD" run-z s1)"
 expect_eq '줄 밖 줄' "$(printf '줄 밖\t0\t')" "$(try_out)"
 expect_eq '쥔 항목의 다시 시도는 그대로 쥔다' 0 "$(try_rc "$RD" run-a s1)"
-expect_eq '이 런이 쥔 세그먼트' s1 "$(merge_turn_held_segment "$RD" run-a)"
-rc=0; merge_turn_held_segment "$RD" run-b >/dev/null || rc=$?
-expect_eq '쥐지 않은 런에는 쥔 세그먼트가 없다' 1 "$rc"
 merge_turn_release "$RD" run-a s1 머지됨 mf_rec
 expect_eq '놓음 행이 사유를 적는다' 1 "$(rows '^s1|nharu__cc-cmds|놓음|머지됨|')"
 expect_eq '놓은 뒤 다음 항목이 잡을 수 있다' '잡을 수 있음' "$(state_of "$RD" run-b s1)"

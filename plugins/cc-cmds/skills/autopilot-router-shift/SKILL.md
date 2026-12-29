@@ -197,7 +197,7 @@ When the result of a stage in `live_stages[]` or `waiting_stages[]` is what your
 - the CI wait of a segment you named in `CI 대기` ended, on its worktree HEAD: a `통과`, a failure with nothing still running, round 0's `미등록` five minutes past its observation (that head has no CI), or the wait's deadline — no verdict yet, `대기`, a failure still running, `판정 불가` and a younger `미등록` wake nothing before it;
 - a live review stage's segment has a settled failure on its HEAD with no rerun or label round yet — the snapshot's `ci_early[]` names it (「Branching on `다음` after a review」), unless a failed check is one the target's `라벨 인정` row names, which wakes you with `ci_early[]` empty and leaves the failure to the label path;
 - the reset of a key you named in `리셋 대기` is 60 seconds past, or a `한도 해제` row lands on a later line than that key's cut row;
-- the merge turn of a segment you named in `머지 차례 대기` can be taken, that segment left the line, or, when its last `머지 신선도` verdict is `미상`, five minutes passed since your `대기` row;
+- the merge turn of a segment you named in `머지 차례 대기` can be taken, or that segment left the line — five minutes after your `대기` row, not at once, when its last `머지 신선도` verdict is `미상`; while it waits behind another entry nothing wakes you for it;
 - the load fell for a segment you named in `재검사 대기`, its wait passed 7200 seconds, or its `recheck_next[]` element closed or reads `판정 불가`;
 - the `재개 시각` of a `결과=대기` `계정 이전` row has come. **Until it does, nothing above wakes the relay:** on a run waiting that way the gate suppresses every other key, the `한도 해제` key included, and the relay's hold is what ends the wait earlier.
 

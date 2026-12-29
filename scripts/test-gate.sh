@@ -76218,7 +76218,7 @@ unset -f gj_release_paths_orig
 
 # ---------------------------------------------------------------------------
 # 88fr. 머지 신선도 가드와 기계 전역 머지 차례 — 낡은 베이스의 거절, 차례 기다림, 재합류 셈, 대기와 깨움
-# --- section: 88fr | group: mf | covers: act, plan, admit, handoff, relay, feed, gate_check_merge_fresh, gate_merge_moves_base, gate_merge_fresh_heads, gate_merge_fresh_judge, gate_merge_fresh_forecast, gate_base_tip, gate_merge_why_fit, gate_merge_turn_enter, gate_merge_turn_next, gate_merge_turn_tally, gate_merge_turn_rejoin_row, gate_merge_turn_release_run, gate_merge_unknown_streak, gate_merge_stuck_alert, gate_relay_merge_segments, gate_relay_merge_wake, gate_relay_wake_timeout, gate_refusal_block, merge_fresh_verdict, merge_turn_join, merge_turn_try, merge_turn_release, merge_turn_state | anchors: 88fr: 예보는 낡음 을 찍고 행도 차례도 남기지 않는다, 88fr: 낡은 베이스의 머지는 rc 3 이고 park 도 blocked 행도 없다, 88fr: 거절된 머지는 원격 베이스를 옮기지 않는다, 88fr: 로컬에서 합친 커밋의 베이스 push 는 세그먼트 브랜치 끝으로 판정해 rc 3 이다, 88fr: 같은 커밋의 CI 재실행 뒤에도 낡음 이고 같은 행을 다시 쓰지 않는다, 88fr: 이슈·코멘트·브랜치 push 는 가드에 걸리지 않는다, 88fr: 결속 없는 머지와 push 여럿과 답하지 않는 원격은 미상 으로 rc 3 이다, 88fr: 이어진 미상 셋이면 게이트가 차례와 줄을 놓는다, 88fr: 되풀이 차단이 거절한 머지는 차례도 머지 신선도 행도 남기지 않는다, 88fr: 맨 형태의 머지는 rc 3 이고 차례도 머지 신선도 행도 남기지 않는다, 88fr: 긴 사유는 잘려도 베이스·HEAD·판정·결과는 그대로다, 88fr: 베이스를 합친 머리의 머지는 포함 이고 통과하며 차례를 놓는다, 88fr: 다른 런이 차례를 쥐면 새 머리의 머지는 차례 기다림 으로 거절된다, 88fr: 차례가 풀리면 같은 머지가 통과한다, 88fr: 베이스 끝의 세 갈래는 슬러그·origin·로컬 브랜치다, 88fr: 다음 표의 각 줄이 제 값을 낸다, 88fr: 재합류 셈은 줄 밖 머지만 세고 한도와 셈은 재시도 답이 지운다, 88fr: 차례의 첫 재합류는 대기 중 낡음 이고 그 뒤는 줄 밖 머지 다, 88fr: 미상 거절의 연속은 다른 판정과 인계에서 다시 센다, 88fr: 이어진 거절이 3600초를 넘으면 알림 행 하나만 쓰고 다른 런의 차례가 그 이어짐을 끊는다, 88fr: 진행 채널은 머지 차례 행 가운데 알림 만 싣는다, 88fr: 머지 차례 대기 필드는 꼴·사유·다음 값을 가려 거절한다, 88fr: 길이 상한을 넘는 머지 차례 대기 인계는 거절되고 행이 없다, 88fr: 대기 인계는 줄을 지키고 이월 인계는 줄과 차례를 놓는다, 88fr: 릴레이는 차례 상태와 마지막 판정으로 깨움을 가른다, 88fr: 머지 차례를 기다리는 동안 시한은 폴링 간격을 넘지 않는다 ---
+# --- section: 88fr | group: mf | covers: act, plan, admit, handoff, relay, feed, gate_check_merge_fresh, gate_merge_moves_base, gate_merge_fresh_heads, gate_merge_fresh_judge, gate_merge_fresh_forecast, gate_base_tip, gate_merge_why_fit, gate_merge_turn_enter, gate_merge_turn_next, gate_merge_turn_tally, gate_merge_turn_rejoin_row, gate_merge_turn_settle, gate_merge_turn_settle_why, gate_merge_turn_release_run, gate_merge_unknown_streak, gate_merge_stuck_alert, gate_relay_merge_segments, gate_relay_merge_wake, gate_relay_wake_timeout, gate_refusal_block, merge_fresh_verdict, merge_turn_join, merge_turn_try, merge_turn_release, merge_turn_state | anchors: 88fr: 예보는 낡음 을 찍고 행도 차례도 남기지 않는다, 88fr: 낡은 베이스의 머지는 rc 3 이고 park 도 blocked 행도 없다, 88fr: 거절된 머지는 원격 베이스를 옮기지 않는다, 88fr: 로컬에서 합친 커밋의 베이스 push 는 세그먼트 브랜치 끝으로 판정해 rc 3 이다, 88fr: 같은 커밋의 CI 재실행 뒤에도 낡음 이고 같은 행을 다시 쓰지 않는다, 88fr: 이슈·코멘트·브랜치 push 는 가드에 걸리지 않는다, 88fr: 결속 없는 머지와 push 여럿과 답하지 않는 원격은 미상 으로 rc 3 이다, 88fr: 이어진 미상 셋이면 게이트가 차례와 줄을 놓는다, 88fr: 되풀이 차단이 거절한 머지는 차례도 머지 신선도 행도 남기지 않는다, 88fr: 맨 형태의 머지는 rc 3 이고 차례도 머지 신선도 행도 남기지 않는다, 88fr: 긴 사유는 잘려도 베이스·HEAD·판정·결과는 그대로다, 88fr: 베이스를 합친 머리의 머지는 포함 이고 통과하며 차례를 놓는다, 88fr: 다른 런이 차례를 쥐면 새 머리의 머지는 차례 기다림 으로 거절된다, 88fr: 차례가 풀리면 같은 머지가 통과한다, 88fr: 베이스 끝의 세 갈래는 슬러그·origin·로컬 브랜치다, 88fr: 다음 표의 각 줄이 제 값을 낸다, 88fr: 재합류 셈은 줄 밖 머지만 세고 한도와 셈은 재시도 답이 지운다, 88fr: 차례의 첫 재합류는 대기 중 낡음 이고 그 뒤는 줄 밖 머지 다, 88fr: 미상 거절의 연속은 다른 판정과 인계에서 다시 센다, 88fr: 이어진 거절이 3600초를 넘으면 알림 행 하나만 쓰고 다른 런의 차례가 그 이어짐을 끊는다, 88fr: 진행 채널은 머지 차례 행 가운데 알림 만 싣는다, 88fr: 머지 차례 대기 필드는 꼴·사유·다음 값을 가려 거절한다, 88fr: 길이 상한을 넘는 머지 차례 대기 인계는 거절되고 행이 없다, 88fr: 대기 인계는 줄을 지키고 이월 인계는 줄과 차례를 놓는다, 88fr: 정리는 쥔 차례와 기다리는 항목에 같은 기준을 걸고 드라이버와 다른 런의 항목은 둔다, 88fr: 세그먼트 없는 항목은 쥔 차례와 만료된 자리만 놓는다, 88fr: 릴레이는 차례 상태와 마지막 판정으로 깨움을 가른다, 88fr: 머지 차례를 기다리는 동안 시한은 폴링 간격을 넘지 않는다 ---
 #
 # 세그먼트의 변경은 work.txt, 베이스의 이동은 겹치지 않는 up.txt 다. 낡은 베이스의 머지는
 # 결속된 `gh api … /pulls/1/merge -f sha=…` 이고, 베이스를 담은 머지는 sa_merge 의
@@ -76524,6 +76524,44 @@ fr_t="$(fr_hand '머지 차례 대기' 대기 '머지 차례 대기=A')|$(fr_lst
 fr_t="$fr_t|$(fr_hand '머지 차례 대기' 이월)|$(fr_lst A)"
 check "88fr: 대기 인계는 줄을 지키고 이월 인계는 줄과 차례를 놓는다" "$fr_t" "0:1|잡을 수 있음|0:2|줄 밖"
 
+# 항목 정리 — 세그먼트마다 다음 값·종결·사람 대기를 대역이 내고, 줄과 쥔 항목은 진짜 상태다.
+fr_new fr-settle
+FR_SRD=$(fr_in merge_turn_repo_dir t/fr-settle "$WT")
+fr_settle_in() {
+  gate_segment_terminal() { [ "$1" = END ]; }
+  gate_merge_turn_person_wait() { [ "$1" = HUM ]; }
+  gate_segment_ci_next() {
+    case "$1" in MRG) printf 머지 ;; WAIT) printf '머지 차례 대기' ;; BASE) printf '베이스 해소' ;; *) printf 리뷰 ;; esac
+  }
+  gate_merge_turn_settle
+}
+fr_line() {  # fr_line <쥘 세그먼트|""> <줄에 설 세그먼트…> — 빈 줄에 그 순서로 세운다
+  local h=$1 s; shift
+  rm -rf "$FR_SRD"
+  for s in "$@"; do fr_in merge_turn_join "$FR_SRD" LS "${FR_L%/*}" "$s"; done >/dev/null 2>&1
+  [ -z "$h" ] || fr_in merge_turn_try "$FR_SRD" LS "$h" >/dev/null 2>&1
+}
+fr_left() { ( LC_ALL=C; cd "$FR_SRD/q" && for f in *; do [ ! -e "$f" ] || printf '%s ' "$f"; done ); }
+fr_why() { { grep '| 행위=놓음 ' "$FR_L" || true; } | sed 's/.*| 세그먼트=\([^|]*\) |.*| 사유=\([^|]*\) |.*/\1:\2/' | tr '\n' ';'; }
+
+fr_line MRG MRG WAIT BASE END HUM DRV
+fr_in merge_turn__set "$FR_SRD/q/LS.DRV" driver_pid "$$" >/dev/null 2>&1
+fr_in merge_turn_join "$FR_SRD" LS2 "${FR_L%/*}" BASE >/dev/null 2>&1
+fr_in fr_settle_in >/dev/null 2>&1
+check "88fr: 정리는 쥔 차례와 기다리는 항목에 같은 기준을 걸고 드라이버와 다른 런의 항목은 둔다" \
+  "$(fr_left)|$(fr_why)" "LS.DRV LS.MRG LS.WAIT LS2.BASE |BASE:다음 베이스 해소;END:종결;HUM:사람 대기;"
+
+fr_new fr-settle
+fr_line '' MRG -
+fr_in fr_settle_in >/dev/null 2>&1; fr_t=$(fr_left)
+fr_in merge_turn__set "$FR_SRD/q/LS.-" expired 1 >/dev/null 2>&1
+fr_in fr_settle_in >/dev/null 2>&1; fr_t="$fr_t|$(fr_left)|$(fr_why)"
+fr_new fr-settle
+fr_line - -
+fr_in fr_settle_in >/dev/null 2>&1
+check "88fr: 세그먼트 없는 항목은 쥔 차례와 만료된 자리만 놓는다" \
+  "$fr_t|$(fr_left)|$(fr_why)" "LS.- LS.MRG |LS.MRG |-:맨 앞에서 잡지 않음;||-:세그먼트 없는 머지 뒤;"
+
 # 릴레이의 깨움 — 인계 시각은 epoch 1767225600 이고, 부르는 시각을 넘겨 준다.
 fr_wake_in() {  # fr_wake_in <차례 상태> <인계 뒤 초>
   FR_ST=$1
@@ -76538,9 +76576,10 @@ fr_row handoff '교대=1 | 사유=대기 | 머지 차례 대기=S | 기록 시�
 fr_t="$(fr_wake '잡을 수 있음' 10)/$(fr_wake '줄 밖' 10)/$(fr_wake 쥠 10)/$(fr_wake 기다림 9999)"
 fr_t="$fr_t/$(fr_wake '형식 모름' 10)/$(fr_wake '형식 모름' 300)"
 fr_mf 미상 쥠 거절 x 2025-12-31T23:59:00Z
-fr_t="$fr_t|$(fr_wake '잡을 수 있음' 10)/$(fr_wake '줄 밖' 299)/$(fr_wake 쥠 299)/$(fr_wake 기다림 299)/$(fr_wake '줄 밖' 300)/$(fr_wake 기다림 300)"
+fr_t="$fr_t|$(fr_wake '잡을 수 있음' 10)/$(fr_wake '줄 밖' 299)/$(fr_wake 쥠 299)/$(fr_wake 기다림 299)"
+fr_t="$fr_t|$(fr_wake '줄 밖' 300)/$(fr_wake 쥠 300)/$(fr_wake '형식 모름' 300)/$(fr_wake 기다림 300)/$(fr_wake 기다림 9999)"
 check "88fr: 릴레이는 차례 상태와 마지막 판정으로 깨움을 가른다" \
-  "$fr_t" "깸/깸/깸/잠/잠/깸|깸/잠/잠/잠/깸/깸"
+  "$fr_t" "깸/깸/깸/잠/잠/깸|깸/잠/잠/잠|깸/깸/깸/잠/잠"
 fr_wt_in() {  # fr_wt_in <기다리는 세그먼트|""> <인계 뒤 초> — 그 시각의 시한
   local n=$((1767225600 + $2))
   GATE_RELAY_W_RESET="" GATE_RELAY_W_CI="" GATE_RELAY_CONFIRM_SET="" GATE_RELAY_SEAT_START=$n GATE_RELAY_W_MERGE=$1

@@ -750,11 +750,3 @@ merge_turn_sweep() {
   merge_turn__sweep_locked "$1" "${2:-}" "${3:--}"
   merge_turn__unlock "$1"
 }
-
-merge_turn_held_segment() {
-  # merge_turn_held_segment <repo dir> <run-id> — the segment of that run that
-  # holds the turn, or 1 when the run holds none. Reads only.
-  local hs hk ha
-  merge_turn__holder "$1" hs hk ha
-  case "$hk" in "$2".?*) printf '%s' "${hk#"$2".}" ;; *) return 1 ;; esac
-}

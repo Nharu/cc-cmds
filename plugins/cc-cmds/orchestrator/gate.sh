@@ -40730,17 +40730,24 @@ gate_merge_turn_line_up() {
 }
 
 gate_merge_turn_settle_why() {
-  # gate_merge_turn_settle_why <segment> — why this run lets go of the turn its
-  # segment holds, or nothing to keep it. A held turn stays only while `다음`
-  # is one of `머지`, `이월 머지`, `선머지`, `master 재합류`, `CI 대기` and
-  # `해소 리뷰` and no person holds the segment.
+  # gate_merge_turn_settle_why <segment|-> <held 0|1> <expired 1|""> — why this
+  # run lets go of the turn its segment holds or of its place in line, or
+  # nothing to keep it. Both stay only while `다음` is one of `머지`, `이월
+  # 머지`, `선머지`, `머지 차례 대기`, `master 재합류`, `CI 대기` and `해소
+  # 리뷰` and no person holds the segment. An entry of no segment has no `다음`:
+  # its turn is over once the act that took it is, and its place in line stays
+  # until the line has passed it over once.
   local seg=$1 nx
-  if [ "$seg" = '-' ]; then printf '세그먼트 없는 머지 뒤'; return 0; fi
+  if [ "$seg" = '-' ]; then
+    if [ "$2" = 1 ]; then printf '세그먼트 없는 머지 뒤'
+    elif [ -n "$3" ]; then printf '맨 앞에서 잡지 않음'; fi
+    return 0
+  fi
   if gate_segment_terminal "$seg"; then printf '종결'; return 0; fi
   if gate_merge_turn_person_wait "$seg"; then printf '사람 대기'; return 0; fi
   nx=$(gate_segment_ci_next "$seg" || true)
   case "$nx" in
-    머지|'이월 머지'|선머지|'master 재합류'|'CI 대기'|'해소 리뷰') ;;
+    머지|'이월 머지'|선머지|'머지 차례 대기'|'master 재합류'|'CI 대기'|'해소 리뷰') ;;
     '재합류 한도') printf '재합류 한도' ;;
     *) printf '다음 %s' "${nx:--}" ;;
   esac
@@ -40749,20 +40756,24 @@ gate_merge_turn_settle_why() {
 
 gate_merge_turn_settle() {
   # gate_merge_turn_settle — ahead of an act, a shift launch and a hand-off:
-  # every turn this run holds is checked against its segment, and let go when
-  # `gate_merge_turn_settle_why` names a reason. An entry a driver put in line
-  # is the driver's to leave. Reads one `holder` file per repository, so a run
-  # that holds no turn pays for a glob.
-  local h seg why rd root
+  # every entry of this run, holding the turn or waiting in line, is checked
+  # against its segment, and let go when `gate_merge_turn_settle_why` names a
+  # reason: a place nobody will take holds up the line behind it. An entry a
+  # driver put in line is the driver's to leave. A run with no entry pays for a
+  # glob.
+  local e seg exp held why rd root hs hk ha
   [ -n "${RUN_ID:-}" ] || return 0
   merge_turn_root_into root
-  for h in "$root"/*/holder; do
-    [ -f "$h" ] || continue
-    rd=${h%/holder}
-    seg=$(merge_turn_held_segment "$rd" "$RUN_ID") || continue
-    merge_turn__read "$rd/q/$RUN_ID.$seg"
+  for e in "$root"/*/q/"$RUN_ID".*; do
+    [ -e "$e" ] || continue
+    rd=${e%/q/*}
+    merge_turn__read "$e"
+    [ "$MT_STATE" = ok ] && [ "$MT_RUN_ID" = "$RUN_ID" ] || continue
     [ -z "$MT_DRIVER_PID" ] || continue
-    why=$(gate_merge_turn_settle_why "$seg")
+    seg=$MT_SEG; exp=$MT_EXPIRED; held=0
+    merge_turn__holder "$rd" hs hk ha
+    if [ "$hk" = "${e##*/}" ]; then held=1; fi
+    why=$(gate_merge_turn_settle_why "$seg" "$held" "$exp")
     [ -z "$why" ] || merge_turn_release "$rd" "$RUN_ID" "$seg" "$why" gate_merge_turn_record || true
   done
   return 0
@@ -83263,12 +83274,13 @@ gate_relay_merge_wake() {
   # GATE_RELAY_MERGE_WHY. The dead entries of its line are cleared first, then
   # the state is read; the relay never takes a turn itself.
   #
-  # A turn that can be taken wakes at once. Past that, a segment whose last
-  # `머지 신선도` verdict is `미상`, or whose line holds an entry of a format
-  # this version does not read, waits GATE_MERGE_UNKNOWN_WAKE_SECONDS from the
-  # hand-off whatever its state: what it waits for is a remote or a file that
-  # answers again, and its place in line says nothing about that. Any other
-  # segment wakes when it stands outside the line or already holds the turn.
+  # A turn that can be taken wakes at once. A segment behind another entry
+  # sleeps whatever its last verdict: the next shift could not merge it. A
+  # segment whose line holds an entry of a format this version does not read, or
+  # one outside the line or already holding the turn whose last `머지 신선도`
+  # verdict is `미상`, waits GATE_MERGE_UNKNOWN_WAKE_SECONDS from the hand-off:
+  # what it waits for is a file or a remote that answers again. Any other
+  # segment outside the line or holding the turn wakes at once.
   local s now=$2 rd st he
   for s in ${1//,/ }; do
     st='줄 밖'
@@ -83281,6 +83293,7 @@ gate_relay_merge_wake() {
       GATE_RELAY_MERGE_WHY="세그먼트 $s 가 머지 차례를 잡을 수 있다"
       return 0
     fi
+    [ "$st" != '기다림' ] || continue
     if [ "$st" = '형식 모름' ] || gate_merge_fresh_unknown "$s"; then
       he=$(gate_relay_handoff_epoch)
       case "$he" in
