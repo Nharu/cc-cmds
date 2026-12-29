@@ -869,6 +869,86 @@ cp "$WORK/doc.keep" "$BASE/$DOC"
 rm -f "$VSC" "$VCOPY" "${VSC%.md}.home.html"
 
 # ---------------------------------------------------------------------------
+# 3c-2. 계보 — 승인은 원천 뒤의 런에서도 찾고, 끊긴 고리는 한 줄로 알린다
+# ---------------------------------------------------------------------------
+# The approval's record file is gone in the run it was given in, so the notice
+# names that run: a line means the search reached it, silence would not.
+anc_note() { printf '%s\n' "$1" | awk -F'\t' '$1 == "고지" && (index($2, "승인(") || index($2, "계보를")) { printf "%s;", $2 }'; }
+AV_MID='{ "design_required": true, "entry_skill": "design", "steps": [ { "id": "D1", "skill": "design", "summary": "설계", "depends_on": [] }, { "id": "A1", "skill": "design-audit", "summary": "감사", "depends_on": ["D1"] }, { "id": "S2V", "skill": "visual", "summary": "시각", "depends_on": ["A1"] }, { "id": "S2P", "skill": "visual-publish", "summary": "시각 발행", "depends_on": ["S2V"] }, { "id": "I1", "skill": "implement", "summary": "구현", "depends_on": ["A1", "S2V"] } ] }'
+av_mid() {  # av_mid <id> <earlier run> — an ended follow-up of that run with no judgment of its own
+  P_PLAN="$AV_MID" P_EXTRA="- \`사전 인가\` | 이어받은 런=$2 | 매니페스트 sha256=$(sha "$BASE/docs/pipeline-run/$2.plan.md") | 인가 기록 sha256=$(sha "$BASE/docs/pipeline-grant/$2.md")" \
+    mk_prev "$1"
+  fx_done
+  fx_blocked '세그먼트 정박' 막힘
+}
+printf '# 시각 사이드카\n\n**구현 승인**: 2026-10-01 — 입력 묶음 %s — 금지 목록 %s — 기계 검사 수용 없음 — 사람 답 S2P#1.md\n' "$Z64" "$Z64" > "$VSC"
+av_src RKAN0; rm -f "$FX_RUN_DIR/halt/S2P#1.md"
+anc=RKAN0
+for i in 1 2 3 4 5 6 7 8; do av_mid "RKAN$i" "$anc"; anc="RKAN$i"; done
+detect_case "3c-2 한 단" RKAN1
+check "3c-2: 원천 앞 런의 승인을 들이지 못하면 승인을 준 런을 이름 댄다" "$(col "$OUT" 판정)/$(anc_note "$OUT")" \
+  "재킥오프/이전 런 RKAN0 의 시각-판정 승인(S2P#1.md)은 새 런으로 이어받지 못합니다 — 기록 파일 없음;"
+detect_case "3c-2 여덟 고리" RKAN7
+check "3c-2: 새 런에서 여덟 고리 앞까지 찾는다" "$(anc_note "$OUT")" \
+  "이전 런 RKAN0 의 시각-판정 승인(S2P#1.md)은 새 런으로 이어받지 못합니다 — 기록 파일 없음;"
+detect_case "3c-2 아홉 고리" RKAN8
+check "3c-2: 아홉 고리 앞은 상한 초과로 멈췄다고 부류마다 알린다" "$(anc_note "$OUT")" \
+  "이전 런 RKAN1 앞의 계보를 따라가지 못해 시각-판정 승인을 더 찾지 않았습니다 — 계보 상한 초과;이전 런 RKAN1 앞의 계보를 따라가지 못해 디자인-시스템-판정 승인을 더 찾지 않았습니다 — 계보 상한 초과;"
+printf '\n' >> "$BASE/docs/pipeline-run/RKAN0.plan.md"
+detect_case "3c-2 해시 다름" RKAN1
+check "3c-2: 앞 런의 매니페스트가 바뀌었으면 끊긴 계보를 알리고 재킥오프는 그대로다" "$(col "$OUT" 판정)/$(anc_note "$OUT")" \
+  "재킥오프/이전 런 RKAN1 앞의 계보를 따라가지 못해 시각-판정 승인을 더 찾지 않았습니다 — 계보 해시 다름;이전 런 RKAN1 앞의 계보를 따라가지 못해 디자인-시스템-판정 승인을 더 찾지 않았습니다 — 계보 해시 다름;"
+rm -f "$VSC"
+
+# ---------------------------------------------------------------------------
+# 3e. 후속 있음 — 이미 이어진 런의 재킥오프는 첫 검사에서 다시 열 런을 안내한다
+# ---------------------------------------------------------------------------
+FU_A=20261212-000000a1; FU_B=20261212-000000b1; FU_Z=20261212-000000c1
+fu_mark() {  # fu_mark <run> <follow-up> — that run's commit marker
+  mkdir -p "$XDG_STATE_HOME/cc-cmds/pace/successor/$1"
+  printf '후속\t%s\n행위자\t사람\n세션\tp\n' "$2" > "$XDG_STATE_HOME/cc-cmds/pace/successor/$1/commit.1"
+}
+fu_started() { mk_prev "$1"; fx_row '교대 기동' "서수=1"; }  # fu_started <run> — a run that began
+fu_out() { printf '%s/%s/%s/%s' "$(col "$OUT" 판정)" "$(col "$OUT" 판정 3)" "$(col "$OUT" 판정 4)" "$(col "$OUT" 고지)"; }
+
+mk_prev "$FU_A"; fx_done
+fx_blocked '세그먼트 정박' 막힘
+fu_mark "$FU_A" "$FU_B"
+detect_case "3e 기동되지 않은 후속" "$FU_A" "다시 $FU_A"
+check "3e: 개설 표지만 있고 후속이 기동되지 않았으면 그대로 재킥오프다" "$(col "$OUT" 판정)" "재킥오프"
+fu_started "$FU_B"
+detect_case "3e 다른 세션의 후속" "$FU_A" "다시 $FU_A"
+check "3e: 다시 열 런을 이 세션이 열지 않았으면 그 런을 연 세션을 안내한다" "$(fu_out)" \
+  "후속 있음/$FU_A/$FU_B/런 $FU_A 의 후속 $FU_B 가 이미 기동됐습니다. 「다시 ${FU_B}」 으로 부르세요. 그 런을 연 세션에서 부르세요"
+fx_session_index "s-$FU_A" "$FU_B"
+detect_case "3e 한 단" "$FU_A" "다시 $FU_A"
+check "3e: 후속이 기동됐으면 그 런을 다시 열라고 안내한다" "$(fu_out)" \
+  "후속 있음/$FU_A/$FU_B/런 $FU_A 의 후속 $FU_B 가 이미 기동됐습니다. 「다시 ${FU_B}」 으로 부르세요"
+check "3e: 그 안내는 머리·판정·고지 세 줄이고 0 으로 끝난다" \
+  "$(printf '%s\n' "$OUT" | grep -c .)/$(rk_as "s-$FU_A" detect --arg "다시 $FU_A" >/dev/null; printf '%s' "$?")" "3/0"
+fu_mark "$FU_B" "$FU_Z"; fu_started "$FU_Z"
+fx_session_index "s-$FU_A" "$FU_Z"
+detect_case "3e 두 단" "$FU_A" "다시 $FU_A"
+check "3e: 여러 단이면 바로 다음 후속과 마지막 런을 함께 이름 댄다" "$(fu_out)" \
+  "후속 있음/$FU_A/$FU_Z/런 $FU_A 의 후속 $FU_B 가 이미 기동됐고 마지막으로 이어진 런은 $FU_Z 입니다. 「다시 ${FU_Z}」 으로 부르세요"
+
+# A run that met every clause is still asked first whether it was carried on; a
+# live one is not.
+FU_C=20261212-000000a2
+mk_prev "$FU_C"; fx_done
+fx_row '종료 절' "id=C1" "상태=충족" "근거=픽스처"
+detect_case "3e 완료" "$FU_C" "다시 $FU_C"
+check "3e 픽스처: 후속이 없는 이 런은 완료다 (아래가 공허하지 않다)" "$(col "$OUT" 판정)" "완료"
+fu_mark "$FU_C" "$FU_B"
+detect_case "3e 완료된 런의 후속" "$FU_C" "다시 $FU_C"
+check "3e: 완료된 런도 후속이 기동됐으면 마지막 런을 안내한다" "$(col "$OUT" 판정)/$(col "$OUT" 판정 4)" "후속 있음/$FU_Z"
+FU_L=20261212-000000a3
+mk_prev "$FU_L"; fx_stage_live I1
+fu_mark "$FU_L" "$FU_B"
+detect_case "3e 살아 있는 런" "$FU_L" "다시 $FU_L"
+check "3e: 살아 있는 런은 후속이 있어도 진행 중이다" "$(col "$OUT" 판정)" "진행 중"
+
+# ---------------------------------------------------------------------------
 # 3d. 호스트 선점 — 계보 밖 세션의 judge 는 --claim 이 맞을 때만 L14 를 비킨다
 # ---------------------------------------------------------------------------
 # The host's judgment session is not in the source's lineage: it passes L14 only
