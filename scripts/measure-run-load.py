@@ -201,10 +201,53 @@ def live_cpu_ms(pid):
     return sum(int(x) for x in v[11:15]) * 1000.0 / os.sysconf("SC_CLK_TCK")
 
 
-def start_of(pid):
-    r = subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(pid)], stdout=subprocess.PIPE,
+def ps_field(pid, field):
+    r = subprocess.run(["/bin/ps", "-ww", "-o", field + "=", "-p", str(pid)], stdout=subprocess.PIPE,
                        stderr=subprocess.DEVNULL, env={"LC_ALL": "C"})
-    return " ".join(r.stdout.decode().split())
+    return " ".join(r.stdout.decode("utf-8", "replace").split())
+
+
+def start_of(pid):
+    return ps_field(pid, "lstart")
+
+
+def reaper_pid():
+    """The process an orphan of this session goes to: 1, or a nearer reaper."""
+    r, w = os.pipe()
+    child = os.fork()
+    if not child:
+        middle = os.getpid()
+        if not os.fork():
+            while os.getppid() == middle:
+                time.sleep(0.01)
+            os.write(w, b"%d" % os.getppid())
+        os._exit(0)
+    os.waitpid(child, 0)
+    os.close(w)
+    got = os.read(r, 32)
+    os.close(r)
+    return int(got)
+
+
+def children_of(pid):
+    """The pids of a process's children, read without starting a process."""
+    global _libc
+    if sys.platform == "darwin":
+        if _libc is None:
+            _libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+        buf = (ctypes.c_int * 16384)()
+        got = _libc.proc_listpids(ctypes.c_uint32(6), ctypes.c_uint32(pid), buf, ctypes.sizeof(buf))
+        return {p for p in buf[:max(0, got) // ctypes.sizeof(ctypes.c_int)] if p}
+    out = set()
+    for name in os.listdir("/proc"):
+        if name.isdigit():
+            try:
+                with open("/proc/%s/stat" % name) as f:
+                    if int(f.read().rsplit(")", 1)[1].split()[1]) == pid:
+                        out.add(int(name))
+            except (OSError, IndexError, ValueError):
+                pass
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -259,6 +302,8 @@ class Round:
         self.late = set()
         self.calls = []
         self.daemon = None
+        self.reaper = reaper_pid()
+        self.loose = {}
         self.env = dict(os.environ)
         if self.count:
             self.env["PATH"] = "%s/stubs:%s" % (self.root, self.env["PATH"])
@@ -286,7 +331,12 @@ class Round:
 
     # -- children ------------------------------------------------------------
 
-    def spawn(self, axis, argv, env, cwd, stdin=None):
+    def sleeper(self):
+        """A process that stays, as a seat or an owner does. Its name is a path
+        below the scratch root, so that a search for that root finds it."""
+        return self.spawn("seat", [self.root + "/seat", "86400"], {}, "/", program="/bin/sleep")[0]
+
+    def spawn(self, axis, argv, env, cwd, stdin=None, program=None):
         """Start a child in its own process group; (Popen, its call record)."""
         with self.lock:
             if self.stop:
@@ -302,8 +352,8 @@ class Round:
             open(c["log"], "w").close()
             with open(c["out"], "wb") as so, open(c["err"], "wb") as se, \
                     open(stdin or os.devnull, "rb") as si:
-                p = subprocess.Popen(argv, env=e, cwd=cwd, stdin=si, stdout=so, stderr=se,
-                                     start_new_session=True)
+                p = subprocess.Popen(argv, executable=program, env=e, cwd=cwd, stdin=si, stdout=so,
+                                     stderr=se, start_new_session=True)
             self.live[p.pid] = start_of(p.pid) if axis in ("watch", "seat") else ""
             self.calls.append(c)
         return p, c
@@ -386,7 +436,8 @@ class Round:
             raise Discard("런 %d 의 첫 게이트 호출이 플러그인 사본을 남기지 않았습니다" % r["i"])
         fill(r["ledger"], r["id"], self.ev["원장 행"][1][0])
         r["H"] = {}
-        p, _ = self.spawn("seat", ["/bin/sleep", "86400"], {}, "/")
+        p = self.sleeper()
+        r["job"] = (str(p.pid), self.live[p.pid])
         for name, v in (("pid", str(p.pid)), ("start", self.live[p.pid] + "\n")):
             with open("%s/S1.%s" % (r["dir"], name), "w") as f:
                 f.write(v)
@@ -412,19 +463,25 @@ class Round:
         self.gate(r, entry, "stage", "exec",
                   ["--segment", "S1", "--cutpoint", "커밋", "--surface", "읽기"], ["true"], weight)
 
+    def shift_event(self, r, axis="shift"):
+        self.gate(r, axis, "router", "act",
+                  ["--kind", "router-shift", "--cutpoint", "커밋", "--surface", "워크트리쓰기"],
+                  ["상한", "-p", "/cc-cmds:autopilot-router-shift " + r["manifest"]])
+
+    def act_event(self, r, axis="act"):
+        self.gate(r, axis, "router", "act",
+                  ["--kind", "segment", "--segment", "S1", "--cutpoint", "커밋", "--surface", "읽기"],
+                  ["워크트리=" + r["wt"], "상태=실행중", "선행=없음"])
+
     def play_run(self, r):
         shifts, acts, (bashes, (played,)) = self.ev["교대"][0], self.ev["원장 행"][0], self.ev["Bash"]
         part = max(1, shifts)
         for k in range(part):
             if shifts:
                 self.snapshot(r, "router")
-                self.gate(r, "shift", "router", "act",
-                          ["--kind", "router-shift", "--cutpoint", "커밋", "--surface", "워크트리쓰기"],
-                          ["상한", "-p", "/cc-cmds:autopilot-router-shift " + r["manifest"]])
+                self.shift_event(r)
             for _ in range(share(acts, part, k)):
-                self.gate(r, "act", "router", "act",
-                          ["--kind", "segment", "--segment", "S1", "--cutpoint", "커밋", "--surface", "읽기"],
-                          ["워크트리=" + r["wt"], "상태=실행중", "선행=없음"])
+                self.act_event(r)
             for _ in range(share(played, part, k)):
                 self.bash_event(r, weight=bashes / played)
 
@@ -539,7 +596,7 @@ class Round:
             return
         hostq = self.plugin + "/hostq/hostq.sh"
         keys = ["measure:%d" % r["i"] for r in self.runs]
-        owner, _ = self.spawn("seat", ["/bin/sleep", "86400"], {}, "/")
+        owner = self.sleeper()
         quiet = dict(self.env, BASH_ENV="", PATH=os.environ["PATH"])
         opts = ["--kind", "무인", "--weight", "1", "--device"]
         rc, c = self.call("seat", ["bash", hostq, "acquire", "--owner-pid", str(owner.pid)]
@@ -589,13 +646,39 @@ class Round:
 
     # -- elapsed time --------------------------------------------------------
 
-    def observer(self, r, verb):
+    def observer(self, r, verb, timeout=60):
         py = r["copy"] + "/orchestrator/observer.py"
         if not os.path.isfile(py):
             return
         subprocess.run([sys.executable, py, verb], env=dict(self.env, BASH_ENV="", PATH=os.environ["PATH"]),
                        cwd="/", stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, timeout=60)
+                       stderr=subprocess.DEVNULL, timeout=timeout)
+
+    def watch_loose(self, over):
+        """Keep the CPU of every fixture process that has left its parent.
+
+        Nobody this driver knows reaps such a process, so what it used is read
+        while it lives and the last reading stands; what it did in its last
+        twentieth of a second is missing."""
+        old, asked = children_of(self.reaper), {}
+        while not over.wait(0.05):
+            now = children_of(self.reaper)
+            old &= now
+            for pid in now - old:
+                if pid not in self.loose:
+                    if self.root not in ps_field(pid, "command"):
+                        # Asked again: it may not have come to its own command yet.
+                        asked[pid] = asked.get(pid, 0) + 1
+                        if asked[pid] >= 10:
+                            old.add(pid)
+                        continue
+                    self.loose[pid] = 0.0
+                self.loose[pid] = max(self.loose[pid], live_cpu_ms(pid) or 0.0)
+
+    def shared_cpu(self):
+        """CPU ms so far of the observer daemon and of what it let go of."""
+        own = (live_cpu_ms(self.daemon) or 0.0) if self.daemon else 0.0
+        return own + sum(v for pid, v in list(self.loose.items()) if pid != self.daemon)
 
     def daemon_pid(self):
         for line in read_lines(self.root + "/state/cc-cmds/observer/observer.pid")[:1]:
@@ -612,9 +695,20 @@ class Round:
             return None
 
     def play_time(self):
-        laps, interval = self.ev["흐른 시간"][1]
         # What an earlier event left running is not part of this window.
         self.observer(self.runs[0], "stop")
+        over = threading.Event()
+        t = threading.Thread(target=self.watch_loose, args=(over,), daemon=True)
+        if not self.count:
+            t.start()
+        try:
+            self.play_window()
+        finally:
+            over.set()
+        self.end_watch()
+
+    def play_window(self):
+        laps, interval = self.ev["흐른 시간"][1]
         for r in self.runs:
             r["beat0"] = self.beat(r)
             r["watchers"], r["first"] = [], None
@@ -629,6 +723,14 @@ class Round:
                          ["bash", o + "checks.sh"] + both + ["--manifest", r["manifest"]],
                          ["bash", o + "feed.sh"] + both):
                 r["watchers"].append(self.spawn("watch", argv, r["env"], r["wt"]))
+            # A run started on a lane also has the child that reads master for
+            # as long as the run's job lives; the job here is the run's sleeper.
+            # A tree from before that child has none.
+            if "master-watch)" in self.text(o + "fleet.sh"):
+                p, c = self.spawn("watch", ["bash", o + "fleet.sh", "master-watch", "a%d" % r["i"]]
+                                  + list(r["job"]), r["env"], r["wt"])
+                c["master"] = True
+                r["watchers"].append((p, c))
         self.each_run(begin)
 
         def gather(r):
@@ -647,6 +749,8 @@ class Round:
                         c["cpu"] = (ru.ru_utime + ru.ru_stime) * 1000.0
                         with self.lock:
                             self.live.pop(p.pid, None)
+                        if st and "master" in c:
+                            raise self.fail("런 %d 의 master 관측 자식" % r["i"], os.WEXITSTATUS(st), c)
                 cpu.append(c.get("cpu", c.get("seen", 0.0)))
             return procs, cpu
 
@@ -661,22 +765,36 @@ class Round:
             time.sleep(0.05)
         lead_dlog = len(read_lines(dlog))
         self.daemon = self.daemon_pid()
-        lead_dcpu = (live_cpu_ms(self.daemon) or 0.0) if self.daemon else 0.0
+        lead_dcpu = self.shared_cpu()
 
-        # A watcher looks again when its run changes, so the runs go on making
-        # Bash calls while they are watched, as far apart as the hour's ledger
-        # rows are and at most one interval. What those calls cost themselves is
-        # already in the figures. The window opens and closes halfway between
-        # two of them, at a beat.
-        rows = sum(self.ev[name][0] for name in ("Bash", "원장 행", "교대"))
+        # A watcher looks again when its run changes, so the runs go on writing
+        # rows while they are watched, as far apart as the hour's rows are and
+        # at most one interval. What the calls cost themselves is already in the
+        # figures. The window opens and closes halfway between two of them, at a
+        # beat.
+        #
+        # A watcher holds back on the row of a Bash call and not on the rows of
+        # an act or a shift, so those are mixed in: one in every `every` calls,
+        # as near to the hour's share as a whole number comes. The window is a
+        # multiple of that many calls, so it holds the same share wherever it
+        # opens. Act and shift take turns as often as the hour has each.
+        acts, shifts = self.ev["원장 행"][0], self.ev["교대"][0]
+        loud, rows = acts + shifts, acts + shifts + self.ev["Bash"][0]
+        every = max(1, round(rows / loud)) if loud else 1
         gap = min(HOUR / rows, interval) if rows else interval
+        held = math.ceil(math.ceil(laps * interval / gap) / every) * every
         begun, over, failed = time.monotonic(), threading.Event(), []
 
         def go_on(r):
-            due = begun + gap * (r["i"] - 1) / self.n
+            due, k = begun + gap * (r["i"] - 1) / self.n, r["i"]
             while rows and not over.wait(max(0.0, due - time.monotonic())):
-                self.bash_event(r, "seat", "seat")
-                due = max(due + gap, time.monotonic())
+                if not loud or k % every:
+                    self.bash_event(r, "seat", "seat")
+                elif share(shifts, loud, (k // every + r["i"]) % loud):
+                    self.shift_event(r, "seat")
+                else:
+                    self.act_event(r, "seat")
+                due, k = max(due + gap, time.monotonic()), k + 1
 
         def events():
             try:
@@ -702,13 +820,13 @@ class Round:
 
         def mark():
             return (time.monotonic(), [gather(r) for r in self.runs], len(read_lines(dlog)),
-                    (live_cpu_ms(self.daemon) or 0.0) if self.daemon else 0.0)
+                    self.shared_cpu())
         t = threading.Thread(target=events, daemon=True)
         t.start()
         try:
             edge(begun + 1.5 * gap)
             t0, w0, d0, c0 = mark()
-            self.beats = edge(t0 + math.ceil(laps * interval / gap) * gap)
+            self.beats = edge(t0 + held * gap)
             t1, w1, d1, c1 = mark()
         finally:
             over.set()
@@ -736,7 +854,6 @@ class Round:
                 else:
                     total += c["cpu"] if ended else r["first"][1][i] + (z[1][i] - a[1][i]) * k
         self.cost["watch"], self.cost["daemon"] = total, daemon
-        self.end_watch()
 
     def end_watch(self):
         self.observer(self.runs[0], "stop")
@@ -753,7 +870,12 @@ class Round:
         """End a process group this driver started, if it is still that one."""
         with self.lock:
             was = self.live.pop(pid, None)
-        if was is None or (was and start_of(pid) != was):
+        if was is not None:
+            self.end_group(pid, was)
+
+    @staticmethod
+    def end_group(pid, was):
+        if was and start_of(pid) != was:
             return
         try:
             os.killpg(pid, signal.SIGKILL)
@@ -761,15 +883,19 @@ class Round:
             pass
 
     def close(self):
-        with self.lock:
-            self.stop = True
-            pids = list(self.live)
+        """End everything this driver started. No wait in here is without an end:
+        a start that hangs with the lock in its hand must not hold it back."""
+        self.stop = True
+        held = self.lock.acquire(timeout=5)
+        live, self.live = self.live, {}
+        if held:
+            self.lock.release()
         try:
-            self.observer(self.runs[0], "stop")
+            self.observer(self.runs[0], "stop", 10)
         except (OSError, subprocess.SubprocessError):
             pass
-        for p in pids:
-            self.kill(p)
+        for pid, was in live.copy().items():
+            self.end_group(pid, was)
 
     def add_up(self):
         """Every call into its axis; what each one was goes to `played`."""
@@ -859,20 +985,34 @@ class Round:
 def drive(argv):
     o = options(argv)
     os.nice(10)
+    # The round is played beside the main thread, which only waits: a handler
+    # runs in the main thread, and one that cleaned up by itself would wait for
+    # a lock the very code it interrupted holds. So it notes the signal, and the
+    # cleaning up is done out here.
+    caught, end = [], {}
+    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(s, lambda sig, _: caught.append(sig))
     r = Round(o)
 
-    def on_signal(sig, _):
-        r.close()
-        os._exit(128 + sig)
-    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(s, on_signal)
-    try:
-        res = r.play()
-    except Discard as e:
-        say("런 %d개 회차를 버립니다 — %s" % (r.n, e))
+    def play():
+        try:
+            end["res"] = r.play()
+        except BaseException as e:  # noqa: BLE001 — told apart below
+            end["bad"] = e
+    t = threading.Thread(target=play, daemon=True)
+    t.start()
+    while t.is_alive() and not caught:
+        t.join(0.2)
+    r.close()
+    if caught:
+        # Threads that wait for a child do not hold the end back.
+        os._exit(128 + caught[0])
+    if isinstance(end.get("bad"), Discard):
+        say("런 %d개 회차를 버립니다 — %s" % (r.n, end["bad"]))
         return 3
-    finally:
-        r.close()
+    if "bad" in end:
+        raise end["bad"]
+    res = end["res"]
     res["discarded"] = int(o["discarded"])
     with open(o["out"], "w") as f:
         json.dump(res, f)

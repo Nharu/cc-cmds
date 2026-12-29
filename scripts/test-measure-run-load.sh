@@ -21,11 +21,15 @@
 #      other, and nothing is left to take up once the table is out;
 #  10. a run count that cannot be measured holds `-` and leaves the figures of
 #      the others in the table, whichever comes first, and a comparison with
-#      that table reads its `-` rows as rows it does not have.
+#      that table reads its `-` rows as rows it does not have;
+#  11. what the observer hands to a process it lets go of is in the CPU of the
+#      observer's axis as if the observer had waited for it;
+#  12. a call cut while its driver starts a child, or while its driver does not
+#      answer at all, ends in bounded time and leaves nothing.
 #
 # The groups share nothing, so they run side by side. Naming groups as arguments
-# (count, divide, rev, again, never, partial, real, sample, resume) runs only
-# those.
+# (count, divide, rev, again, never, partial, real, sample, resume, handed, cut)
+# runs only those.
 
 set -uo pipefail
 
@@ -34,6 +38,7 @@ REPO=$(cd "$script_dir/.." && pwd)
 MEASURE="$script_dir/measure-run-load.sh"
 FIXTURES="$REPO/tests/fixtures/measure-run-load"
 SHORT="$FIXTURES/short.tsv"
+. "$script_dir/wait-fixture.sh"
 
 ok()   { printf 'PASS: %s\n' "$1"; }
 bad()  { printf 'FAIL: %s — %s\n' "$1" "${2:-}"; }
@@ -113,6 +118,10 @@ case "$verb.$kind" in
     cat /dev/null
     [ ! -e "$src/one-more" ] || cat /dev/null
     "$@" ;;
+  act.*) if [ -e "$src/acts-to" ]; then read -r acts < "$src/acts-to"; echo "$kind" >> "$acts"; fi ;;
+esac
+case "$verb.$kind" in
+  exec.) ;;
   act.router-shift)
     "$CC_CLAUDE_BIN" -p shift > /dev/null
     printf -- '- `교대 기동` | x\n' >> "$ledger" ;;
@@ -134,6 +143,37 @@ EOF
 #!/usr/bin/env bash
 cat /dev/null
 src=${0%/*/*}
+# work — half a second of CPU or so, and the word that it is done.
+work() {
+  i=0; while [ "$i" -lt 150000 ]; do i=$((i + 1)); done
+  : > "$CC_CMDS_LAP_DONE"
+}
+case "$1" in
+  master-watch)
+    # The job this child serves is alive, and its start is told as `ps` has it.
+    rd=$CC_PIPELINE_RUN_DIR
+    LC_ALL=C ps -o lstart= -p "$3" > "$rd/job"
+    read -r -a start < "$rd/job"
+    [ "${start[*]}" = "$4" ] || { echo "job $3 did not start at $4" >&2; exit 9; }
+    mkfifo "$rd/master.fifo"; exec 9<> "$rd/master.fifo"
+    echo 0 > "$rd/master.done"
+    # The observer does this child's work from here on.
+    [ ! -e "$src/handed" ] || exit 0
+    last=""
+    while :; do
+      read -r -t 1 _ <&9
+      [ -e "$rd/watch.heartbeat" ] || continue
+      now=""; while read -r beat; do now=$beat; done < "$rd/watch.heartbeat"
+      [ "$now" != "$last" ] || continue
+      last=$now
+      read -r -t 1 _ <&9
+      cat /dev/null
+      echo "$now" > "$rd/master.done"
+    done ;;
+  master-once)
+    if [ "$(< "$src/handed")" = detached ]; then ( work ) & else ( work ); fi
+    exit 0 ;;
+esac
 if [ -e "$src/ticks-to" ]; then
   read -r ticks < "$src/ticks-to"; echo "$*" >> "$ticks"
   # The first tick of a lane, and the first sensor's, finds nothing to reuse.
@@ -150,14 +190,16 @@ i=0; while [ "$i" -lt 30000 ]; do i=$((i + 1)); done
 cat /dev/null
 EOF
   # A lap does its work a second away from the beat that opens and closes the
-  # measurer's window, and the first run's next beat waits for the observer to
-  # have done its share of this one, so that no lap spills into another however
-  # slow the host is.
+  # measurer's window, and the first run's next beat waits for the observer and
+  # the child that reads master to have done their share of this one, so that no
+  # lap spills into another however slow the host is. The first beat waits until
+  # that child is set up.
   cat > "$t/orchestrator/watch.sh" <<'EOF'
 #!/usr/bin/env bash
 while [ $# -gt 0 ]; do case "$1" in --run-dir) rd=$2 ;; esac; shift 2; done
 mkfifo "$rd/watch.fifo"; exec 9<> "$rd/watch.fifo"
 python3 "${0%/*}/observer.py" start
+while [ ! -e "$rd/master.done" ]; do read -r -t 1 _ <&9; done
 n=0
 while :; do
   # Appended, so that a beat is one change of the file and not two.
@@ -165,9 +207,12 @@ while :; do
   read -r -t 1 _ <&9
   cat /dev/null; cat /dev/null; cat /dev/null
   while read -r -t 1 _ <&9
-    seen=$n
-    case "$rd" in *01) seen=""; [ ! -e "$rd/watch.done" ] || read -r seen < "$rd/watch.done" ;; esac
-    [ "$seen" != "$n" ]
+    seen=$n mine=$n
+    case "$rd" in *01)
+      seen=""; [ ! -e "$rd/watch.done" ] || read -r seen < "$rd/watch.done"
+      [ -e "${0%/*/*}/handed" ] || read -r mine < "$rd/master.done" ;;
+    esac
+    [ "$seen $mine" != "$n $n" ]
   do :; done
 done
 EOF
@@ -210,6 +255,13 @@ elif sys.argv[1] == "serve":
             time.sleep(0.8)
             for _ in range(2):
                 subprocess.run(["cat", "/dev/null"], env=env)
+            here = os.path.dirname(os.path.abspath(__file__))
+            if os.path.exists(os.path.dirname(here) + "/handed"):
+                done = run + "/lap." + now
+                subprocess.run(["bash", here + "/fleet.sh", "master-once", "a1"],
+                               env=dict(env, CC_CMDS_LAP_DONE=done))
+                while not os.path.exists(done):
+                    time.sleep(0.05)
             with open(run + "/watch.tmp", "w") as f:
                 f.write(now + "\n")
             os.rename(run + "/watch.tmp", run + "/watch.done")
@@ -249,6 +301,7 @@ group_count() {
   local d="$WORK/count" k rc before n
   mkdir -p "$d/trap" "$d/home/.local/state/cc-cmds/run/20000101-00000001" "$d/home/.claude-x" "$d/tmp"
   make_tree "$d/tree"; echo "$d/calls" > "$d/tree/calls-to"; echo "$d/locks" > "$d/tree/locks-to"
+  echo "$d/acts" > "$d/tree/acts-to"
   echo kept > "$d/home/.local/state/cc-cmds/run/20000101-00000001/state"
   echo kept > "$d/home/.claude-x/settings.json"
   for n in gh launchctl osascript terminal-notifier security curl; do
@@ -291,14 +344,23 @@ group_count() {
   # watched, and the figures above do not hold them.
   n=$(wc -l < "$d/calls")
   check "계수 — 감시하는 동안에도 런의 사건이 이어진다" "$([ "$n" -ge 8 ] && echo 예 || echo "$n")" 예
-  # The window is as long as the script says however often the heart beats.
+  # The script has two Bash calls for one act and one shift, so half the rows of
+  # the watched stretch are of the kinds a watcher does not hold back on. Each
+  # round has one of either kind before it, and at least one of either in it.
+  check "계수 — 감시하는 동안 act 와 교대도 이어진다" \
+    "$(sort "$d/acts" | uniq -c | awk '{ printf "%s %s/", $2, ($1 >= 4 ? "예" : $1) }')" "router-shift 예/segment 예/"
+  check "계수 — 그 몫은 대본의 비율대로다" \
+    "$(awk -v b="$((n - 4))" -v a="$(($(wc -l < "$d/acts") - 4))" 'BEGIN { print (a - b <= 2 && b - a <= 2) }')" 1
+  # The window holds the script's length and that mix however often the heart
+  # beats: two rows, five seconds apart.
   check "계수 — 창은 대본의 길이보다 짧지 않다" \
-    "$(factor "$d/out" 1 | awk '{ print ($1 > 0 && $1 <= 720 && $2 >= 2) }')" 1
+    "$(factor "$d/out" 1 | awk '{ print ($1 > 0 && $1 <= 360 && $2 >= 2) }')" 1
   k=$(factor "$d/out" 1)
-  # Once: three shells, mkfifo, the observer's start. Every lap: three `cat`s.
-  near "계수 — 감시는 시작 비용 한 번과 바퀴 비용" "$(cell "$d/out" 1 감시 3)" 5 3 "$k"
+  # Once: three shells, mkfifo, the observer's start; and of the child that reads
+  # master the shell, its `cat`, ps and mkfifo. Every lap: four `cat`s.
+  near "계수 — 감시는 시작 비용 한 번과 바퀴 비용" "$(cell "$d/out" 1 감시 3)" 9 4 "$k"
   near "계수 — 공용 데몬" "$(cell "$d/out" 1 '공용 데몬' 3)" 0 2 "$k"
-  near "계수 — 합계는 모든 축의 합" "$(cell "$d/out" 1 합계 3)" 45 5 "$k"
+  near "계수 — 합계는 모든 축의 합" "$(cell "$d/out" 1 합계 3)" 49 6 "$k"
   check "계수 — 머리의 사본 비용" "$(grep -c '^# 사본 비용	1개 프로세스 3 · CPU ' "$d/out")" 1
   check "계수 — 떨어진 프로세스 없음" "$(sed -n 's/^# 떨어진 프로세스	//p' "$d/out")" "1개 0"
   check "계수 — 적재 경로는 원본" "$(sed -n 's/^# 적재 경로	//p' "$d/out")" 원본
@@ -541,7 +603,89 @@ group_resume() {
   check "이어받기 — 함께 돌아도 아무것도 남지 않는다" "$(ls -A "$d/tmp")" ""
 }
 
-GROUPS_ALL="${*:-count divide rev again never partial real sample resume}"
+# ---------------------------------------------------------------------------
+# 11. work the observer lets go of
+# ---------------------------------------------------------------------------
+group_handed() {
+  local d="$WORK/handed" k a rc
+  mkdir -p "$d"
+  for k in detached reaped; do make_tree "$d/$k"; echo "$k" > "$d/$k/handed"; done
+  measure handed-detached "$d/detached" & a=$!
+  measure handed-reaped "$d/reaped"; rc=$?
+  check "맡긴 일 — 데몬이 거두는 쪽 종료 0" "$rc" 0; show "$rc" "$WORK/handed-reaped/err"
+  wait "$a"; rc=$?
+  check "맡긴 일 — 떼어 내는 쪽 종료 0" "$rc" 0; show "$rc" "$WORK/handed-detached/err"
+  # A lap's work is the same in both, so its CPU per lap is too: without the
+  # detached process hardly any of it would be left.
+  for k in detached reaped; do
+    sed -n 's/^# 창	//p' "$WORK/handed-$k/out" | sed -n 's|.* / 1개 CPU .*×\([0-9.]*\) · 심박 \([0-9]*\)번.*|\1 \2|p' > "$d/$k.laps"
+  done
+  check "맡긴 일 — 떼어 낸 프로세스의 CPU 도 공용 데몬에 든다" \
+    "$(awk -v x="$(cell "$WORK/handed-detached/out" 1 '공용 데몬' 5)" -v y="$(cell "$WORK/handed-reaped/out" 1 '공용 데몬' 5)" \
+      -v p="$(cat "$d/detached.laps")" -v q="$(cat "$d/reaped.laps")" \
+      'BEGIN { split(p, a, " "); split(q, b, " ")
+               if (y <= 0 || a[1] * a[2] <= 0 || b[1] * b[2] <= 0) { print "값 없음"; exit }
+               r = (x / a[1] / a[2]) / (y / b[1] / b[2]); print (r > 0.6 && r < 1.6 ? "예" : r) }')" 예
+}
+
+# ---------------------------------------------------------------------------
+# 12. a cut while the driver lives
+# ---------------------------------------------------------------------------
+group_cut() {
+  local d="$WORK/cut" a b
+  # cut_start <name> — a call in the background with a scratch home of its own;
+  # `p` is its pid. gone <name> — what it left behind.
+  cut_start() {
+    mkdir -p "$d/$1"
+    make_tree "$d/$1.tree"
+    TMPDIR="$d/$1" bash "$MEASURE" "$d/$1.tree" --script "$SHORT" > "$d/$1.out" 2> "$d/$1.err" &
+    p=$!
+  }
+  # shellcheck disable=SC2009 # the whole command line is what is searched
+  gone() { ls -A "$d/$1"; ps -axo command= | grep -F "$d/$1/" | grep -vF 'grep -F'; }
+
+  # A start that hangs: the hook's payload is a pipe here, read once by the
+  # `cat` below. The driver then opens it with the lock in its hand, for ever.
+  cut_hanging() {
+    local p root="" c
+    has_root() { root=$(echo "$d/hanging"/cc-mrl.*/1co1.1/tmp); [ -d "$root" ]; }
+    cut_start hanging
+    wait_until has_root
+    mkfifo "$root/payload.1"
+    cat "$root/payload.1" > /dev/null & c=$!
+    # A call that ends by itself ends the wait too, and fails the check below.
+    while kill -0 "$c" 2>/dev/null && kill -0 "$p" 2>/dev/null; do sleep 0.1; done
+    kill "$c" 2>/dev/null
+    sleep 1
+    kill -TERM "$p"; wait "$p"
+    check "끊기 — 자식을 띄우다 멈춘 구동기도 종료 143" "$?" 143
+    check "끊기 — 그 구동기는 스스로 끝난다" "$(grep -c '강제로 끝냈습니다' "$d/hanging.err")" 0
+    check "끊기 — 그 뒤에 아무것도 남지 않는다" "$(gone hanging)" ""
+  }
+  # A driver that does nothing any more, with a sleeper and a call of its own.
+  cut_stopped() {
+    local p pid
+    # shellcheck disable=SC2009
+    has_seat() { ps -axo command= | grep -F "$d/stopped/" | grep -q '/seat 86400$'; }
+    cut_start stopped
+    wait_until has_seat
+    check "끊기 — 오래 자는 자식을 이름으로 찾을 수 있다" "$?" 0
+    # shellcheck disable=SC2009
+    pid=$(ps -axo pid=,command= | grep -F "$d/stopped/" | awk '/ drive root=/ && !/grep/ { print $1; exit }')
+    kill -STOP "$pid"
+    kill -TERM "$p"; wait "$p"
+    check "끊기 — 멈춘 구동기를 기다리다 끝나는 호출도 종료 143" "$?" 143
+    check "끊기 — 강제로 끝냈다고 적는다" "$(grep -c '강제로 끝냈습니다' "$d/stopped.err")" 1
+    check "끊기 — 멈춘 구동기의 자식도 남지 않는다" "$(gone stopped)" ""
+  }
+  mkdir -p "$d"
+  cut_hanging > "$d/hanging.result" & a=$!
+  cut_stopped > "$d/stopped.result" & b=$!
+  wait "$a" "$b"
+  cat "$d/hanging.result" "$d/stopped.result"
+}
+
+GROUPS_ALL="${*:-count divide rev again never partial real sample resume handed cut}"
 for g in $GROUPS_ALL; do { "group_$g"; : > "$WORK/$g.ended"; } > "$WORK/$g.result" & done
 wait
 for g in $GROUPS_ALL; do cat "$WORK/$g.result"; done > "$WORK/result"

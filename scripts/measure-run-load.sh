@@ -18,12 +18,16 @@
 # WHAT IS PLAYED. Fixture runs live side by side and play the events of one hour
 # from the event script: a stage's Bash calls (the hook, then a gate `exec`),
 # ledger rows (`act`), shifts, a wait in the host queue, the dispatch and sensor
-# ticks of the host, and the passing of time under a watcher. What all runs
-# share is in the total once and divided by the number of runs.
+# ticks of the host, and the passing of time under the run's watchers: watch.sh,
+# checks.sh, feed.sh and the child that reads master for the run's job. What all
+# runs share is in the total once and divided by the number of runs.
 #
 # WHAT IS NOT MEASURED. The model, the tests a stage runs and the CI runners.
+# `gh` has no answer here, so what a reading of GitHub sets off is missing.
 # A process that left its parent before it was reaped is missing from the CPU
-# figure; the `떨어진 프로세스` line says how many there were.
+# figure; the `떨어진 프로세스` line says how many there were. One that does so
+# while the runs are watched is read as it lives and is in `공용 데몬`, short of
+# its last twentieth of a second.
 #
 # TWO ROUNDS PER RUN COUNT. The number of processes is read under logging stubs
 # and a DEBUG trap, which cost CPU of their own, so CPU is read in a second
@@ -34,10 +38,11 @@
 # multiplied by what it stands for. The `샘플` line has both numbers.
 #
 # THE HOUR IS NOT WAITED OUT. The ticks are played back to back and the wait in
-# the queue goes on beside them. The watcher is read over a window and
-# multiplied to an hour, while its run goes on writing ledger rows at the hour's
-# pace; the event script gives the window's length, and the window, the factor
-# and the heartbeats seen are in the header.
+# the queue goes on beside them. The watchers are read over a window and
+# multiplied to an hour, while their run goes on writing ledger rows at the
+# hour's pace and in the hour's mix of Bash calls, acts and shifts. The event
+# script gives the least length of the window, which is made long enough to hold
+# that mix; the window, the factor and the heartbeats seen are in the header.
 #
 # A CUT CALL IS TAKEN UP AGAIN. Finished rounds are kept under TMPDIR until the
 # table is out, and the same call (tree, event script, tool, --runs, --rounds)
@@ -126,19 +131,27 @@ REAL_STATE="${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds"
 TOKEN=$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')
 # Short names: the gate writes these paths into ledger rows of a capped length.
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/cc-mrl.XXXXXX") || die1 "mktemp 실패"
-WORK=$(cd "$WORK" && pwd -P)
+WORK=$(cd "$WORK" && pwd -P) || die1 "작업 디렉터리에 들어가지 못했습니다"
 
 DRIVER_PID="" KEPT=""
+# How long the driver may take to end what it started, in seconds.
+DRIVER_GRACE=30
 # leftovers — `<pid> <command>` of every process that names the scratch root.
 leftovers() {
   # shellcheck disable=SC2009 # the whole command line is what is searched
   ps -axo pid=,command= | WORK="$WORK" awk 'index($0, ENVIRON["WORK"]) { print }'
 }
 cleanup() {
-  local p
+  local p i
   trap '' INT TERM HUP
   if [ -n "$DRIVER_PID" ]; then
     kill -TERM "$DRIVER_PID" 2>/dev/null
+    # What a driver that does not end leaves behind is found by name below.
+    for ((i = 0; i < DRIVER_GRACE * 5; i++)); do
+      kill -0 "$DRIVER_PID" 2>/dev/null || break
+      sleep 0.2
+    done
+    if kill -KILL "$DRIVER_PID" 2>/dev/null; then say "구동기가 ${DRIVER_GRACE}초 안에 끝나지 않아 강제로 끝냈습니다"; fi
     wait "$DRIVER_PID" 2>/dev/null
   fi
   # A call cut while it wrote its fixture has children that go on writing, and
