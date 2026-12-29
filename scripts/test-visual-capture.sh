@@ -36,9 +36,10 @@
 #              the decoded PNG pixel is the background token's colour for the
 #              first and white for the second
 #   real narrow render  with the real Chrome: a page taller than the capture,
-#              with a bar on its right edge and a band that a `max-width: 450px`
-#              query recolours, is laid out at 390 wide by `ref` (900 and 2400
-#              high) and by `app`; at 500 wide the right edge is in the image too
+#              with a bar on its right edge, a band that a `max-width: 450px`
+#              query recolours and a bar fixed to the viewport's bottom, is laid
+#              out at 390 wide by `ref` (900 and 2400 high) and by `app`; at 500
+#              wide the right edge and the bottom are in the image too
 #
 # python3, lsof and a real Chrome are required; there is no skipping branch.
 # When the helper finds no Chrome for the real render case, the suite ends
@@ -373,12 +374,13 @@ body { position: relative; height: 3000px; }
 #edge { position: absolute; top: 0; right: 0; width: 20px; height: 40px; background: #ff0000; }
 #band { position: absolute; top: 50px; left: 0; width: 100px; height: 40px; background: #00ff00; }
 @media (max-width: 450px) { #band { background: #ff00ff; } }
-</style><div id="edge"></div><div id="band"></div>
+#foot { position: fixed; bottom: 0; left: 0; width: 100px; height: 20px; background: #0000ff; }
+</style><div id="edge"></div><div id="band"></div><div id="foot"></div>
 HTML
-# narrow_pixels <label> <x of the last column> <band colour> <capture args...>
+# narrow_pixels <label> <x of the last column> <y of the last row> <band colour> <capture args...>
 narrow_pixels() {
-  local label=$1 last=$2 band=$3 png rc=0 got
-  shift 3
+  local label=$1 last=$2 bottom=$3 band=$4 png rc=0 got
+  shift 4
   png="$T/real-out/$1.png"
   rm -f "$png"
   bash "$CAPTURE" "$@" --out "$T/real-out" --timeout 60 > "$T/real/cap.out" 2>&1 || rc=$?
@@ -390,11 +392,13 @@ narrow_pixels() {
   [ "$got" = '#ff0000' ] && pass "${label}: 오른쪽 끝 요소가 이미지의 오른쪽 끝에 있다" || fail "${label}: 오른쪽 끝 화소 = ${got} (기대 #ff0000)"
   got=$(python3 -I "$T/pixel.py" "$png" 0 60 2>&1 || true)
   [ "$got" = "$band" ] && pass "${label}: 미디어 쿼리가 요청한 폭으로 갈린다 (${band})" || fail "${label}: 띠 화소 = ${got} (기대 ${band})"
+  got=$(python3 -I "$T/pixel.py" "$png" 0 "$bottom" 2>&1 || true)
+  [ "$got" = '#0000ff' ] && pass "${label}: 아래에 고정한 요소가 이미지의 마지막 행에 있다" || fail "${label}: 마지막 행 화소 = ${got} (기대 #0000ff)"
 }
-narrow_pixels "real narrow ref 390x900" 389 '#ff00ff' ref "$T/narrow/index.html" --size 390x900
-narrow_pixels "real narrow ref 390x2400" 389 '#ff00ff' ref "$T/narrow/index.html" --size 390x2400
-narrow_pixels "real narrow app 390x900" 389 '#ff00ff' app --root "$T/narrow" --size 390x900
-narrow_pixels "real ref 500x900" 499 '#00ff00' ref "$T/narrow/index.html" --size 500x900
+narrow_pixels "real narrow ref 390x900" 389 899 '#ff00ff' ref "$T/narrow/index.html" --size 390x900
+narrow_pixels "real narrow ref 390x2400" 389 2399 '#ff00ff' ref "$T/narrow/index.html" --size 390x2400
+narrow_pixels "real narrow app 390x900" 389 899 '#ff00ff' app --root "$T/narrow" --size 390x900
+narrow_pixels "real ref 500x900" 499 899 '#00ff00' ref "$T/narrow/index.html" --size 500x900
 
 echo
 echo "passed=${passed} failures=${failures}"
