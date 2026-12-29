@@ -925,7 +925,7 @@ detect_case "3e 한 단" "$FU_A" "다시 $FU_A"
 check "3e: 후속이 기동됐으면 그 런을 다시 열라고 안내한다" "$(fu_out)" \
   "후속 있음/$FU_A/$FU_B/런 $FU_A 의 후속 $FU_B 가 이미 기동됐습니다. 「다시 ${FU_B}」 으로 부르세요"
 check "3e: 그 안내는 머리·판정·고지 세 줄이고 0 으로 끝난다" \
-  "$(printf '%s\n' "$OUT" | grep -c .)/$(rk_as "s-$FU_A" detect --arg "다시 $FU_A" >/dev/null; printf '%s' "$?")" "3/0"
+  "$(printf '%s\n' "$OUT" | awk 'NF { n++ } END { print n + 0 }')/$(rk_as "s-$FU_A" detect --arg "다시 $FU_A" >/dev/null; printf '%s' "$?")" "3/0"
 fu_mark "$FU_B" "$FU_Z"; fu_started "$FU_Z"
 fx_session_index "s-$FU_A" "$FU_Z"
 detect_case "3e 두 단" "$FU_A" "다시 $FU_A"
