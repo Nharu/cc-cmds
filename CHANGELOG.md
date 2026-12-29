@@ -5,6 +5,14 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.108.4] - 2026-12-30
+
+교대 사이에 런을 지켜보는 릴레이 대기가 한 바퀴마다 프로세스를 하나 더 띄우던 것을 고친다.
+
+### Fixed
+
+- 답을 기다리는 중단 기록의 상태를 읽을 때, 교대가 남긴 기록이 아니면 서브셸을 더 띄우지 않는다. 읽는 결과는 그대로다.
+
 ## [3.108.3] - 2026-12-30
 
 무인 런이 세그먼트를 머지하지 못한 채 park 하면, 그 때문에 채울 수 없게 된 종료 절을 절마다 따로 묻지 않고 근거 요청 한 건으로 묶어 묻는다. 사람은 한 번만 답하면 되고, 답하기 전에 그 세그먼트가 다시 돌기 시작하면 질문이 저절로 거둬진다.
