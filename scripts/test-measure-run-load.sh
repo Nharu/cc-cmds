@@ -18,10 +18,14 @@
 #   8. sampling — where every call of an event costs the same, playing some of
 #      them gives the figures of playing all;
 #   9. a call cut after its first round is taken up by the same call and by no
-#      other, and nothing is left to take up once the table is out.
+#      other, and nothing is left to take up once the table is out;
+#  10. a run count that cannot be measured holds `-` and leaves the figures of
+#      the others in the table, whichever comes first, and a comparison with
+#      that table reads its `-` rows as rows it does not have.
 #
 # The groups share nothing, so they run side by side. Naming groups as arguments
-# (count, divide, rev, again, never, real, sample, resume) runs only those.
+# (count, divide, rev, again, never, partial, real, sample, resume) runs only
+# those.
 
 set -uo pipefail
 
@@ -222,6 +226,7 @@ case "$1" in
   acquire) echo held > "$lease" ;;
   release) echo free > "$lease" ;;
   run)
+    if [ -e "${0%/*/*}/locks-to" ]; then read -r locks < "${0%/*/*}/locks-to"; echo "${HOSTQ_TEST_LOCK_SECS:-}" >> "$locks"; fi
     while [ "$1" != -- ]; do shift; done; shift
     mkfifo "$CC_HOSTQ_DIR/$$"; exec 9<> "$CC_HOSTQ_DIR/$$"
     while read -r held < "$lease"; [ "$held" = held ]; do read -r -t 1 _ <&9; done
@@ -243,7 +248,7 @@ measure() {
 group_count() {
   local d="$WORK/count" k rc before n
   mkdir -p "$d/trap" "$d/home/.local/state/cc-cmds/run/20000101-00000001" "$d/home/.claude-x" "$d/tmp"
-  make_tree "$d/tree"; echo "$d/calls" > "$d/tree/calls-to"
+  make_tree "$d/tree"; echo "$d/calls" > "$d/tree/calls-to"; echo "$d/locks" > "$d/tree/locks-to"
   echo kept > "$d/home/.local/state/cc-cmds/run/20000101-00000001/state"
   echo kept > "$d/home/.claude-x/settings.json"
   for n in gh launchctl osascript terminal-notifier security curl; do
@@ -273,6 +278,9 @@ group_count() {
   check "계수 — 파견은 스캔을 뺀 값" "$(cell "$d/out" 1 파견 3)" 6
   check "계수 — 스캔" "$(cell "$d/out" 1 스캔 3)" 2
   check "계수 — 대기는 한 번 재어 횟수를 곱한 값" "$(cell "$d/out" 1 대기 3)" 4
+  check "계수 — 두 회차의 대기자가 모두 늘린 잠금 상한을 받는다" "$(tr '\n' ' ' < "$d/locks")" "3600 3600 "
+  check "계수 — 머리의 잠금 상한" "$(sed -n 's/^# 큐 잠금 상한	//p' "$d/out")" 3600초
+  check "계수 — 값 없는 런 수가 없다" "$(sed -n 's/^# 값 없는 런 수	//p' "$d/out")" 없음
   check "계수 — 미분류" "$(cell "$d/out" 1 미분류 3)" 0
   # Two rounds of two counted calls. Any more were made while the run was
   # watched, and the figures above do not hold them.
@@ -399,6 +407,39 @@ group_never() {
 }
 
 # ---------------------------------------------------------------------------
+# 10. a run count without a value
+# ---------------------------------------------------------------------------
+group_partial() {
+  local d="$WORK/partial" rc a k
+  mkdir -p "$d"
+  make_tree "$d/tree"; make_tree "$d/drop"; : > "$d/drop/drop-row"
+  measure partial-after "$d/drop" --runs 1,2 & a=$!
+  measure partial-before "$d/drop" --runs 2,1; rc=$?
+  check "값 없는 런 수 — 앞에 와도 종료 3" "$rc" 3
+  [ "$rc" = 3 ] || show 1 "$WORK/partial-before/err"
+  wait "$a"; rc=$?
+  check "값 없는 런 수 — 뒤에 오면 종료 3" "$rc" 3
+  [ "$rc" = 3 ] || show 1 "$WORK/partial-after/err"
+  for k in after before; do
+    check "값 없는 런 수($k) — 1개의 훅" "$(cell "$WORK/partial-$k/out" 1 훅 3)" 4
+    check "값 없는 런 수($k) — 1개의 게이트 exec" "$(cell "$WORK/partial-$k/out" 1 '게이트 exec' 3)" 10
+    check "값 없는 런 수($k) — 2개의 열두 행은 모두 -" \
+      "$(awk -F'\t' '$1 == 2 { print $3 $4 $5 $6 }' "$WORK/partial-$k/out" | sort | uniq -c | xargs)" "12 ----"
+    check "값 없는 런 수($k) — 머리에 런 수와 종류를 적는다" \
+      "$(sed -n 's/^# 값 없는 런 수	//p' "$WORK/partial-$k/out")" "2개 프로세스 수"
+    check "값 없는 런 수($k) — 버린 회차를 센다" "$(sed -n 's/^# 버린 회차	//p' "$WORK/partial-$k/out")" 2
+    check "값 없는 런 수($k) — 이어받을 것도 작업 디렉터리도 남지 않는다" "$(ls -A "$WORK/partial-$k/tmp")" ""
+  done
+
+  measure partial-compare "$d/tree" --runs 1,2 --compare "$WORK/partial-after/out"; rc=$?
+  check "값 없는 런 수 — 그 표와 견주어도 종료 0" "$rc" 0
+  show "$rc" "$WORK/partial-compare/err"
+  check "값 없는 런 수 — 값이 있는 행은 비율을 낸다" "$(cell "$WORK/partial-compare/out" 1 훅 7)" 1.000
+  check "값 없는 런 수 — 값이 없는 행의 비율은 -" \
+    "$(cell "$WORK/partial-compare/out" 2 훅 3)$(cell "$WORK/partial-compare/out" 2 훅 7)$(cell "$WORK/partial-compare/out" 2 훅 8)" "8--"
+}
+
+# ---------------------------------------------------------------------------
 # 7. the repository's own tree
 # ---------------------------------------------------------------------------
 group_real() {
@@ -495,16 +536,16 @@ group_resume() {
   check "이어받기 — 함께 돌아도 아무것도 남지 않는다" "$(ls -A "$d/tmp")" ""
 }
 
-GROUPS_ALL="${*:-count divide rev again never real sample resume}"
-for g in $GROUPS_ALL; do "group_$g" > "$WORK/$g.result" & done
+GROUPS_ALL="${*:-count divide rev again never partial real sample resume}"
+for g in $GROUPS_ALL; do { "group_$g"; : > "$WORK/$g.ended"; } > "$WORK/$g.result" & done
 wait
 for g in $GROUPS_ALL; do cat "$WORK/$g.result"; done > "$WORK/result"
 grep '^PASS: ' "$WORK/result"
 grep -v '^PASS: ' "$WORK/result" >&2
 passed=$(grep -c '^PASS: ' "$WORK/result"); failed=$(grep -c '^FAIL: ' "$WORK/result")
-# A group that died before its first check would otherwise pass unseen.
+# The checks a group did not come to would otherwise be missing unseen.
 for g in $GROUPS_ALL; do
-  [ -s "$WORK/$g.result" ] || { printf 'FAIL: %s 묶음이 아무것도 내지 않았다\n' "$g" >&2; failed=$((failed + 1)); }
+  [ -e "$WORK/$g.ended" ] || { printf 'FAIL: %s 묶음이 끝까지 돌지 않았다\n' "$g" >&2; failed=$((failed + 1)); }
 done
 printf 'test-measure-run-load: %d passed, %d failed\n' "$passed" "$failed"
 [ "$failed" = 0 ] || exit 1
