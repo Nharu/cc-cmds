@@ -2667,7 +2667,10 @@ done <<'EOF'
 금지 절 표시|_common/approval-reflection.md|, or whose colliding binding sentence stands in one of those sections,
 방향 후보|visual/references/contract.md|**저자는 하나만 받는다.** 후보마다 새 저자 하나를 띄우고
 방향 후보|visual/references/contract.md|고르지 않은 후보의 파일과 설명은 저자에게도 검토자에게도 주지 않는다.
-방향 후보|visual/references/contract.md|사람이 `지금 디자인 시스템으로 만든다` 를 고른 때의 첫 생성도 아래 규칙을 따른다.
+방향 후보|visual/references/contract.md|사람이 `지금 디자인 시스템으로 만든다` 를 고른 때의 첫 생성과, 그 화면을 이어 하는 호출(`direction` 의 `선택 tokens.css` 가 `없음` 이 아니고 지금 `tokens.css` 의 sha256 과 다른 때)도 아래 규칙을 따른다.
+방향 후보|visual/SKILL.md|When it is back, read `system.md` once more: a usable one that appeared meanwhile goes to the two items below.
+방향 후보|visual/SKILL.md|and write `system.md` last, as below without a `**확인**` line
+방향 후보|visual/SKILL.md|an earlier call already moved the tokens; copy nothing and go on with it.
 방향 후보|visual/SKILL.md|so read its `system.md` again as Step 1.3 does, right before the copy, and go by what stands there now
 방향 후보|visual/SKILL.md|Any other usable one → overwrite nothing in `docs/visual-system/`.
 EOF
