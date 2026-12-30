@@ -1207,6 +1207,11 @@ for f in "$VU_SKILL" "$VP_SKILL"; do
   else
     bad "${f#"$PLUGIN_ROOT/skills/"} 의 장면 디렉터리" "frames 앞에 mkdir -p 가 없다"
   fi
+  if grep -qE -- 'visual-motion\.py frames <screen>.*Exit 2 is (not a downgrade but )?a wrong call' "$f"; then
+    ok "${f#"$PLUGIN_ROOT/skills/"} 가 frames 의 종료 2 를 고칠 호출 오류로 본다"
+  else
+    bad "${f#"$PLUGIN_ROOT/skills/"} 의 종료 2" "frames 의 종료 2 가 호출 오류라는 문장이 없다"
+  fi
 done
 for v in motion-spec motion-reduced motion-token motion-code motion-system; do
   if grep -qF -- "$v" "$VM_PY" && grep -qF -- "\`${v}\`" "$VM_CONTRACT"; then

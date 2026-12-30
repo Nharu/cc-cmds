@@ -1256,23 +1256,30 @@ LIBRARY = r"""(() => {
     return true;
   };
   M.stayed = () => M.here;
+  const moved = a => [...new Set(a.effect.getKeyframes().flatMap(f => Object.keys(f)))]
+    .filter(p => !["offset", "computedOffset", "easing", "composite"].includes(p));
   // Ends every animation but those of `keep`, or of these only the ones in `only`.
-  // An endless one has no end to go to, so on a kept element it is taken off.
+  // On a kept element, an endless one has no end to go to and is taken off, and
+  // one that would hold its last value over a kept one (the list is in the order
+  // they apply) lets go of it.
   M.settle = (keep, only) => {
-    const kept = keep ? all(keep) : [];
-    for (const a of document.getAnimations()) {
-      const on = !!a.effect && kept.includes(a.effect.target);
-      if (on && (!only || only.includes(id(a)))) continue;
+    const kept = keep ? all(keep) : [], live = document.getAnimations();
+    const on = a => !!a.effect && kept.includes(a.effect.target), stays = a => on(a) && (!only || only.includes(id(a)));
+    live.forEach((a, i) => {
+      if (stays(a)) return;
       seen.add(a);
-      if (!scrolled(a)) try { a.finish(); } catch (e) { if (on) a.cancel(); }
-    }
+      if (scrolled(a)) return;
+      const over = on(a) && live.slice(0, i).some(b => stays(b) && b.effect.target === a.effect.target && moved(b).some(p => moved(a).includes(p)));
+      try { if (over) a.effect.updateTiming({fill: "none"}); a.finish(); } catch (e) { if (on(a)) a.cancel(); }
+    });
     return true;
   };
+  M.meet = (one, other) => { const l = all(other); return all(one).some(el => l.includes(el)); };
   M.motions = sel => all(sel).map(el => ({drawn: (drawn.get(el) || {n: 0}).n, anims: fresh(el).map(a => {
     const t = a.effect.getComputedTiming(), k = a.effect.getKeyframes();
     // A property written with one value from the first keyframe to the last does not move.
     const still = p => p in k[0] && p in k[k.length - 1] && k.length > 1 && new Set(k.filter(f => p in f).map(f => f[p])).size === 1;
-    const props = [...new Set(k.flatMap(f => Object.keys(f)))].filter(p => !["offset", "computedOffset", "easing", "composite"].includes(p) && !still(p));
+    const props = moved(a).filter(p => !still(p));
     return {id: id(a), kind: a.constructor.name, props, scroll: scrolled(a), duration: +t.duration || 0, delay: +t.delay || 0,
       repeat: t.iterations === Infinity ? "infinite" : t.iterations, direction: t.direction, easing: t.easing,
       frames: k.map(f => ({at: f.computedOffset, easing: f.easing, transform: f.transform || "", rotate: f.rotate || ""}))};
@@ -1501,7 +1508,8 @@ class Step:
 
 
 class Job:
-    """`shares(other item)` tells whether that motion moves the same element."""
+    """`shares(other item)` tells whether that motion moves the same element. A
+    selector instead of a yes or no is looked up in the page."""
 
     def __init__(self, item, url, target, steps, shares, holes=False, scroller=None, note=""):
         self.item, self.url, self.target, self.steps = item, url, target, steps
@@ -1774,6 +1782,16 @@ def judge_values(item, page, where, elements, bad, dim, tokens, want_at=None, ke
                 bad.append(f"{round(where * 100)}% 의 {prop} {show(turn if turn is not None else have)} (명세 {show(want)})")
 
 
+def follows_size(prop, looks):
+    """Whether a move is one unchanged percentage of a size that changes."""
+    side = {"translateX": "ow", "translateY": "oh"}.get(prop)
+    if side is None:
+        return False
+    full = max(looks, key=lambda m: m[side])
+    return full[side] > 0 and not any(
+        differs(prop, measured(prop, full) / full[side] * m[side], measured(prop, m)) for m in looks)
+
+
 def judge_unnamed(job, css, looks, bad):
     """What the animated properties `css` of one element really move, over its
     measured styles `looks`, without this motion or one beside it naming it."""
@@ -1784,11 +1802,9 @@ def judge_unnamed(job, css, looks, bad):
     for prop, by in CARRIERS.items():
         if prop == "scale" or prop in named or not css & set(by):
             continue
-        # A percentage move follows the size, and a size of 0 has no angle.
-        if prop.startswith("translate") and css & {"width", "height"}:
-            continue
+        # A size of 0 has no angle.
         seen = [measured(prop, m) for m in looks if prop != "rotate" or matrix_parts(m)["scaleX"] > 0.01]
-        if any(differs(prop, seen[0], v) for v in seen[1:]):
+        if any(differs(prop, seen[0], v) for v in seen[1:]) and not follows_size(prop, looks):
             extra.append(prop)
     if extra:
         bad.append(f"명세에 없는 움직임 {', '.join(extra)}")
@@ -1914,6 +1930,8 @@ def play(browser, job, tokens, scene):
             time.sleep(0.3)
             if not page.js("motions", job.target):
                 raise Unsure("움직이는 요소를 찾지 못함")
+        near = [(i, job.shares(i)) for i in job.beside]
+        job.beside = [i for i, where in near if not isinstance(where, str) or page.js("meet", job.target, where)]
         (play_scroll if scrolls else play_timed)(page, job, tokens, bad, dim, scene)
         page.close()
         page = None
@@ -2160,8 +2178,9 @@ def cmd_compare(args):
 
         def shares(other):
             there = places.get(other["id"])
-            return one_element(screen, item, other) if there is None else \
-                (there["path"], there["target"]) == (place["path"], place["target"])
+            if there is None:
+                return one_element(screen, item, other)
+            return there["path"] == place["path"] and (there["target"] == place["target"] or there["target"])
         return Job(item, base + urllib.parse.quote(place["path"], safe="/?#=&%"), place["target"], steps, shares,
                    scroller=place.get("scroller"))
     try:

@@ -395,6 +395,8 @@ def answer(name, args):
     log.write(f"js {name} {json.dumps(args, ensure_ascii=False)}\n")
     if name in ("ready", "settle", "scene", "focus", "set", "choose"):
         return True
+    if name == "meet":
+        return args[0] == args[1]
     if name == "stayed":
         return not plan.get("gone")
     if name == "point":
@@ -678,7 +680,7 @@ check "check: python3 이 없으면 2" "$rc" "2"
 
 # --- real play ------------------------------------------------------------------
 # A runtime stand-in that fills the holes and rerenders on setState, so the DC
-# screen can be pressed without the canvas runtime. The four plays share
+# screen can be pressed without the canvas runtime. The six plays share
 # nothing and run at once.
 cat > "$WORK/dc-runtime.js" <<'EOF'
 document.addEventListener("DOMContentLoaded", () => {
@@ -773,7 +775,51 @@ div { height: 20px; width: 20px; }
 <script>document.querySelector(".card").addEventListener("animationend", () => document.querySelector(".note").classList.add("on"));</script>
 </body></html>
 EOF
-mkdir -p "$WORK/r1" "$WORK/r2" "$WORK/r3" "$WORK/r4"
+# Motions one element's other animations could hide: a notice whose way out keeps
+# its last value over its way in, a move beside a named size change, and one that
+# is only the same percentage of the changing size.
+cat > "$WORK/s/doc.over.html" <<'EOF'
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8">
+<style data-cc-tokens>:root { --color-bg: #ffffff; }</style>
+<script type="application/json" data-cc-motion>
+{"v": 1,
+ "items": [
+  {"id": "toast-in", "kind": "등장", "element": "알림", "trigger": {"on": "enter"},
+   "frames": [{"at": 0, "opacity": 0}, {"at": 100, "opacity": 1}], "duration": "200ms", "easing": "linear",
+   "reduced": {"do": "즉시"}, "why": "가"},
+  {"id": "toast-out", "kind": "퇴장", "element": "알림", "trigger": {"on": "enter", "after": "toast-in"},
+   "frames": [{"at": 0, "opacity": 1}, {"at": 100, "opacity": 0}], "duration": "200ms", "easing": "linear", "delay": "3000ms",
+   "reduced": {"do": "즉시"}, "why": "나"},
+  {"id": "unfold", "kind": "등장", "element": "목록", "trigger": {"on": "enter"},
+   "frames": [{"at": 0, "height": "20px"}, {"at": 100, "height": "100px"}], "duration": "200ms", "easing": "linear",
+   "reduced": {"do": "즉시"}, "why": "다"},
+  {"id": "swell", "kind": "등장", "element": "가운데 상자", "trigger": {"on": "enter"},
+   "frames": [{"at": 0, "height": "20px", "scaleX": 0.8}, {"at": 100, "height": "100px", "scaleX": 1}], "duration": "200ms", "easing": "linear",
+   "reduced": {"do": "즉시"}, "why": "라"}
+ ]}
+</script>
+<style>
+@keyframes in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes out { from { opacity: 1; } to { opacity: 0; } }
+@keyframes unfold { from { height: 20px; transform: translateX(300px); } to { height: 100px; transform: none; } }
+@keyframes swell { from { height: 20px; transform: translateY(-50%) scaleX(0.8); } to { height: 100px; transform: translateY(-50%); } }
+div { width: 20px; height: 20px; }
+.toast { animation: in 200ms linear, out 200ms linear 3s forwards; }
+.list { animation: unfold 200ms linear; }
+.box { animation: swell 200ms linear; }
+@media (prefers-reduced-motion: reduce) { .toast, .list, .box { animation: none; } }
+</style></head><body>
+<div class="toast" data-motion="toast-in toast-out"></div>
+<div class="list" data-motion="unfold"></div>
+<div class="box" data-motion="swell"></div>
+</body></html>
+EOF
+# The chain screen as a build whose map names one element by two selectors.
+mkdir -p "$WORK/chain"
+cp "$WORK/s/doc.chain.html" "$WORK/chain/index.html"
+printf '%s\n' '{"v": 1, "items": {"logo-in": {"path": "/", "target": ".logo"}, "logo-turn": {"path": "/", "target": "body > .logo"}}}' > "$WORK/chain-map.json"
+mkdir -p "$WORK/r1" "$WORK/r2" "$WORK/r3" "$WORK/r4" "$WORK/r5" "$WORK/r6"
 "$MOTION" frames "$DC" --runtime "$WORK/dc-runtime.js" --out "$WORK/r1" --size 800x600 > "$WORK/r1.txt" 2>&1 &
 p1=$!
 "$MOTION" frames "$PLAIN" --out "$WORK/r2" --size 800x600 > "$WORK/r2.txt" 2>&1 &
@@ -782,7 +828,13 @@ p2=$!
 p3=$!
 "$MOTION" frames "$WORK/s/doc.chain.html" --out "$WORK/r4" --size 800x600 > "$WORK/r4.txt" 2>&1 &
 p4=$!
+"$MOTION" frames "$WORK/s/doc.over.html" --out "$WORK/r5" --size 800x600 > "$WORK/r5.txt" 2>&1 &
+p5=$!
+"$MOTION" compare "$WORK/s/doc.chain.html" --root "$WORK/chain" --map "$WORK/chain-map.json" --out "$WORK/r6" --size 800x600 > "$WORK/r6.txt" 2>&1 &
+p6=$!
 r4=0; wait "$p4" || r4=$?
+r5=0; wait "$p5" || r5=$?
+r6=0; wait "$p6" || r6=$?
 r1=0; wait "$p1" || r1=$?
 r2=0; wait "$p2" || r2=$?
 r3=0; wait "$p3" || r3=$?
@@ -803,6 +855,13 @@ else
   check "real: 앞선 모션과 함께 시작하는 모션도 제 것만 가려 잰다" "$r4 $(verdicts)" "0 card-in=일치 card-pulse=일치 ring=일치 note-in=일치 logo-in=일치 logo-turn=일치 stray=어긋남 "
   check "real: 명세에 없는 확대만 이름을 댄다" "$(awk -F'\t' '$3 == "stray" { print $5 }' "$WORK/out.txt")" '명세에 없는 움직임 scaleX, scaleY'
   [[ "$(verdicts)" == *어긋남*어긋남* || "$(verdicts)" == *못함* || "$r4" != 0 ]] && cat "$WORK/r4.txt" >&2
+  cp "$WORK/r5.txt" "$WORK/out.txt"
+  check "real: 끝 값을 붙드는 다른 모션과 크기를 따르는 이동을 가려 잰다" "$r5 $(verdicts)" "0 toast-in=일치 toast-out=일치 unfold=어긋남 swell=일치 "
+  check "real: 크기와 함께 일어난 명세 없는 이동도 이름을 댄다" "$(awk -F'\t' '$3 == "unfold" { print $5 }' "$WORK/out.txt")" '명세에 없는 움직임 translateX'
+  [[ "$(verdicts)" == *어긋남*어긋남* || "$(verdicts)" == *못함* || "$r5" != 0 ]] && cat "$WORK/r5.txt" >&2
+  cp "$WORK/r6.txt" "$WORK/out.txt"
+  check "real: 맵의 두 선택자가 고른 한 요소를 알아본다" "$r6 $(verdicts)" "0 card-in=확인 못함 card-pulse=확인 못함 ring=확인 못함 note-in=확인 못함 logo-in=일치 logo-turn=일치 stray=확인 못함 "
+  [[ "$(verdicts)" == *어긋남* || "$r6" != 0 ]] && cat "$WORK/r6.txt" >&2
 fi
 
 echo
