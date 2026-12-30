@@ -5,6 +5,16 @@ All notable changes to cc-cmds are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.111.3] - 2026-12-30
+
+이름으로 프로세스를 종료하는 명령(`pkill`, `killall`, `pgrep` 결과를 넘긴 `kill`)을 실행하기 전에 검사합니다. 옵션을 패턴 뒤에 둔 명령은 macOS 에서 사용자의 프로세스 대부분을 종료할 수 있어 항상 거부하고, 고친 명령을 알려 줍니다. 다른 Claude 세션이나 무인 런이 함께 걸리는 명령도 거부합니다.
+
+### Fixed
+
+- **옵션 순서가 어긋난 종료 명령을 거부** — `pkill -f <패턴> -u $USER -n` 처럼 첫 패턴 뒤에 옵션이 오면 macOS 와 Linux 모두에서 거부하고, 옵션을 앞으로 옮긴 명령을 이유문에 적습니다.
+- **남의 프로세스가 걸리는 종료 명령을 거부** — 명령에 걸리는 프로세스를 먼저 찾아, 다른 Claude 세션, 무인 런, 다른 세션이 띄운 프로세스, launchd 에이전트가 있으면 거부합니다. 자기 세션의 프로세스가 함께 걸렸으면 그것만 끄는 `kill <pid>` 를 알려 줍니다.
+- **평소 정리 명령은 그대로 통과** — 자기 세션의 프로세스나 주인을 알 수 없는 프로세스만 걸리는 명령과 pid 를 직접 적은 `kill` 은 막지 않습니다. 대화형 세션과 무인 스테이지에 똑같이 적용됩니다.
+
 ## [3.111.2] - 2026-12-30
 
 여러 런이 함께 돌 때 감시·스캔·파견·큐 대기가 바뀐 것이 없어도 되풀이하던 일을 줄였습니다. 베이스 브랜치 관측은 런마다 따로 돌지 않고 관측 데몬이 호스트에서 한 주기에 한 번만 시킵니다.
