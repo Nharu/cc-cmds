@@ -18481,13 +18481,14 @@ gate_chain_approval_answered() {
   #
   # THE LAST ANSWER COUNTS, AND AN APPROVAL SETTLES NOTHING. Over a sidecar of
   # per-screen lines each screen keeps the last verdict any of these rows gave
-  # it, and one other than `승인` settles the screen. Otherwise each copy keeps
-  # its last answer, and one that is no approval settles the class of the copy:
-  # its step's, or for a copy whose file is gone the one its name or the option
-  # tells, both when neither does. An answer to a copy of another class settles
-  # nothing. An approval given again to a copy leaves the approval it was made
-  # of to be found where it was given.
-  local sdir="$1" sledger="$2" skey="$3" doc="$4" open="$5" row f n rec sv opt step got cls verdicts='' copies=''
+  # it, and one other than `승인` settles the screen. The field of an `옛 코멘트
+  # 없이 수정` answer names no screen the record asked about, so those count as
+  # sent back too. Otherwise each copy keeps its last answer, and one that is no
+  # approval settles the class of the copy: its step's, or for a copy whose file
+  # is gone the one its name or the option tells, both when neither does. An
+  # answer to a copy of another class settles nothing. An approval given again
+  # to a copy leaves the approval it was made of to be found where it was given.
+  local sdir="$1" sledger="$2" skey="$3" doc="$4" open="$5" row f n id rec sv opt step got cls verdicts='' copies=''
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     f=$(gate_row_field "$row" '중단 기록'); f=${f##*/}
@@ -18507,13 +18508,18 @@ gate_chain_approval_answered() {
       esac
     fi
     sv=$(gate_row_field "$row" '화면 판정' | tr -d ' \t')
+    opt=$(gate_row_field "$row" '선택지')
     got=''
     if [ "$open" != "-" ] && { [ -n "$sv" ] || [ "$step" = '시각-판정' ]; }; then
       got=$(DOC="$doc" visual_row_screen_verdicts "$row" "$rec")
+      if [ "$opt" = '옛 코멘트 없이 수정' ]; then
+        for id in $(DOC="$doc" visual_record_screens "$rec"); do
+          got="$id 수정 요청"$'\n'"$got"
+        done
+      fi
       [ -z "$got" ] || verdicts="$verdicts$got"$'\n'
     fi
     case "$n" in ''|*[!0-9]*) ;; *) continue ;; esac
-    opt=$(gate_row_field "$row" '선택지')
     cls=''
     if [ -n "$got" ]; then :
     elif [ -n "$sv" ]; then

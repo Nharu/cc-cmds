@@ -22393,6 +22393,17 @@ check "15vs: 들여온 사본에 화면 하나를 거부했으면 그 화면만 
 vs15_ans "$vs15_b" "approved-$vs15_a6-v" '화면별 판정' 'home:승인,detail:승인'
 check "15vs: 들여온 사본의 화면을 거부한 뒤 다시 승인하면 앞 런의 승인을 들인다" \
   "$(vs15_lin "$vs15_b")" "$vs15_sv:detail,home,$vs15_sd"
+vs15_b='20260401-1b000037'
+vs15_mid "$vs15_b" "$vs15_a6"
+vs15_rec "$vs15_b" "chained-$vs15_a6" '시각-판정 — 화면 하나' '**대상 화면**: home'
+check "15vs 픽스처: 답하지 않은 사본은 두 화면의 승인을 막지 않는다 (아래가 공허하지 않다)" \
+  "$(vs15_lin "$vs15_b")" "$vs15_sv:detail,home,$vs15_sd"
+vs15_ans "$vs15_b" "chained-$vs15_a6" '옛 코멘트 없이 수정'
+check "15vs: 들여온 사본에 옛 코멘트 없이 수정 을 답했으면 그 사본이 물은 화면만 들이지 않는다" \
+  "$(vs15_lin "$vs15_b")" "$vs15_sv:detail,$vs15_sd"
+vs15_ans "$vs15_b" "chained-$vs15_a6" '옛 코멘트 없이 수정' 'detail:수정 요청'
+check "15vs: 그 답에 다른 화면의 수정 요청이 실렸으면 물은 화면과 그 화면을 모두 들이지 않는다" \
+  "$(vs15_lin "$vs15_b")" "$vs15_sd"
 vs15_b='20260401-1b000036'
 vs15_mid "$vs15_b" "$vs15_a6"
 vs15_rec "$vs15_b" 3 '시각-판정 — 화면 하나' '**대상 화면**: home'
