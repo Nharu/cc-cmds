@@ -218,9 +218,10 @@ check "S7 상한을 넘으면 스테이지 값 블록 뒤에 생략 한 줄만 �
 # --- S8 the review lead's [cc-lead-read] block -------------------------------
 # The same directory with the review lead's phases: the block names that lead,
 # takes the section ranges from its SKILL.md (its fix record, lead-fix and
-# re-check sections besides the steps) and carries its own recovery rule.
+# re-check sections besides the steps, and the `#### ` part of Step 4 by
+# itself) and carries its own recovery rule.
 REVIEW_SKILL="$repo_root/plugins/cc-cmds/skills/review-unattended/SKILL.md"
-review_heads='^(### Step|## The fix record and its path|## Lead-fix mode|## Re-check of the cap cycle)'
+review_heads='^(### Step|#### Lead reproduction run and the refusal and check table$|## The fix record and its path|## Lead-fix mode|## Re-check of the cap cycle)'
 reset_bundle
 i=1
 while [ "$i" -le 4 ]; do
@@ -233,7 +234,7 @@ piece 재진입.md review-unattended 재진입 1 2
 piece 재진입-2.md review-unattended 재진입 2 2
 piece 합성.md review-unattended 합성 1 2
 piece 합성-2.md review-unattended 합성 2 2
-for t in P0재현 재확인 복구 리드수정 정지기록; do
+for t in P0재현 재확인 복구 리드수정 정지기록 무응답 델타 비PR P1항목 집계밖 저장 정리; do
   piece "트리거-$t.md" review-unattended "트리거:$t" 1 1
 done
 piece 구성원공용.md review-unattended 구성원공용 1 1
@@ -244,6 +245,9 @@ check "S8 스테이지 값 블록이 그대로 앞에 있다" "${ctx:0:${#plain_
 lead_part="${ctx:${#plain_ctx}}"
 has "S8 블록이 리뷰 리드의 것이다" "$(printf '%s\n' "$lead_part" | sed -n '2p')" "[cc-lead-read] 리뷰 리드 번들 조각"
 hasnt "S8 보통 크기의 블록은 출력 상한 안이다" "$lead_part" "생략 — 출력 상한"
+ctx_bytes=$(printf '%s' "$ctx" | LC_ALL=C wc -c | tr -d ' ')
+check "S8 모든 트리거를 넣은 출력이 9,000 바이트 이하다($ctx_bytes)" \
+  "$([ "$ctx_bytes" -le 9000 ] && echo 예 || echo 아니오)" "예"
 check "S8 파견전 줄이 part 순서다" "$(printf '%s\n' "$lead_part" | grep -E '^파견전: ')" \
   "파견전: $bundle/파견전.md, $bundle/파견전-2.md, $bundle/파견전-3.md, $bundle/파견전-4.md"
 check "S8 구성원공용 줄이 있다" "$(printf '%s\n' "$lead_part" | grep -E '^구성원공용: ')" \
@@ -252,9 +256,11 @@ ranges=$(printf '%s\n' "$lead_part" | grep -E '^SKILL.md 섹션 줄 범위: ' | 
 bad_range=""; nheads=0
 while IFS= read -r hl; do
   n="${hl%%:*}"; h="${hl#*:}"; nheads=$((nheads + 1))
-  e=$(LC_ALL=C awk -v s="$n" '
+  # Step 4 also ends at a `#### ` heading; the other steps keep theirs inside.
+  case "$h" in "### Step 4: "*|"#### "*) sub4=1 ;; *) sub4=0 ;; esac
+  e=$(LC_ALL=C awk -v s="$n" -v sub4="$sub4" '
     /^(```|~~~)/ { f = !f; next }
-    !f && NR > s && /^##(#)? / { print NR - 1; d = 1; exit }
+    !f && NR > s && (/^##(#)? / || (sub4 && /^#### /)) { print NR - 1; d = 1; exit }
     END { if (!d) print NR }' "$REVIEW_SKILL")
   case "; $ranges; " in
     *"; $h=$n-$e; "*) ;;
@@ -264,6 +270,8 @@ done < <(grep -n -E "$review_heads" "$REVIEW_SKILL")
 check "S8 범위의 시작과 끝이 실제 표제와 맞는다" "$bad_range" ""
 check "S8 스텝 밖 세 섹션이 범위 줄에 있다" \
   "$(printf '%s' "$ranges" | awk -F '; ' '{ for (i = 1; i <= NF; i++) if ($i ~ /^## /) c++; print c + 0 }')" "3"
+check "S8 Step 4 의 재현 실행 부분이 제 범위를 하나 가진다" \
+  "$(printf '%s' "$ranges" | awk -F '; ' '{ for (i = 1; i <= NF; i++) if ($i ~ /^#### /) c++; print c + 0 }')" "1"
 check "S8 범위 수가 표제 수와 같다" \
   "$(printf '%s' "$ranges" | awk '{ print gsub(/=[0-9]+-[0-9]+(; |$)/, "") }')" "$nheads"
 # The rule is the SKILL.md's own pointer sentence up to its no-block clause,

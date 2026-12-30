@@ -2987,6 +2987,30 @@ printf -- '- `종료 절` | id=C2 | 상태=미충족 | 근거=시험 | prev=x\n'
 shw_seed clause-C2 '종료 절 근거' clause-C2
 check "보증 행 앞의 종료 절 행은 그 뒤 요청을 닫지 않는다" "$(shw_lines)" "1"
 
+# 묶은 근거 요청은 묶인 절이 모두 정산되거나 그 세그먼트가 재개되면 대기 기록이 아니다.
+shw_group() {
+  # shw_group <묶인 절> <park 세그먼트> — the clause request `shw_seed` wrote, as
+  # one that asks about several clauses of a parked segment.
+  sed "s/ | 자리=종료 절 근거 | / | 자리=종료 절 근거 | 묶인 절=$1 | park 세그먼트=$2 | /" "$LG" > "$LG.t" && mv "$LG.t" "$LG"
+}
+fresh
+printf -- '- `segment` | id=S1 | 상태=park\n' > "$LG"
+shw_seed clause-C1 '종료 절 근거' clause-C1
+shw_group C1,C2 S1
+printf -- '- `종료 절` | id=C1 | 상태=불가능 | 근거=시험 | prev=x\n' >> "$LG"
+check "묶인 절 하나만 정산된 요청은 아직 대기 기록이다" "$(shw_lines)" "1"
+printf -- '- `종료 절` | id=C2 | 상태=불가능 | 근거=시험 | prev=x\n' >> "$LG"
+check "묶인 절이 모두 정산된 요청은 대기 기록이 아니다" "$(shw_lines)" "0"
+
+fresh
+printf -- '- `segment` | id=S1 | 상태=park\n' > "$LG"
+shw_seed clause-C1 '종료 절 근거' clause-C1
+shw_group C1,C2 S1
+printf -- '- `segment` | id=S1 | PR=7 | prev=x\n' >> "$LG"
+check "상태 없는 segment 행 뒤에도 묶은 요청은 대기 기록이다" "$(shw_lines)" "1"
+printf -- '- `segment` | id=S1 | 상태=실행중 | prev=x\n' >> "$LG"
+check "세그먼트가 재개된 요청은 대기 기록이 아니다" "$(shw_lines)" "0"
+
 # 잡힌 세그먼트는 보증 행의 의존 세그먼트 목록이다. 목록이 잘렸고 cone 파일이 그
 # 수와 맞지 않으면 앵커 하나만 잡는다.
 fresh

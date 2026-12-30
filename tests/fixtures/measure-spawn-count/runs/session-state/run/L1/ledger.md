@@ -1,0 +1,3 @@
+- `segment` | id=S1 | 상태=실행중 | 워크트리=@ROOT@/state/cc-cmds/run/L1 | prev=@PREV@
+- `handoff` | 교대=1 | 사유=대기 | CI 대기=- | 리셋 대기=- | master 대기=- | 확인 대기=- | 재검사 대기=- | prev=@PREV@
+- `계정 이전` | 교대=1 | 증거=사용량 | 결과=대기 | 레인=- | 계정=- | 재개 시각=2099-01-01T00:00:00Z | prev=@PREV@

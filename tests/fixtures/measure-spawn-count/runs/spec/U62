@@ -1,0 +1,15 @@
+# Both screens of a session whose run waits for an account, their facts
+# computed again.
+include	spec-part/session
+fixture	copy	session-state/index/L1 state/cc-cmds/session
+fixture	copy	session-state/run/L1 state/cc-cmds/run/L1
+fixture	chain	state/cc-cmds/run/L1/ledger.md L1
+argv	sl	@ROOT@/screens/facts.sh
+argv	sl	CC_SL_FACTS_OUT
+argv	sl	@ORCH@/statusline.sh
+argv	pane	@ROOT@/screens/facts.sh
+argv	pane	CC_PANE_FACTS_OUT
+argv	pane	@ORCH@/run-pane.sh
+argv	pane	SID1
+stop	expect	sl cc-sl-facts 1
+stop	expect	pane cc-pane-facts 1
