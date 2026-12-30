@@ -61111,7 +61111,7 @@ fi
 
 # ---------------------------------------------------------------------------
 # 68. 기록 구간 메모 — 워밍 구간 안의 행 읽기는 원장을 다시 읽은 것과 바이트까지 같다
-# --- section: 68 | group: base | covers: snapshot | anchors: 68: 워밍 구간 안의 행 읽기가 원장 grep 과 바이트까지 같다, 68: 워밍된 종류의 읽기는 grep 을 띄우지 않는다, 68: 워밍 함수가 반환하면 메모가 사라지고 같은 셸의 다음 읽기가 새 행을 보인다, 68: 환경으로 주입한 메모 이름은 원장 읽기를 가리지 못한다 ---
+# --- section: 68 | group: base | covers: snapshot | anchors: 68: 워밍 구간 안의 행 읽기가 원장 grep 과 바이트까지 같다, 68: 워밍된 종류의 읽기는 grep 을 띄우지 않는다, 68: 워밍 함수가 반환하면 메모가 사라지고 같은 셸의 다음 읽기가 새 행을 보인다, 68: 환경으로 주입한 메모 이름은 원장 읽기를 가리지 못한다, 68: 호출 전체 구역의 읽기가 원장 grep 과 바이트까지 같다 ---
 #
 # 집계 리더 셋(진행 벡터, 답변된 판단 목록, 미이행 리뷰 의무 목록)은 맨 위에서
 # 자기가 읽을 행 종류를 한 번씩 grep 해 지역 메모에 담고, 그 아래의 `gate_rows` 는
@@ -61275,6 +61275,74 @@ case "$mode" in
     if [ "$(LEDGER="$1" lit segment | od -c)" = "$(lit segment | od -c)" ]; then d=AB-same; else d=AB-differ; fi
     printf '%s %s\n' "$s" "$d"
     ;;
+  call)
+    # call <원장> <런 디렉터리> <스텁 디렉터리> <기록 파일> <종류>… — 호출 전체 구역
+    # 안의 읽기를 원장 grep 과 종류마다 비교하고, 구역을 연 뒤에 뜬 grep 의 수를 낸다.
+    # 읽기는 서브셸에서 한다 — 게이트의 읽기 대부분이 명령 치환 안에 있다.
+    LEDGER="$1"; RUN_DIR="$2"; stub="$3"; log="$4"; shift 4; KINDS=("$@")
+    run_ledger_gen_bump
+    i=0
+    for k in "${KINDS[@]}"; do lit "$k" > "$OUT/ref.$i"; i=$((i + 1)); done
+    body() {
+      local i=0 k v
+      PATH="$stub:$PATH"
+      : > "$log"
+      for k in "${KINDS[@]}"; do
+        ( gate_rows "$k" ) > "$OUT/zone.$i"
+        gate_rows_into v "$k"
+        [ -z "$v" ] || printf '%s\n' "$v"
+        i=$((i + 1))
+      done > "$OUT/into"
+      printf 'on=%s grep=%s\n' "$GATE_ZONE_ON" "$(wc -l < "$log" | tr -d ' ')"
+    }
+    call_zone() {
+      local GATE_ZONE_ON GATE_ZONE_LEDGER GATE_ZONE_GEN GATE_ZONE_N GATE_ZONE_KINDS GATE_ZONE_ROWS
+      gate_ledger_zone_open
+      "$@"
+    }
+    call_zone body
+    i=0
+    for k in "${KINDS[@]}"; do
+      if cmp -s "$OUT/ref.$i" "$OUT/zone.$i"; then printf 'same %s\n' "$k"
+      else printf 'DIFF %s — ref=%s / zone=%s\n' "$k" "$(od -c < "$OUT/ref.$i" | tr '\n' ' ')" "$(od -c < "$OUT/zone.$i" | tr '\n' ' ')"; fi
+      cat "$OUT/ref.$i" >> "$OUT/refs"
+      i=$((i + 1))
+    done
+    if cmp -s "$OUT/refs" "$OUT/into"; then printf 'into=same\n'; else printf 'into=DIFF\n'; fi
+    ;;
+  callmove)
+    # callmove <원장> <런 디렉터리> — 구역이 열린 동안 붙은 행: 세대를 움직이지 않은
+    # 행은 구역이 답하지 않고, 움직인 다음 읽기는 두 행을 모두 답한다
+    LEDGER="$1"; RUN_DIR="$2"
+    run_ledger_gen_bump
+    body() {
+      local GATE_ZONE_ON GATE_ZONE_LEDGER GATE_ZONE_GEN GATE_ZONE_N GATE_ZONE_KINDS GATE_ZONE_ROWS
+      gate_ledger_zone_open
+      printf 'open=%s ' "$(gate_rows cycle | grep -c 'id=Z')"
+      printf -- '- `cycle` | id=Z1 | prev=x\n' >> "$LEDGER"
+      printf 'still=%s ' "$(gate_rows cycle | grep -c 'id=Z')"
+      printf -- '- `cycle` | id=Z2 | prev=x\n' >> "$LEDGER"
+      run_ledger_gen_bump
+      printf 'moved=%s ' "$(gate_rows cycle | grep -c 'id=Z')"
+    }
+    body
+    printf 'after=%s\n' "$(gate_rows cycle | grep -c 'id=Z')"
+    ;;
+  lines)
+    # lines — 줄 고르기 헬퍼 둘을 같은 뜻의 파이프라인과 비교한다
+    nl=$'\n'; n=0
+    for t in "" "a" "a${nl}b" "a${nl}${nl}b${nl}" "x 1${nl}y${nl}x 2${nl}z" "${nl}${nl}" " lead\\n${nl}x*"; do
+      for c in 1 2 40; do
+        gate_tail_lines_into v "$c" "$t"
+        [ "$v" = "$(printf '%s\n' "$t" | tail -"$c")" ] || printf 'DIFF tail %s [%s]\n' "$c" "$t"
+        n=$((n + 1))
+      done
+      gate_last_line_with_into v 'x' "$t"
+      [ "$v" = "$(printf '%s\n' "$t" | grep '^x' | tail -1)" ] || printf 'DIFF last [%s]\n' "$t"
+      n=$((n + 1))
+    done
+    printf 'n=%s\n' "$n"
+    ;;
 esac
 PROBE
 m68() { bash "$M68_PROBE" "$GATE" "$@" 2>&1; }
@@ -61372,6 +61440,35 @@ check "68: 환경으로 주입한 메모 이름은 원장 읽기를 가리지 �
      GATE_ROWS_MEMO_ROWS='- `segment` | id=FAKE | 상태=실행중' m68 inject "$M68_L")" "pre=1 fake=0 same=yes"
 check "68: 구간 도중 원장 경로가 바뀌면 메모가 아니라 새 경로를 읽는다" \
   "$(m68 switch "$M68_L" "$M68/ledger-b.md")" "same AB-differ"
+
+# 호출 전체 구역. 원장을 awk 한 번으로 모든 종류를 읽어 두고 그 뒤의 읽기에 답한다.
+# UTF-8 이 아닌 바이트, 줄 끝 CR, 끝 개행 없음을 한 원장에 두고, 한 번에 읽을 수 없는
+# 바이트(036)가 든 원장은 종류마다 grep 으로 읽는 길로 같은 답을 내는지 따로 본다.
+{ cat "$M68_L"
+  printf -- '- `segment` | id=B1 | 근거=\377\376 | prev=x\n'
+  printf -- '- `segment` | id=B2 | 근거=cr\r\n'
+  printf -- '- `cycle` | id=B3 | 근거=* ? [a] \\n | prev=x'; } > "$M68/ledger-bytes.md"
+{ cat "$M68_L"; printf -- '- `segment` | id=B4 | 근거=\036 | prev=x\n'; } > "$M68/ledger-rs.md"
+m68_call() {
+  # m68_call <라벨> <원장> <구역 안의 grep 수>
+  local out
+  out=$(m68 call "$2" "$M68/run" "$M68/stub-n" "$M68/hits.log" "${M68_KINDS[@]}")
+  check "$1" "$(printf '%s\n' "$out" | grep -c '^same ' || true)" "${#M68_KINDS[@]}"
+  check "$1 (어긋난 종류 없음)" \
+    "$(printf '%s\n' "$out" | { grep -v '^same ' || true; } | tr '\n' ' ')" "on=1 grep=$3 into=same "
+}
+# 메타 문자를 가진 종류 둘만 grep 이 읽는다. 첫 읽기는 서브셸 안이라 남지 않고, 그 뒤의
+# `gate_rows_into` 가 한 번 더 읽는다.
+m68_call "68: 호출 전체 구역의 읽기가 원장 grep 과 바이트까지 같다" "$M68_L" 4
+m68_call "68: 끝 개행 없는 원장에서도 호출 전체 구역의 읽기가 같다" "$M68/ledger-noeol.md" 4
+m68_call "68: 빈 원장에서 호출 전체 구역의 읽기가 같다" "$M68/empty.md" 4
+m68_call "68: UTF-8 이 아닌 바이트와 CR 이 든 행도 호출 전체 구역이 그대로 답한다" "$M68/ledger-bytes.md" 4
+m68_call "68: 한 번에 읽을 수 없는 원장은 종류마다 grep 으로 읽어 같은 답을 낸다" \
+  "$M68/ledger-rs.md" "$((2 * ${#M68_KINDS[@]}))"
+cp "$M68_L" "$M68/ledger-z.md"
+check "68: 구역은 세대가 움직인 뒤의 읽기에서 새 행을 답하고 함수가 끝나면 사라진다" \
+  "$(m68 callmove "$M68/ledger-z.md" "$M68/run")" "open=0 still=0 moved=2 after=2"
+check "68: 줄 고르기 헬퍼는 tail·grep 파이프라인과 같은 답을 낸다" "$(m68 lines)" "n=28"
 
 # ---------------------------------------------------------------------------
 # 71. 정체 라벨 — cycle 팔의 호출자 키 거부, stalls 의 루트·자리, 라벨이 답을 바꾸지 않음
