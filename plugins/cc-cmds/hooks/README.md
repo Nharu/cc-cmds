@@ -1131,14 +1131,19 @@ first piece in name order, and the other lead's pieces are left out:
   heading line to the line before the next `## ` or `### ` heading, or to the
   end of the file; for the review lead also one per heading that starts with
   `## The fix record and its path`, `## Lead-fix mode` or
-  `## Re-check of the cap cycle`;
+  `## Re-check of the cap cycle`, and one for the `#### ` heading inside its
+  `### Step 4`, whose range starts there and closes Step 4's own, so a
+  compacted lead Reads that part only when there is a P0 candidate;
 - one line `복구 규칙: …`, the lead's compaction sentence up to where it says
   what to do with no block (`; when there is no` for the discuss lead,
   ` When there is no` for the review lead), with `this file's` read as
   `the <lead> SKILL.md's`; for the review lead the SKILL.md paragraph on the
   dispatches that spawn no review team (`--lead-fix`, `--recover`) follows
   after one space, verbatim, so they do not wait for a round 1 that never
-  comes and read the `파견전` pieces again.
+  comes and read the `파견전` pieces again. The review lead's sentence names
+  the pieces by what the lead is doing: `재진입` while witnesses are coming in,
+  `라운드2+` when it judges them, sends a later round or judges convergence,
+  `합성` in synthesis, `트리거:정리` once the report is saved.
 
 A broken or unreadable header, a SKILL.md the hook cannot read, or a bundle
 with no piece of either lead (the solo or audit lead's) adds nothing, so the output

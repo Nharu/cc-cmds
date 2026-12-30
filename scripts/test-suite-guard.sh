@@ -412,11 +412,12 @@ hasnt "T14: 보유자 0 으로 적지 않는다" "$W/t14.err" "표지 보유자 
 # --- T16: CC_JOB_BUDGET_S equals the job's timeout-minutes x 60 -------------
 # `timeout-minutes` cannot read `env`, so the two are tied here. The arming line
 # (scripts/ci-step-guard.sh) reads the budget; the ceiling is the job's own.
+# Every macOS job is held to it, and the list of them is read from the workflow.
 budget_ok() {
-  # budget_ok <workflow> — 0 equal, 1 different, 2 unreadable.
+  # budget_ok <workflow> <job> — 0 equal, 1 different, 2 unreadable.
   local tm b
-  tm=$(yq '.jobs."lint-and-test-macos"."timeout-minutes"' "$1" 2>/dev/null) || return 2
-  b=$(yq '.jobs."lint-and-test-macos".env.CC_JOB_BUDGET_S' "$1" 2>/dev/null) || return 2
+  tm=$(yq ".jobs.\"$2\".\"timeout-minutes\"" "$1" 2>/dev/null) || return 2
+  b=$(yq ".jobs.\"$2\".env.CC_JOB_BUDGET_S" "$1" 2>/dev/null) || return 2
   case "$tm" in ''|*[!0-9]*) return 2 ;; esac
   case "$b" in ''|*[!0-9]*) return 2 ;; esac
   [ "$b" -eq $((tm * 60)) ]
@@ -424,28 +425,34 @@ budget_ok() {
 if ! command -v yq >/dev/null 2>&1; then
   bad "T16: yq 가 없어 워크플로를 읽을 수 없다"
 else
-  budget_ok "$WF"
-  check "T16: CC_JOB_BUDGET_S 가 잡 수준 timeout-minutes x 60 과 같다" "$?" "0"
+  t16_jobs=$(yq '.jobs | to_entries | .[] | select(.value."runs-on" == "macos-latest") | .key' "$WF" 2>/dev/null)
+  check "T16: 워크플로의 macOS 잡은 둘이다" "$(printf '%s\n' "$t16_jobs" | tr '\n' ' ')" \
+    "lint-and-test-macos test-run-macos "
 
   sed -E "s/^(      CC_JOB_BUDGET_S: *'?)[0-9]+/\\19999/" "$WF" >"$W/t16-budget.yml"
-  if cmp -s "$WF" "$W/t16-budget.yml"; then
-    bad "T16: 예산만 바꾼 사본을 만들지 못했다"
-  else
-    budget_ok "$W/t16-budget.yml"
-    check "T16: 예산만 바꾼 사본은 실패한다" "$?" "1"
-  fi
-
   sed -E 's/^(    timeout-minutes: *)[0-9]+/\1999/' "$WF" >"$W/t16-ceiling.yml"
-  if cmp -s "$WF" "$W/t16-ceiling.yml"; then
-    bad "T16: 상한만 바꾼 사본을 만들지 못했다"
-  else
-    budget_ok "$W/t16-ceiling.yml"
-    check "T16: 상한만 바꾼 사본은 실패한다" "$?" "1"
-  fi
+  for t16_j in $t16_jobs; do
+    budget_ok "$WF" "$t16_j"
+    check "T16: $t16_j 의 CC_JOB_BUDGET_S 가 잡 수준 timeout-minutes x 60 과 같다" "$?" "0"
 
-  check "T16: darwin 단계의 첫 줄이 무장 줄이다" \
-    "$(yq '.jobs."lint-and-test-macos".steps[] | select(.name == "Run darwin-only tests") | .run' "$WF" | sed -n 1p)" \
-    ". scripts/ci-step-guard.sh"
+    if cmp -s "$WF" "$W/t16-budget.yml"; then
+      bad "T16: $t16_j — 예산만 바꾼 사본을 만들지 못했다"
+    else
+      budget_ok "$W/t16-budget.yml" "$t16_j"
+      check "T16: $t16_j 의 예산만 바꾼 사본은 실패한다" "$?" "1"
+    fi
+
+    if cmp -s "$WF" "$W/t16-ceiling.yml"; then
+      bad "T16: $t16_j — 상한만 바꾼 사본을 만들지 못했다"
+    else
+      budget_ok "$W/t16-ceiling.yml" "$t16_j"
+      check "T16: $t16_j 의 상한만 바꾼 사본은 실패한다" "$?" "1"
+    fi
+
+    check "T16: $t16_j 의 darwin 단계 첫 줄이 무장 줄이다" \
+      "$(yq ".jobs.\"$t16_j\".steps[] | select(.name == \"Run darwin-only tests\") | .run" "$WF" | sed -n 1p)" \
+      ". scripts/ci-step-guard.sh"
+  done
 fi
 
 # --- T17: INT and TERM to the wrapper ---------------------------------------

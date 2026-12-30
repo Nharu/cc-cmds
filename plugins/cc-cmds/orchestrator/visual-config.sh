@@ -178,12 +178,27 @@
 #                      the sidecar cannot be changed the added line stays and
 #                      the exit code is 3. Refused inside a run, except in the
 #                      visual publish stage (below).
-#   snapshot [--part models|bans]
+#   snapshot [--part models|bans|refs]
 #                      the unattended copy: find the run's interview record by
 #                      path convention, check it against the manifest's
 #                      `사전 인가` row (same file AND same sha256), then print
 #                      the model and ban sub-blocks of its `## 시각 방향`. Any
 #                      mismatch exits 1 with the reason.
+#                      `--part refs` prints the `### 레퍼런스` sub-block instead,
+#                      three lines per item: `- <n> | <종류> | <상태> | <absolute
+#                      path or -> | <원본>` and the two point lines. The state is
+#                      `사용`, `글로만(이미지 없음)`, `글로만(파일 없음)` or
+#                      `글로만(sha256 다름)`; none of them is a failure. A record
+#                      without the block prints `없음`, a block outside the form
+#                      is a mismatch. The form with no part never prints it.
+#   refs-check <record> --base <dir>
+#                      the kickoff's check before it freezes the record: when
+#                      the `**레퍼런스**` value of `## 시각 방향` does not begin
+#                      with `없음`, the `### 레퍼런스` sub-block must exist in its
+#                      form, every image and source file must exist under <dir>
+#                      and every image must have the recorded sha256. One reason
+#                      per line on stderr and exit 1; nothing is printed on
+#                      success. Reads no manifest.
 #   canvas <doc>       this login's Design System canvas, read from the
 #                      `**계정 캔버스**: <address> · <URL> · tokens.css sha256
 #                      <hex>` lines of `<base>/docs/visual-system/system.md`
@@ -239,8 +254,8 @@
 # Exit codes:
 #   0 — success (account: 일치)
 #   1 — a verdict other than 일치, a refused record, assign or append, an empty
-#       allow list, a snapshot mismatch, a canvas read failure or a refused
-#       canvas pin
+#       allow list, a snapshot mismatch, a refs-check violation, a canvas read
+#       failure or a refused canvas pin
 #   2 — usage error (a document argument that does not resolve included), or a
 #       subcommand refused because it runs inside a run
 #   3 — append --from: the line is on the host ban list, the sidecar line could
@@ -264,7 +279,7 @@ MODEL_KEYS='ds-generate screen-generate polish implement-large implement-large-t
 MODEL_VOCAB='opus sonnet haiku fable'
 
 usage() {
-  echo "사용법: visual-config.sh account <문서> | expect <문서> [--move] | record <문서> | assign <문서> <주소> [--replace] | move <문서> <주소|--login> | moved <문서> | canvas <문서> [--pin <URL>] | allowed | lane | models | bans | seed | append [--from <문서>] <줄> | snapshot [--part models|bans]" >&2
+  echo "사용법: visual-config.sh account <문서> | expect <문서> [--move] | record <문서> | assign <문서> <주소> [--replace] | move <문서> <주소|--login> | moved <문서> | canvas <문서> [--pin <URL>] | allowed | lane | models | bans | seed | append [--from <문서>] <줄> | snapshot [--part models|bans|refs] | refs-check <기록> --base <디렉터리>" >&2
   exit 2
 }
 
@@ -1555,6 +1570,139 @@ sub_block() {
   ' "$1"
 }
 
+# read_refs <record> — the one reader of the `### 레퍼런스` sub-block.
+#   returns 0 with REFS holding seven lines per item: number, kind, path, sha256
+#             value, origin, point to take, point to leave out
+#   returns 1 with REFS holding the reason the block is outside its form
+#   returns 3 when the record has no such sub-block
+REFS=''
+read_refs() {
+  local n block
+  REFS=''
+  n=$(awk '
+    /^```/ { infence = !infence; next }
+    infence { next }
+    /^## / { insec = ($0 == "## 시각 방향"); next }
+    insec && $0 == "### 레퍼런스" { n++ }
+    END { print n + 0 }
+  ' "$1")
+  [ "$n" != 0 ] || return 3
+  [ "$n" = 1 ] || { REFS="### 레퍼런스 하위 블록이 ${n}개다"; return 1; }
+  block=$(sub_block "$1" 레퍼런스) || { REFS="### 레퍼런스 에 닫힌 펜스 블록이 없다"; return 1; }
+  REFS=$(printf '%s\n' "$block" | awk '
+    function bad(m) { print "### 레퍼런스 " m; failed = 1; exit 1 }
+    function point(key, v) {
+      if (index($0, key) != 1) bad("항목 " num " 에 「" key "」 줄이 제자리에 없다")
+      v = substr($0, length(key) + 1)
+      if (v ~ /^[ \t]*$/) bad("항목 " num " 의 「" key "」 값이 비었다")
+      out = out v "\n"
+    }
+    NR == 1 && /^[ \t]*$/ { bad("블록이 비었다") }
+    NR % 3 == 1 {
+      if (index($0, "- ") != 1) bad("의 " NR "번째 줄이 항목의 첫 줄이 아니다")
+      rest = substr($0, 3)
+      for (i = 1; i <= 4; i++) {
+        p = index(rest, " | ")
+        if (p == 0) bad("의 " NR "번째 줄에 칸이 모자란다")
+        f[i] = substr(rest, 1, p - 1)
+        rest = substr(rest, p + 3)
+      }
+      num = f[1]; kind = f[2]; path = f[3]; sha = f[4]
+      if (num !~ /^[1-9][0-9]*$/) bad("항목 번호가 양의 정수가 아니다: " num)
+      if (num in seen) bad("항목 번호 " num " 이 겹친다")
+      seen[num] = 1
+      if (rest ~ /^[ \t]*$/) bad("항목 " num " 의 원본이 비었다")
+      if (index(sha, "sha256=") != 1) bad("항목 " num " 에 sha256= 칸이 없다")
+      sha = substr(sha, 8)
+      if (kind == "이미지") {
+        if (path !~ ("^docs/visual/.+\\.ref-" num "\\.(png|jpg|jpeg|webp)$"))
+          bad("항목 " num " 의 경로가 docs/visual/<slug>.ref-" num ".<png|jpg|jpeg|webp> 꼴이 아니다: " path)
+        if (length(sha) != 64 || sha ~ /[^0-9a-f]/) bad("항목 " num " 의 sha256 이 64자 16진수가 아니다")
+      } else if (kind == "소스") {
+        if (path == "" || path == "-") bad("항목 " num " 의 소스 경로가 없다")
+        if (sha != "-") bad("항목 " num " 은 소스인데 sha256 이 - 가 아니다")
+      } else if (kind == "이미지 없음") {
+        if (path != "-" || sha != "-") bad("항목 " num " 은 이미지 없음인데 경로나 sha256 이 - 가 아니다")
+      } else bad("항목 " num " 의 종류를 모른다: " kind)
+      if (path ~ /^\// || path ~ /(^|\/)\.\.(\/|$)/) bad("항목 " num " 의 경로가 상대 경로가 아니거나 .. 를 담는다: " path)
+      out = out num "\n" kind "\n" path "\n" sha "\n" rest "\n"
+      next
+    }
+    NR % 3 == 2 { point("  가져올 점: "); next }
+    { point("  제외할 점: ") }
+    END {
+      if (failed) exit 1
+      if (NR % 3 != 0) { print "### 레퍼런스 항목 " num " 의 줄이 모자란다"; exit 1 }
+      printf "%s", out
+    }
+  ') || return 1
+}
+
+# ref_state <base> <kind> <path> <sha256 value> — how one item can be used.
+ref_state() {
+  local got
+  if [ "$2" = '이미지 없음' ]; then
+    echo '글로만(이미지 없음)'
+  elif [ ! -f "$1/$3" ] || [ ! -r "$1/$3" ]; then
+    echo '글로만(파일 없음)'
+  elif [ "$2" = '이미지' ]; then
+    got=$(sha256_of "$1/$3") || got=''
+    if [ "$got" = "$4" ]; then echo '사용'; else echo '글로만(sha256 다름)'; fi
+  else
+    echo '사용'
+  fi
+}
+
+# print_refs <base> <record> — the body of `snapshot --part refs`.
+print_refs() {
+  local rc=0 num kind path sha origin take leave where
+  read_refs "$2" || rc=$?
+  case "$rc" in
+    0) ;;
+    3) echo '없음'; return 0 ;;
+    *) mismatch "$REFS" ;;
+  esac
+  while IFS= read -r num; do
+    IFS= read -r kind; IFS= read -r path; IFS= read -r sha
+    IFS= read -r origin; IFS= read -r take; IFS= read -r leave
+    where='-'
+    [ "$kind" = '이미지 없음' ] || where="$1/$path"
+    printf '%s\n' "- ${num} | ${kind} | $(ref_state "$1" "$kind" "$path" "$sha") | ${where} | ${origin}" \
+      "  가져올 점: ${take}" "  제외할 점: ${leave}"
+  done <<< "$REFS"
+}
+
+cmd_refs_check() {
+  [ $# -eq 3 ] && [ "$2" = --base ] || usage
+  local record=$1 base=$3 value rc=0 bad=0 num kind path sha origin take leave state
+  [ -f "$record" ] && [ -r "$record" ] || { echo "visual-config.sh refs-check: 기록을 읽을 수 없다 — $record" >&2; exit 2; }
+  [ -d "$base" ] || { echo "visual-config.sh refs-check: --base 디렉터리가 없다 — $base" >&2; exit 2; }
+  base=$(cd "$base" && pwd -P)
+  value=$(awk -v K='**레퍼런스**:' '
+    /^```/ { infence = !infence; next }
+    infence { next }
+    /^## / { insec = ($0 == "## 시각 방향"); next }
+    insec && index($0, K) == 1 { v = substr($0, length(K) + 1); sub(/^[ \t]+/, "", v); print v; exit }
+  ' "$record")
+  case "$value" in ''|없음*) return 0 ;; esac
+  read_refs "$record" || rc=$?
+  case "$rc" in
+    0) ;;
+    3) echo "## 시각 방향 의 **레퍼런스** 가 없음이 아닌데 ### 레퍼런스 하위 블록이 없다" >&2; exit 1 ;;
+    *) printf '%s\n' "$REFS" >&2; exit 1 ;;
+  esac
+  while IFS= read -r num; do
+    IFS= read -r kind; IFS= read -r path; IFS= read -r sha
+    IFS= read -r origin; IFS= read -r take; IFS= read -r leave
+    state=$(ref_state "$base" "$kind" "$path" "$sha")
+    case "$state" in
+      '글로만(파일 없음)') echo "### 레퍼런스 항목 ${num}: ${kind} 파일이 없다 — ${base}/${path}" >&2; bad=1 ;;
+      '글로만(sha256 다름)') echo "### 레퍼런스 항목 ${num}: 이미지의 sha256 이 기록과 다르다 — ${base}/${path}" >&2; bad=1 ;;
+    esac
+  done <<< "$REFS"
+  [ "$bad" = 0 ] || exit 1
+}
+
 cmd_snapshot() {
   local part=''
   while [ $# -gt 0 ]; do
@@ -1563,7 +1711,7 @@ cmd_snapshot() {
       *) usage ;;
     esac
   done
-  case "$part" in ''|models|bans) ;; *) usage ;; esac
+  case "$part" in ''|models|bans|refs) ;; *) usage ;; esac
   [ -n "${CC_PIPELINE_MANIFEST:-}" ] && [ -n "${CC_PIPELINE_RUN_ID:-}" ] || {
     echo "visual-config.sh snapshot: CC_PIPELINE_MANIFEST 와 CC_PIPELINE_RUN_ID 가 있어야 한다" >&2
     exit 2
@@ -1607,6 +1755,7 @@ cmd_snapshot() {
   case "$part" in
     models) printf '%s\n' "$models" ;;
     bans) printf '%s\n' "$bans" ;;
+    refs) print_refs "$base" "$record" ;;
     *)
       echo "### 모델값"
       printf '%s\n' "$models"
@@ -1652,5 +1801,6 @@ case "$sub" in
   seed) [ $# -eq 0 ] || usage; cmd_seed ;;
   append) cmd_append "$@" ;;
   snapshot) cmd_snapshot "$@" ;;
+  refs-check) cmd_refs_check "$@" ;;
   *) usage ;;
 esac

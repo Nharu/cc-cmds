@@ -3918,9 +3918,26 @@ cc__halt_answer_state_of() {
   # A shift's evidence request that no answer stands on reads `거둠` once the
   # parked segment it asks about resumed (`cc_halt_withdrawn_line`). An answered
   # one stays `답함`: the answer row stands whatever the segment does next.
+  #
+  # Only a shift's record needs the state in a variable. The others print it
+  # straight through, because the relay's wait asks this on every turn and a
+  # capture costs one more process each time.
   local st
+  case "$2" in
+    */halt/shift/*) ;;
+    *) cc__halt_answer_row_state "$1" "$2"; return 0 ;;
+  esac
+  st=$(cc__halt_answer_row_state "$1" "$2")
+  [ "$st" = '답함' ] || [ -z "$(cc_halt_withdrawn_line "$1" "$2")" ] || st='거둠'
+  printf '%s' "$st"
+}
+
+cc__halt_answer_row_state() {
+  # cc__halt_answer_row_state <ledger> <tail> — what the ledger's answer rows
+  # say of the record <tail> names: `답함`, `되돌림` or `없음`. A withdrawn
+  # request is not told apart here.
   [ -n "$1" ] && [ -f "$1" ] || { printf '없음'; return 0; }
-  st=$(awk -v t="$2" '
+  awk -v t="$2" '
     { nf = split($0, f, / \| /) }
     index($0, "- `중단 답` | ") == 1 || (index($0, "- `승인 이월` | ") == 1 && index($0 " ", " | 결과=들임 ")) {
       for (i = 2; i <= nf; i++) {
@@ -3940,12 +3957,7 @@ cc__halt_answer_state_of() {
       if (!last) { printf "없음"; exit }
       if (stamped[last ""]) { printf "되돌림"; exit }
       printf "답함"
-    }' "$1" 2>/dev/null || printf '없음')
-  case "$st:$2" in
-    답함:*) ;;
-    *:*/halt/shift/*) [ -z "$(cc_halt_withdrawn_line "$1" "$2")" ] || st='거둠' ;;
-  esac
-  printf '%s' "$st"
+    }' "$1" 2>/dev/null || printf '없음'
 }
 
 cc_halt_withdrawn_line() {

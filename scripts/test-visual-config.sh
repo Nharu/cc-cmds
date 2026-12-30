@@ -85,6 +85,12 @@
 #              3 when the sidecar is another document's
 #   snapshot   hash match, hash mismatch, no row, no section, and a row whose
 #              `인터뷰 기록=` names another file (whose hash does match)
+#   references  `snapshot --part refs` prints every state and exits 0 on a
+#              missing or changed file, prints `없음` without the block, and
+#              leaves the form with no part unchanged; `refs-check` passes a
+#              right block and a `없음` value and names the item of a missing or
+#              changed file; each way a block can be outside its form is a
+#              mismatch for the one and a violation for the other
 #
 # Usage:
 #   bash scripts/test-visual-config.sh
@@ -1131,6 +1137,135 @@ printf '%s\n' '# 인터뷰 기록' '' '## 다른 절' > "$REC"
 write_manifest "docs/pipeline-run/${RUN}.interview.md" "$(shasum -a 256 "$REC" | awk '{print $1}')"
 snap
 [ "$RC" = 1 ] && grep -q '## 시각 방향 절이 없다' "$T/out" && pass "snapshot: 절 없음" || fail "snapshot 절 없음 = ${RC} $(cat "$T/out")"
+
+# --- references ---------------------------------------------------------------
+RP=$(cd "$R" && pwd -P)
+mkdir -p "$R/docs/visual" "$R/src"
+printf 'one' > "$R/docs/visual/feature.ref-1.png"
+printf 'five' > "$R/docs/visual/feature.ref-5.webp"
+printf 'card' > "$R/src/card.tsx"
+ONE=$(shasum -a 256 "$R/docs/visual/feature.ref-1.png" | awk '{print $1}')
+ZERO=$(printf '%064d' 0)
+GOOD_REFS="- 1 | 이미지 | docs/visual/feature.ref-1.png | sha256=${ONE} | https://example.com/a | b
+  가져올 점: 카드 간격
+  제외할 점: 없음
+- 2 | 소스 | src/card.tsx | sha256=- | src/card.tsx
+  가져올 점: 카드 구조
+  제외할 점: 따로 정하지 않음
+- 3 | 이미지 없음 | - | sha256=- | https://example.com/c
+  가져올 점: 색
+  제외할 점: 배경"
+# ref_record <reference value> [block body] — the run's record with that
+# `**레퍼런스**` value and, when a second argument is given, a `### 레퍼런스`
+# block; the manifest row follows its hash.
+ref_record() {
+  {
+    printf '%s\n' '# 인터뷰 기록' '' '## 시각 방향' '**브랜드**: 없음' "**레퍼런스**: $1" '' \
+      '### 모델값' '```' 'polish = fable' '```' '### 금지 목록' '```' 'cream | 판단 | 크림 바탕 | -' '```'
+    if [ $# -ge 2 ]; then printf '%s\n' '### 레퍼런스' '```'; [ -z "$2" ] || printf '%s\n' "$2"; printf '%s\n' '```'; fi
+    printf '%s\n' '' '## 로스터' '없음'
+  } > "$REC"
+  write_manifest "docs/pipeline-run/${RUN}.interview.md" "$(shasum -a 256 "$REC" | awk '{print $1}')"
+}
+refs_check() { vc "$T/none" -- refs-check "$REC" --base "$R"; }
+
+ref_record 'example.com 두 곳' "$GOOD_REFS"
+snap --part refs
+cat > "$T/refs.want" <<EOF
+- 1 | 이미지 | 사용 | ${RP}/docs/visual/feature.ref-1.png | https://example.com/a | b
+  가져올 점: 카드 간격
+  제외할 점: 없음
+- 2 | 소스 | 사용 | ${RP}/src/card.tsx | src/card.tsx
+  가져올 점: 카드 구조
+  제외할 점: 따로 정하지 않음
+- 3 | 이미지 없음 | 글로만(이미지 없음) | - | https://example.com/c
+  가져올 점: 색
+  제외할 점: 배경
+EOF
+[ "$RC" = 0 ] && cmp -s "$T/out" "$T/refs.want" && pass "snapshot --part refs: 이미지·소스·이미지 없음" || fail "snapshot --part refs = ${RC} $(cat "$T/out" "$T/err")"
+refs_check
+[ "$RC" = 0 ] && [ ! -s "$T/out" ] && [ ! -s "$T/err" ] && pass "refs-check: 맞는 블록은 말없이 통과" || fail "refs-check 통과 = ${RC} $(cat "$T/out" "$T/err")"
+snap
+printf '%s\n' '### 모델값' 'polish = fable' '### 금지 목록' 'cream | 판단 | 크림 바탕 | -' > "$T/snap.want"
+[ "$RC" = 0 ] && cmp -s "$T/out" "$T/snap.want" && pass "snapshot: 레퍼런스 블록이 있어도 인자 없는 출력은 두 블록 그대로" || fail "레퍼런스 있는 snapshot = ${RC} $(cat "$T/out")"
+
+ref_record 'example.com' "- 4 | 이미지 | docs/visual/feature.ref-4.png | sha256=${ONE} | https://example.com/d
+  가져올 점: 가
+  제외할 점: 나
+- 5 | 이미지 | docs/visual/feature.ref-5.webp | sha256=${ZERO} | https://example.com/e
+  가져올 점: 가
+  제외할 점: 나
+- 6 | 소스 | src/gone.tsx | sha256=- | src/gone.tsx
+  가져올 점: 가
+  제외할 점: 나"
+snap --part refs
+[ "$RC" = 0 ] && grep -qF -- '- 4 | 이미지 | 글로만(파일 없음) | ' "$T/out" && grep -qF -- '- 5 | 이미지 | 글로만(sha256 다름) | ' "$T/out" \
+  && grep -qF -- '- 6 | 소스 | 글로만(파일 없음) | ' "$T/out" && pass "snapshot --part refs: 파일 문제는 종료 0 과 글로만 상태" || fail "refs 파일 문제 = ${RC} $(cat "$T/out")"
+refs_check
+[ "$RC" = 1 ] && grep -qF '항목 4: 이미지 파일이 없다' "$T/err" && grep -qF '항목 5: 이미지의 sha256 이 기록과 다르다' "$T/err" \
+  && grep -qF '항목 6: 소스 파일이 없다' "$T/err" && pass "refs-check: 파일 없음과 sha256 다름을 항목 번호로 댄다" || fail "refs-check 파일 문제 = ${RC} $(cat "$T/err")"
+
+ref_record 'example.com'
+snap --part refs
+[ "$RC" = 0 ] && [ "$(cat "$T/out")" = '없음' ] && pass "snapshot --part refs: 블록이 없으면 없음" || fail "refs 블록 없음 = ${RC} $(cat "$T/out")"
+refs_check
+[ "$RC" = 1 ] && grep -qF '하위 블록이 없다' "$T/err" && pass "refs-check: 값이 있는데 블록이 없으면 위반" || fail "refs-check 블록 없음 = ${RC} $(cat "$T/err")"
+ref_record '없음 — 사람이 정하지 않음'
+refs_check
+[ "$RC" = 0 ] && pass "refs-check: 값이 없음이면 블록이 없어도 통과" || fail "refs-check 없음 = ${RC} $(cat "$T/err")"
+
+# bad_refs <case> <block body> <reason> — outside the form: a snapshot mismatch
+# and a refs-check violation, with the same reason
+bad_refs() {
+  local snap_ok=0
+  ref_record 'example.com' "$2"
+  snap --part refs
+  [ "$RC" = 1 ] && grep -q '^시각 설정 사본 불일치 — ' "$T/out" && grep -qF -- "$3" "$T/out" && snap_ok=1
+  refs_check
+  if [ "$snap_ok" = 1 ] && [ "$RC" = 1 ] && grep -qF -- "$3" "$T/err"; then
+    pass "틀린 꼴: $1"
+  else
+    fail "틀린 꼴: $1 = ${RC} $(cat "$T/out" "$T/err")"
+  fi
+}
+points='
+  가져올 점: 가
+  제외할 점: 나'
+img() { printf '%s' "- $1 | 이미지 | $2 | sha256=$3 | https://example.com/a${points}"; }
+good_path=docs/visual/feature.ref-1.png
+bad_refs "빈 블록" '' '비었다'
+bad_refs "번호가 0" "$(img 0 docs/visual/feature.ref-0.png "$ONE")" '양의 정수가 아니다'
+bad_refs "번호 겹침" "$(img 1 "$good_path" "$ONE")
+$(img 1 "$good_path" "$ONE")" '겹친다'
+bad_refs "경로 번호가 항목과 다름" "$(img 2 "$good_path" "$ONE")" '꼴이 아니다'
+bad_refs "이미지 자리 밖" "$(img 1 src/feature.ref-1.png "$ONE")" '꼴이 아니다'
+bad_refs "모르는 확장자" "$(img 1 docs/visual/feature.ref-1.gif "$ONE")" '꼴이 아니다'
+bad_refs "이미지 경로의 .." "$(img 1 docs/visual/../x.ref-1.png "$ONE")" '.. 를 담는다'
+bad_refs "대문자 sha256" "$(img 1 "$good_path" "$(printf '%064d' 0 | tr 0 A)")" '16진수가 아니다'
+bad_refs "이미지의 sha256=-" "$(img 1 "$good_path" -)" '16진수가 아니다'
+bad_refs "소스의 절대 경로" "- 1 | 소스 | /etc/hosts | sha256=- | a${points}" '상대 경로가 아니거나'
+bad_refs "소스의 .." "- 1 | 소스 | ../a.tsx | sha256=- | a${points}" '상대 경로가 아니거나'
+bad_refs "소스의 sha256" "- 1 | 소스 | src/card.tsx | sha256=${ONE} | a${points}" 'sha256 이 - 가 아니다'
+bad_refs "이미지 없음의 경로" "- 1 | 이미지 없음 | src/card.tsx | sha256=- | a${points}" '이미지 없음인데'
+bad_refs "모르는 종류" "- 1 | 영상 | - | sha256=- | a${points}" '종류를 모른다'
+bad_refs "빈 원본" "- 1 | 이미지 없음 | - | sha256=- | ${points}" '원본이 비었다'
+bad_refs "모자란 칸" "- 1 | 이미지 없음 | - | sha256=-${points}" '칸이 모자란다'
+blank=' '
+bad_refs "빈 가져올 점" "- 1 | 이미지 없음 | - | sha256=- | a
+  가져올 점:${blank}
+  제외할 점: 나" '값이 비었다'
+bad_refs "순서가 바뀐 두 줄" "- 1 | 이미지 없음 | - | sha256=- | a
+  제외할 점: 나
+  가져올 점: 가" '제자리에 없다'
+bad_refs "모자란 줄" "- 1 | 이미지 없음 | - | sha256=- | a
+  가져올 점: 가" '줄이 모자란다'
+bad_refs "남는 줄" "- 1 | 이미지 없음 | - | sha256=- | a${points}
+덧붙인 말" '항목의 첫 줄이 아니다'
+ref_record 'example.com' "$GOOD_REFS"
+vc "$T/none" -- refs-check "$REC"
+[ "$RC" = 2 ] && pass "refs-check: --base 없는 호출은 사용 오류" || fail "refs-check --base 없음 = ${RC}"
+vc "$T/none" -- refs-check "$T/no-record.md" --base "$R"
+[ "$RC" = 2 ] && pass "refs-check: 읽을 수 없는 기록은 종료 2" || fail "refs-check 기록 없음 = ${RC}"
 
 echo
 echo "passed=${passed} failures=${failures}"

@@ -70,6 +70,9 @@
 #   Rule 15 (member piece) — the `구성원공용` rows, with the piece header and
 #     their row headers, fit in one piece of `LEAD_READ_PIECE_BYTES`: a member
 #     is handed that one path.
+#   Rule 16 (member size) — the spans of the review lead's `구성원공용` rows,
+#     headers left out, are at most MEMBER_SPAN_MAX bytes together: every member
+#     of every round Reads that piece, so each byte is paid once per member.
 #
 # Text that carries backslashes (parts, fixed sentences) reaches awk through
 # ENVIRON, never `-v`: `-v` expands escape sequences and would compare a
@@ -136,7 +139,7 @@ lead_ceiling() {
     design-discuss-unattended) echo 199000 ;;
     design-audit-unattended)   size_field audit 2 ;;
     design-solo-unattended)    echo 118000 ;;
-    review-unattended)         echo 281000 ;;
+    review-unattended)         echo 222000 ;;
   esac
 }
 
@@ -196,6 +199,9 @@ lead_whole_exempt() {
 # the lead on the bundle call's standard output, not in a piece.
 CALL_OUTPUT_MAX=16000
 
+# The most bytes the review lead's `구성원공용` spans may carry together.
+MEMBER_SPAN_MAX=15230
+
 FORBIDDEN_WHOLE=(
   "design/SKILL.md"
   "_common/agent-team-protocol.md"
@@ -222,7 +228,7 @@ After any compaction, Read in one response every piece of the phase you are in a
 EOF
 
 literal POINTER_REVIEW <<'EOF'
-After any compaction, Read in one response what the last `[cc-lead-read]` block lists for where you are: before round 1 is dispatched, the `파견전` pieces; from then until synthesis, the `재진입` pieces, and the `라운드2+` pieces as well when a later round is about to be dispatched or is out; in synthesis, the `합성` pieces, and the `재진입` pieces as well while a member you spawned has not returned its witness; at any point, the pieces of a trigger that has fired and is still in use. Read with them this file's section for the step you are in, by the line range that block gives, and no other part of this skill's own files; the `구성원공용` piece is for members and you do not Read it. When there is no `[cc-lead-read]` block or it is the `생략` line, find the same rows in `## Lead read set` and Read them one by one.
+After any compaction, Read in one response what the last `[cc-lead-read]` block lists for where you are: before round 1 is dispatched, the `파견전` pieces; while the witnesses of a dispatched round are still coming in, the `재진입` pieces; when you judge witness bodies, dispatch a later round or judge convergence, the `라운드2+` pieces, and then the parts Step 4's **After a compaction, Read the round rules again** bullet lists; in synthesis, the `합성` pieces, and the `재진입` pieces as well while a member you spawned has not returned its witness; once the report is saved, the `트리거:정리` pieces; at any point, the pieces of a trigger that has fired and is still in use. Read with them this file's section for the step you are in, by the line range that block gives — the range of Step 4's `#### ` heading only when there is a P0 candidate — and no other part of this skill's own files; the `구성원공용` piece is for members and you do not Read it. When there is no `[cc-lead-read]` block or it is the `생략` line, find the same rows in `## Lead read set` and Read them one by one.
 EOF
 
 # The compaction pointer sentence each lead carries in its CFI section. The
@@ -589,6 +595,7 @@ for lead in "${LEADS[@]}"; do
   maxs=$(awk -F '\t' '$2 !~ /^팀원:/ && $2 != "호출출력" { if (length($2) > m) m = length($2) } END { print m + 0 }' "$tmp/resolved")
   member_stage=구성원공용
   member_rows=0
+  member_spans=0
   member_bytes=$(( ${#PIECE_HEAD_PRE} + ${#lead} + ${#PIECE_HEAD_DISP} + maxd + ${#PIECE_HEAD_STAGE} + ${#member_stage} + ${#PIECE_HEAD_PART} + 3 + ${#PIECE_HEAD_END} + 1 ))
   hlen=$(( ${#PIECE_HEAD_PRE} + ${#lead} + ${#PIECE_HEAD_DISP} + maxd + ${#PIECE_HEAD_STAGE} + maxs + ${#PIECE_HEAD_PART} + 2 * pdig + 1 + ${#PIECE_HEAD_END} ))
   while IFS=$'\t' read -r ln stage disp file part kind bytes span endp; do
@@ -602,6 +609,7 @@ for lead in "${LEADS[@]}"; do
     [[ "$kind" == 끝 ]] && clen=$(( clen + $(LRS_E="$endp" awk 'BEGIN { print length(ENVIRON["LRS_E"]) }') - 1 ))
     if [[ "$stage" == "$member_stage" ]]; then
       member_rows=$((member_rows + 1))
+      member_spans=$((member_spans + bytes))
       member_bytes=$(( member_bytes + ${#ROW_HEAD_PRE} + ${#fields} + 64 + ${#PIECE_HEAD_END} + 1 + bytes ))
     fi
     room=$(( LEAD_READ_PIECE_BYTES - hlen - clen - 2 ))
@@ -615,6 +623,12 @@ for lead in "${LEADS[@]}"; do
   # Rule 15 — the member phase is one piece.
   if (( member_rows > 0 && member_bytes > LEAD_READ_PIECE_BYTES )); then
     echo "FAIL: $lead — 구성원공용 조각 $member_bytes 바이트가 조각 하나의 상한 $LEAD_READ_PIECE_BYTES 을 넘는다" >&2
+    lead_fail=1
+  fi
+
+  # Rule 16 — the member spans of the review lead.
+  if [[ "$lead" == "review-unattended" ]] && (( member_spans > MEMBER_SPAN_MAX )); then
+    echo "FAIL: $lead — 구성원공용 구간 합 $member_spans 바이트가 상한 $MEMBER_SPAN_MAX 을 넘는다" >&2
     lead_fail=1
   fi
 
