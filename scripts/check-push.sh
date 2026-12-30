@@ -208,6 +208,10 @@
 #   CC_CHECK_PUSH_MAC_COMMIT  the commit they are for; all three are set by
 #                           scripts/check-push-remote.sh and leave the
 #                           environment once read
+#   CC_CHECK_PUSH_MAC_REMOTE  1 when the remote part ended and its attempt is
+#                           in this repository's cause record; set by the same
+#                           script for mac-failed, and it leaves the
+#                           environment once read
 #   CC_CHECK_PUSH_KEPT_SECTIONS  the sections scripts/check-push-remote.sh kept
 #                           back from the run it sent: that run does not count
 #                           one that failed under load alone before as an 앞선
@@ -349,8 +353,9 @@
 #   check-push: 원인 셈 — 커밋=<sha> · 마지막=<부하|코드|통과|도는 중|없음> · 코드=<n>/<max> · 부하=<n>/<max> · 포화 샘플=<m>/<n>
 #   check-push: 원인 — <item>: <부하|코드> · <reason>
 # 코드 counts the attempts that ended unfinished with that cause, 부하 every
-# attempt with that one. The cause-finding command a failed merged run offers is
-# left out when the cause is 부하. An item all of whose failures in this run id
+# attempt with that one; the macOS part of a run the remote took is an attempt
+# of its own, so one command can add two. The cause-finding command a failed
+# merged run offers is left out when the cause is 부하. An item all of whose failures in this run id
 # were 부하, that no run id failed with 코드 and that the attempt record's
 # `확정실패=` does not name, is no 앞선 실패: it does not unpin the base, and
 # once it passes it goes into the stamp's `부하실패=` and a
@@ -2892,7 +2897,8 @@ check_push_cause_carry() {
 # in the cause record; the others, and every one when there is no such record,
 # are 확정실패 and, in an unattended run, 코드. With nothing but 부하 here, a 코드
 # failure the same run's remote part just left stays the last word: its items
-# are said again in this attempt, which is then 코드.
+# are said again in this attempt, which is then 코드. CP_MP_REMOTE says that the
+# last attempt in the record is that part's and not one of an earlier command.
 check_push_accept_failed() {
   local commit="$2" load="${7:-}" gdir rs items hard more="" cause first="" tries=1 cutl="" prior="" conf="" now it id
   items=$(check_push_union "$6" "$(check_push_union "$4" "$5")")
@@ -2914,7 +2920,8 @@ check_push_accept_failed() {
     if [ -n "${CC_PIPELINE_RUN_ID:-}" ]; then
       CP_CAUSE_F="$gdir/$CP_CAUSE_DIR/$commit"
       if [ -n "$load" ] && [ -z "$(check_push_minus "$items" "$load")" ]; then
-        more=$(check_push_cause_carry "$CP_CAUSE_F" "$CC_PIPELINE_RUN_ID" "$now-$$") || cause="부하"
+        cause="부하"
+        if [ "${CP_MP_REMOTE:-}" = 1 ] && more=$(check_push_cause_carry "$CP_CAUSE_F" "$CC_PIPELINE_RUN_ID" "$now-$$"); then cause="코드"; fi
       fi
       check_push_cause_begin "$now"
     fi
@@ -2993,16 +3000,18 @@ check_push_mac_pool() {
 # CC_CHECK_PUSH_MAC_RESULT and the commit the remote run is for in
 # CC_CHECK_PUSH_MAC_COMMIT. The header says what each does and ends with.
 
-# Takes the three variables into CP_MP_SECS, CP_MP_OUT and CP_MP_COMMIT and out
-# of the environment, so no test sees them. Without one of them, or with a
-# commit this repository does not have, it is a usage error.
+# Takes the three variables into CP_MP_SECS, CP_MP_OUT and CP_MP_COMMIT, and
+# CC_CHECK_PUSH_MAC_REMOTE into CP_MP_REMOTE, and all of them out of the
+# environment, so no test sees them. Without one of the three, or with a commit
+# this repository does not have, it is a usage error.
 check_push_mac_take() {
   local c="${CC_CHECK_PUSH_MAC_COMMIT:-}"
   CP_MP_SECS=$(check_push_norm_items "${CC_CHECK_PUSH_MAC_SECTIONS:-}")
   CP_MP_OUT="${CC_CHECK_PUSH_MAC_RESULT:-}"
+  CP_MP_REMOTE="${CC_CHECK_PUSH_MAC_REMOTE:-}"
   CP_MP_COMMIT=""
   [ -z "$c" ] || CP_MP_COMMIT=$(git rev-parse --verify --quiet "$c^{commit}")
-  unset CC_CHECK_PUSH_MAC_SECTIONS CC_CHECK_PUSH_MAC_RESULT CC_CHECK_PUSH_MAC_COMMIT
+  unset CC_CHECK_PUSH_MAC_SECTIONS CC_CHECK_PUSH_MAC_RESULT CC_CHECK_PUSH_MAC_COMMIT CC_CHECK_PUSH_MAC_REMOTE
   if [ -z "$CP_MP_SECS" ] || [ -z "$CP_MP_OUT" ] || [ -z "$CP_MP_COMMIT" ]; then
     printf 'check-push: 이 동사는 check-push-remote.sh 가 부른다 — CC_CHECK_PUSH_MAC_SECTIONS, CC_CHECK_PUSH_MAC_RESULT, CC_CHECK_PUSH_MAC_COMMIT(이 레포의 커밋)가 모두 있어야 한다\n' >&2
     exit 2
@@ -5813,12 +5822,15 @@ check-push: 원인 — g4: 코드 · 재실행도 실패했고 재실행 중 포
   done
   cp "$rf56" "$T/rf56.load"; cp "$cf56" "$T/cf56.load"
   # The remote part of the same run failed on code: the macOS part's load does
-  # not have the last word.
-  rm -f "$rf56"
-  printf '시도\t1-1\tt\t1\t1\n항목\t1-1\tg1\t코드\tx\n끝\t1-1\t2\t1\t코드\tx\n' > "$cf56"
-  out=$(failed56)
-  check "F56 mac-failed: 원격 몫이 코드로 실패했으면 부하 실패 뒤에도 마지막은 코드다" \
-    "${out#* 확정실패=} $(awk -F '\t' '$1 == "항목" && $2 != "1-1" { printf "%s:%s ", $3, $4 }' "$cf56")" " 마지막=코드 · 코드=0/3 · 부하=0/5 s3:부하 g1:코드 "
+  # not have the last word. Without word that the remote part ended, the same
+  # attempt is an earlier command's and is left alone.
+  for v in "1: 마지막=코드 · 코드=0/3 · 부하=0/5 s3:부하 g1:코드 " ": 마지막=부하 · 코드=0/3 · 부하=1/5 s3:부하 "; do
+    rm -f "$rf56"
+    printf '시도\t1-1\tt\t1\t1\n항목\t1-1\tg1\t코드\tx\n끝\t1-1\t2\t1\t코드\tx\n' > "$cf56"
+    out=$(failed56 CC_CHECK_PUSH_MAC_REMOTE="${v%%:*}")
+    check "F56 mac-failed: 앞에 코드로 끝난 시도가 있고 원격 몫의 끝은 ${v%%:*}" \
+      "${out#* 확정실패=} $(awk -F '\t' '$1 == "항목" && $2 != "1-1" { printf "%s:%s ", $3, $4 }' "$cf56")" "${v#*:}"
+  done
   # The commit passes afterwards: here the pass names the section, and the run
   # that was told it is kept back does not count it, while one that was not does.
   cp "$T/rf56.load" "$rf56"; cp "$T/cf56.load" "$cf56"
@@ -6446,8 +6458,8 @@ EOF
   rm -rf "$T"
   printf 'check-push self-test: %d passed, %d failed\n' "$passed" "$failed"
   # A floor on the count, so a refactor that silently skips cases cannot pass.
-  if [ "$passed" -lt 810 ]; then
-    printf 'check-push self-test: 통과 수 %d 가 하한 810 에 못 미칩니다\n' "$passed" >&2
+  if [ "$passed" -lt 811 ]; then
+    printf 'check-push self-test: 통과 수 %d 가 하한 811 에 못 미칩니다\n' "$passed" >&2
     return 1
   fi
   [ "$failed" = "0" ]

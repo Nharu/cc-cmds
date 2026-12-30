@@ -168,8 +168,10 @@ cpr_pipe() {
 # part ended with, CPR_RES its result file and CPR_TMPS every temporary file a
 # signal has to remove. CPR_HEAD is the commit both parts are for, CPR_PASSED is
 # 1 from the remote's pass until the run's own end is settled, and CPR_NOTED 1
-# once the macOS part's end is recorded. CPR_LOAD is what cpr_merge found.
+# once the macOS part's end is recorded. CPR_LOAD is what cpr_merge found, and
+# CPR_BACK 1 once the remote part's attempt is in this repository's cause record.
 CPR_LOAD=""
+CPR_BACK=""
 CPR_HEAD=""
 CPR_PASSED=""
 CPR_NOTED=""
@@ -184,7 +186,7 @@ CPR_TMPS=()
 # check-push.sh's verb $1 on the macOS sections, in this process.
 cpr_mac_verb() {
   exec env CC_CHECK_PUSH_MAC_SECTIONS="$CPR_MAC" CC_CHECK_PUSH_MAC_RESULT="$CPR_RES" CC_CHECK_PUSH_MAC_COMMIT="$CPR_HEAD" \
-    bash "$CPR_TOP/scripts/check-push.sh" "$1" < /dev/null
+    CC_CHECK_PUSH_MAC_REMOTE="$CPR_BACK" bash "$CPR_TOP/scripts/check-push.sh" "$1" < /dev/null
 }
 
 # Waits for the macOS part, if there is one, and takes its exit code.
@@ -469,8 +471,11 @@ cpr_run_parts() {
     # would remove this one before the commit has its stamp.
     for rel in "$CPR_CAUSE_DIR/$head" "$CPR_RESUME_DIR/$head"; do
       if [ "$rc" = 0 ] && [ "${rel%%/*}" = "$CPR_RESUME_DIR" ]; then continue; fi
-      cpr_get_record "$ssh_bin" "$host" "$q" "$rel" "$gdir/$rel" "${so[@]}" \
-        || cpr_say "경고 — 기록 ${rel%%/*} 을 가져오지 못했다 · 원인 셈이 이번 원격 시도를 세지 않는다"
+      if cpr_get_record "$ssh_bin" "$host" "$q" "$rel" "$gdir/$rel" "${so[@]}"; then
+        [ "${rel%%/*}" != "$CPR_CAUSE_DIR" ] || CPR_BACK=1
+      else
+        cpr_say "경고 — 기록 ${rel%%/*} 을 가져오지 못했다 · 원인 셈이 이번 원격 시도를 세지 않는다"
+      fi
     done
   fi
 
@@ -672,6 +677,7 @@ case "${1:-}" in
     esac
     exit 0 ;;
   mac-failed|mac-cut)
+    printf '%s\n' "${CC_CHECK_PUSH_MAC_REMOTE:-없음}" > "$MAC_T/mac.back"
     [ "${MAC_MODE:-}" != termcut ] || kill -TERM "$$" "$PPID"
     printf '%s %s 원인=%s 재개=%s\n' "$1" "$(sed -n 's/^실패절=//p' "$CC_CHECK_PUSH_MAC_RESULT")" \
       "$(cat "$g/cc-cmds-check-push-cause/$c" 2>/dev/null | tr '\n\t' '| ')" "$(cat "$g/cc-cmds-check-push-resume/$c" 2>/dev/null | tr '\n' '|')" >> "$MAC_T/mac.log"
@@ -925,12 +931,14 @@ EOF
   (cd "$W" && : > fail.txt); commit both-fail
   out=$(mrun fail CC_PIPELINE_RUN_ID=m2); rc=$?
   check "두 몫이 모두 실패하면 이 호스트 몫의 실패도 적는다" "$rc $(has_stamp) $(maclog)" "1 없음 mac 84|mac-failed 84 원인=원격 m2|정리 m2| 재개=시도||"
+  check "원격이 끝나 원인 기록이 돌아왔으면 mac-failed 에 알린다" "$(cat "$T/mac.back")" "1"
   (cd "$W" && sgit rm -q fail.txt && : > nostamp.txt); commit mac-fails-nostamp
   out=$(mrun fail CC_PIPELINE_RUN_ID=m2); rc=$?
   check "이 호스트 몫이 실패했고 도장을 못 가져오면 그 실패를 적고 75" "$rc $(maclog)" "75 mac 84|mac-failed 84 원인=원격 m2|정리 m2| 재개=|"
   (cd "$W" && sgit rm -q nostamp.txt && : > drop.txt); commit mac-fails-drop
   out=$(mrun fail CC_PIPELINE_RUN_ID=m2); rc=$?
   check "이 호스트 몫이 실패했고 원격이 끊기면 그 실패를 적고 75" "$rc $(maclog)" "75 mac 84|mac-failed 84 원인= 재개=|"
+  check "원격이 끊겼으면 원인 기록이 돌아왔다고 알리지 않는다" "$(cat "$T/mac.back")" "없음"
   (cd "$W" && sgit rm -q drop.txt wait.txt waitfor.txt); commit mac-odd
   out=$(mrun termcut CC_PIPELINE_RUN_ID=m2); rc=$?
   check "끊긴 몫을 적는 동안 모두에게 온 TERM: 한 번 적고 143" "$rc $(maclog)" "143 mac 84|mac-cut  원인=원격 m2|정리 m2| 재개=|"
