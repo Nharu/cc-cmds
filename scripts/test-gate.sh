@@ -61343,6 +61343,36 @@ case "$mode" in
     done
     printf 'n=%s\n' "$n"
     ;;
+  alias)
+    # alias <원장> <매니페스트> <런 디렉터리> <세그먼트>… — 세그먼트마다 대상 조회의 답을
+    # 구역 밖과 안에서 내고, 행 전부를 awk 로 읽는 같은 뜻의 파이프라인과 비교한다.
+    # split 은 구역 안의 조회 한 번이 필드로 가른 행의 수다.
+    LEDGER="$1"; MANIFEST="$2"; RUN_DIR="$3"; shift 3
+    run_ledger_gen_bump
+    ref() {
+      local a
+      a=$(gate_rows '자율 승인' | gate_rows_field_eq '세그먼트' "$1" | gate_rows_field_values '대상' \
+        | awk 'NF && $0 != "-" { v = $0 } END { print v }')
+      [ -n "$a" ] || a=$(target_aliases 2>/dev/null | awk 'NF { n++; v = $0 } END { if (n == 1) print v }')
+      printf '%s' "$a"
+    }
+    eval "$(declare -f gate_rows_eq_memo_into | sed '1s/^/orig_/')"
+    gate_rows_eq_memo_into() { printf '%s\n' "$2" >> "$OUT/split"; orig_gate_rows_eq_memo_into "$@"; }
+    body() {
+      local GATE_ZONE_ON GATE_ZONE_LEDGER GATE_ZONE_GEN GATE_ZONE_N GATE_ZONE_KINDS GATE_ZONE_ROWS s out in
+      for s in "$@"; do
+        GATE_ZONE_ON=0
+        out=$(gate_segment_target_alias "$s")
+        gate_ledger_zone_open
+        : > "$OUT/split"
+        in=$(gate_segment_target_alias "$s")
+        printf '%s=%s split=%s' "$s" "$in" "$(wc -l < "$OUT/split" | tr -d ' ')"
+        [ "$in" = "$out" ] && [ "$in" = "$(ref "$s")" ] || printf ' DIFF out=%s ref=%s' "$out" "$(ref "$s")"
+        printf ';'
+      done
+    }
+    body "$@"
+    ;;
 esac
 PROBE
 m68() { bash "$M68_PROBE" "$GATE" "$@" 2>&1; }
@@ -61480,6 +61510,31 @@ cp "$M68_L" "$M68/ledger-z.md"
 check "68: 구역은 세대가 움직인 뒤의 읽기에서 새 행을 답하고 함수가 끝나면 사라진다" \
   "$(m68 callmove "$M68/ledger-z.md" "$M68/run")" "open=0 still=0 moved=2 after=2"
 check "68: 줄 고르기 헬퍼는 tail·grep 파이프라인과 같은 답을 낸다" "$(m68 lines)" "n=28"
+
+# 세그먼트의 대상 조회. S1 은 마지막 두 행의 `대상` 이 `-` 와 빈 값이라 그 앞 행이 답이고,
+# S2 는 쓸 수 있는 값이 없어 매니페스트의 하나뿐인 대상이 답이다. S10 의 행은 S1 의 글자를
+# 담고 있고, 끝의 S3 행은 근거에만 `세그먼트=S1` 을 적는다.
+#
+# 행 수를 함께 재는 이유: 답은 마지막 값 하나인데 행 전부를 필드로 가르면 원장이 길수록
+# `snapshot` 이 느려지고, 프로세스 수는 그대로라 프로세스 수 상한으로는 드러나지 않는다.
+{ cat "$M68_L"
+  m68_i=0
+  while [ "$m68_i" -lt 300 ]; do
+    printf -- '- `자율 승인` | 교대=1 | kind=exec | 대상=old | 세그먼트=S1 | 절단점=커밋 | prev=x\n'
+    m68_i=$((m68_i + 1))
+  done
+  printf -- '- `자율 승인` | 교대=1 | kind=exec | 대상=- | 세그먼트=S2 | prev=x\n'
+  printf -- '- `자율 승인` | 교대=1 | kind=exec | 대상=last | 세그먼트=S1 | prev=x\n'
+  printf -- '- `자율 승인` | 교대=1 | kind=exec | 대상=- | 세그먼트=S1 | prev=x\n'
+  printf -- '- `자율 승인` | 교대=1 | kind=exec | 대상= | 세그먼트=S1 | prev=x\n'
+  printf -- '- `자율 승인` | 교대=1 | kind=exec | 대상=ten | 세그먼트=S10 | prev=x\n'
+  printf -- '- `자율 승인` | 교대=1 | kind=exec | 대상=three | 세그먼트=S3 | 근거=세그먼트=S1 | prev=x\n'
+} > "$M68/ledger-alias.md"
+check "68: 세그먼트의 대상은 마지막의 쓸 수 있는 값이고 그 뒤의 행만 필드로 가른다" \
+  "$(m68 alias "$M68/ledger-alias.md" "$M68/manifest.md" "$M68/run" S1 S2 S10 S3 S9)" \
+  "S1=last split=5;S2=m68 split=1;S10=ten split=1;S3=three split=1;S9=m68 split=0;"
+check "68: 빈 원장에서 세그먼트의 대상은 매니페스트의 하나뿐인 대상이다" \
+  "$(m68 alias "$M68/empty.md" "$M68/manifest.md" "$M68/run" S1)" "S1=m68 split=0;"
 
 # ---------------------------------------------------------------------------
 # 71. 정체 라벨 — cycle 팔의 호출자 키 거부, stalls 의 루트·자리, 라벨이 답을 바꾸지 않음

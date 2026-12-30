@@ -38672,12 +38672,31 @@ gate_segment_target_alias() {
   # the `대상` of its last authorization row, and the run's one target when it
   # has none yet. The `segment` row carries no alias, so this is the nearest
   # row that does. Empty when neither answers.
-  local seg=$1 a='' rows r v n=0
-  gate_rows_eq_into rows '자율 승인' '세그먼트' "$seg"
-  while IFS= read -r r; do
+  #
+  # READ FROM THE LAST ROW BACK, stopping at the first row of the segment whose
+  # `대상` is neither empty nor `-`. This series is the ledger's longest and
+  # splitting a row into fields with builtins costs milliseconds, so splitting
+  # every row of the segment made a snapshot slower the longer the run was. The
+  # rows are cut into an array by one assignment, and only a row holding the
+  # text `세그먼트=<segment>` is split.
+  local seg=$1 a='' rows r v n=0 i opts="$-" oldifs="$IFS"
+  local -a all
+  gate_rows_into rows '자율 승인'
+  IFS=$'\n'
+  set -f
+  all=($rows)
+  case "$opts" in *f*) ;; *) set +f ;; esac
+  IFS="$oldifs"
+  i=${#all[@]}
+  while [ "$i" -gt 0 ]; do
+    i=$((i - 1))
+    r="${all[$i]}"
+    case "$r" in *"세그먼트=$seg"*) ;; *) continue ;; esac
+    gate_rows_eq_memo_into v "$r" '- `자율 승인`' '세그먼트' "$seg"
+    [ -n "$v" ] || continue
     gate_row_field_into v "${r#*|}" '대상' || continue
-    if [ -n "$v" ] && [ "$v" != "-" ]; then a=$v; fi
-  done <<< "$rows"
+    if [ -n "$v" ] && [ "$v" != "-" ]; then a=$v; break; fi
+  done
   if [ -z "$a" ]; then
     target_aliases_into rows
     while IFS= read -r r; do
