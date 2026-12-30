@@ -1181,11 +1181,88 @@ done
 check "대상 훅 곁: 어느 갈래도 ask 나 defer 로 답하지 않는다" "$n_ask" "0"
 
 # ---------------------------------------------------------------------------
+# 프로브의 읽기 — 루트가 드는 설정 파일과 그 안의 훅
+#
+# 설정 파일을 여럿 한 번에 읽는 길과 파일마다 읽는 길이 같은 답을 내야 하고, 디렉터리를
+# 현재 셸에서 풀어도 호출한 쪽의 자리가 그대로여야 한다.
+# ---------------------------------------------------------------------------
+PB="$WORK/probe dir"; mkdir -p "$PB/main/.claude" "$PB/plain/.claude" "$PB/none" "$PB/real/sub"
+PB=$(cd -P "$PB" && pwd)
+ln -s "$PB/real/sub" "$PB/link"
+pb_git() { ( cd "$PB/main" && git -c user.name=t -c user.email=t@example.invalid "$@" ) >/dev/null 2>&1; }
+pb_git init -q; pb_git commit -q --allow-empty -m init; pb_git worktree add -q "$PB/wt" -b wt
+mkdir -p "$PB/wt/.claude"
+pb_hook() { printf '{"hooks":{"PreToolUse":[{"matcher":"%s","hooks":[{"type":"command","command":"%s"%s}]}]}}\n' "$1" "$2" "${3:-}"; }
+pb_read() {  # pb_read <root> — 항목 줄과 상태를 한 줄로
+  local out rc=0
+  out=$(thp_bash_hook_entries "$1") || rc=$?
+  printf '%s=%s' "$(printf '%s' "$out" | tr '\n\t' ';:')" "$rc"
+}
+
+check "프로브 읽기: 설정 파일이 없는 루트는 빈 목록이다" \
+  "$(thp_settings_files "$PB/none")|$(pb_read "$PB/none")" "|=0"
+check "프로브 읽기: 디렉터리가 아닌 루트는 빈 목록이다" \
+  "$(thp_settings_files "$PB/absent")|$(pb_read "$PB/absent")" "|=0"
+pb_hook Bash one > "$PB/plain/.claude/settings.json"
+check "프로브 읽기: 설정 파일 하나" "$(pb_read "$PB/plain")" "-:one=0"
+pb_hook Write two > "$PB/plain/.claude/settings.local.json"
+check "프로브 읽기: Bash 에 걸리지 않는 항목은 싣지 않는다" "$(pb_read "$PB/plain")" "-:one=0"
+pb_hook '' 'two\nx\ty' ',"onFailure":"block"' > "$PB/plain/.claude/settings.local.json"
+check "프로브 읽기: 설정 파일 둘을 파일 순서로 싣고 명령 안의 줄바꿈은 공백이 된다" \
+  "$(pb_read "$PB/plain")" "-:one;block:two x:y=0"
+check "프로브 읽기: 명령만 뽑으면 첫 탭 앞만 떨어진다" \
+  "$(thp_bash_hooks "$PB/plain" | tr '\n\t' ';:')" "one;two x:y;"
+printf 'not json\n' > "$PB/plain/.claude/settings.local.json"
+check "프로브 읽기: 둘째 파일을 읽지 못해도 첫 파일의 항목은 남고 상태가 2 다" "$(pb_read "$PB/plain")" "-:one=2"
+printf '{"hooks":' > "$PB/plain/.claude/settings.json"
+printf '{"PreToolUse":[]}}\n' > "$PB/plain/.claude/settings.local.json"
+check "프로브 읽기: 끊긴 파일이 다음 파일로 이어져 읽히지 않는다" "$(pb_read "$PB/plain")" "=2"
+: > "$PB/plain/.claude/settings.json"; pb_hook '*' two > "$PB/plain/.claude/settings.local.json"
+check "프로브 읽기: 빈 설정 파일은 훅이 없는 파일이다" "$(pb_read "$PB/plain")" "-:two=0"
+
+pb_hook Bash m > "$PB/main/.claude/settings.local.json"
+pb_hook Bash a > "$PB/wt/.claude/settings.json"; pb_hook Bash b > "$PB/wt/.claude/settings.local.json"
+check "프로브 읽기: 연결된 워크트리는 메인 체크아웃의 settings.local.json 까지 셋을 싣는다" \
+  "$(thp_settings_files "$PB/wt" | tr '\n' ';')|$(pb_read "$PB/wt")" \
+  "$PB/wt/.claude/settings.json;$PB/wt/.claude/settings.local.json;$PB/main/.claude/settings.local.json;|-:a;-:b;-:m=0"
+check "프로브 읽기: 메인 체크아웃은 제 파일을 한 번만 싣는다" "$(pb_read "$PB/main")" "-:m=0"
+ln -s "$PB/wt" "$PB/wt-link"
+check "프로브 읽기: 링크로 부른 워크트리도 같은 답이다" "$(pb_read "$PB/wt-link")" "-:a;-:b;-:m=0"
+pb_bare="$PB/bare.git"; ( git init -q --bare "$pb_bare" ) >/dev/null 2>&1
+check "프로브 읽기: 작업 트리가 없는 레포는 빈 목록이다" "$(pb_read "$pb_bare")" "=0"
+
+pb_diff=""
+for pb_d in "$PB/link" "$PB/link/.." "$PB/plain" . / "$PB/absent" "$PB/link/../sub"; do
+  pb_was="$PWD"; thp_phys_into pb_v "$pb_d"
+  [ "$pb_v" = "$(thp_phys "$pb_d")" ] && [ "$PWD" = "$pb_was" ] && [ "$(pwd -P)" = "$(cd "$pb_was" && pwd -P)" ] \
+    || pb_diff="$pb_diff $pb_d"
+done
+check "프로브 읽기: 현재 셸에서 푼 경로가 하위 셸의 답과 같고 자리가 그대로다" "${pb_diff:- 없음}" " 없음"
+check "프로브 읽기: 링크로 들어온 자리로 되돌아온다" \
+  "$( cd "$PB/link" && thp_phys_into pb_v "$PB/plain" && printf '%s|%s' "$PWD" "$pb_v" )" "$PB/link|$PB/plain"
+pb_diff=""
+for pb_k in 'C#2' 'S1:a#3' router 'a b' 'é#1' '한:1' '' '-x_.y' 'a/b'; do
+  thp_key_norm_into pb_v "$pb_k"
+  [ "$pb_v" = "$(thp_key_norm "$pb_k")" ] || pb_diff="$pb_diff $pb_k"
+done
+check "프로브 읽기: 호출자 키의 파일 이름 철자가 두 함수에서 같다" "${pb_diff:- 없음}" " 없음"
+pb_diff=""
+for pb_e in 'CC_PIPELINE_STAGE_ID=S#1' 'CC_PIPELINE_SHIFT_ID=R2' 'CC_PIPELINE_NONE=1'; do
+  ( unset CC_PIPELINE_STAGE_ID CC_PIPELINE_SHIFT_ID; export "$pb_e"
+    thp_caller_key_into pb_v; [ "$pb_v" = "$(thp_caller_key)" ] ) || pb_diff="$pb_diff $pb_e"
+done
+check "프로브 읽기: 호출자 키가 두 함수에서 같다" "${pb_diff:- 없음}" " 없음"
+: > "$PB/plain/guard one"; : > "$PB/plain/guard.sh"; ln -s "$PB/plain/guard.sh" "$PB/plain/guard-link.sh"
+check "프로브 읽기: 훅 명령이 드는 루트 안의 정규 파일만 싣는다" \
+  "$(thp_hook_files "$PB/plain" 'bash "$CLAUDE_PROJECT_DIR"/guard.sh ./guard.sh guard-link.sh /etc/hosts --x' | tr '\n' ';')" \
+  "$PB/plain/guard.sh;$PB/plain/guard.sh;"
+
+# ---------------------------------------------------------------------------
 # 9. 한 번의 jq 추출 — 필드마다 부르던 추출과 같은 바이트인가
 #
 # THE ORACLE IS THE OLD CODE, RUN. The hook reads its six payload fields from
-# one `jq` that puts a NUL after each, where it used to start one `jq -r` per
-# field. Every branch below reads those fields, so each must hold the bytes the
+# one `jq` that names each one's byte length, where it used to start one `jq -r`
+# per field. Every branch below reads those fields, so each must hold the bytes the
 # per-field call held. Two oracles: `jx_old` is the per-field extraction as the
 # hook wrote it, run against the extraction block cut from the current hook,
 # with `cmp` on what each prints; and the base commit's own hook, when this
@@ -1202,15 +1279,11 @@ JX_BASE=f6a733fdb8fc71587f20cebabdc6a3b99f4a1dd1
 JX_DIR="$WORK/jx"
 mkdir -p "$JX_DIR/p"
 
-# The jq this host runs must emit a NUL for `"\u0000"` under `-j`: the fields
-# are told apart by nothing else.
-jq -n -j '"a", "\u0000", "b"' > "$JX_DIR/nul.out" 2>/dev/null
-printf 'a\000b' > "$JX_DIR/nul.want"
-if cmp -s "$JX_DIR/nul.out" "$JX_DIR/nul.want"; then
-  ok "한 번의 jq: 이 호스트의 jq 가 \\u0000 을 NUL 바이트로 낸다"
-else
-  bad "한 번의 jq: NUL 출력" "$(od -c "$JX_DIR/nul.out")"
-fi
+# The length this host's jq names must be the number of bytes it then writes: the
+# fields are told apart by nothing else.
+check "한 번의 jq: 이 호스트의 jq 가 말하는 바이트 길이가 내는 바이트 수와 같다" \
+  "$(jq -n -r '"a한✓\ud83d\ude00\u0001" | utf8bytelength')" \
+  "$(jq -n -j '"a한✓\ud83d\ude00\u0001"' | wc -c | tr -d ' ')"
 
 # The block runs from the filter to the strip of the five fields; the two
 # command lines after the tool branches finish it.
@@ -1290,6 +1363,8 @@ jx_case "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"$GATE exec --mani
 jx_case "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$LEDGER\"}}"
 jx_case "{\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"$WORK/plain.txt\"}}"
 jx_case '{"tool_name":"Read","tool_input":{"file_path":"/etc/hosts"}}'
+jx_case "$(printf '{"tool_name":"Bash","tool_input":{"command":"a\177b\\u0001c\\u007f\\u001d한\\nx"},"tool_use_id":"x","cwd":"x"}')"
+jx_case "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"$(printf '%4000s' '' | tr ' ' '~')한글\\nx\\n\"},\"cwd\":\"/tmp\"}"
 
 jx_diff=""
 i=1

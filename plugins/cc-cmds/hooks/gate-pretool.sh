@@ -125,14 +125,17 @@ hook_digest_file() {
 # This file's own directory is computed once and shared by the two sources here
 # and by the edit branch's `hook_self`. The parent is taken with a parameter
 # expansion rather than `dirname`, with `dirname`'s answers for a name with no
-# slash (`.`) and for a name directly under the root (`/`); the `cd … && pwd`
-# that follows resolves it to the same absolute spelling it always produced.
+# slash (`.`) and for a name directly under the root (`/`). An absolute path
+# with no empty, `.` or `..` part is the spelling `cd … && pwd` answers, so only
+# another one is resolved that way.
 HOOK_DIR=${BASH_SOURCE[0]:-$0}
 case "$HOOK_DIR" in
   */*) HOOK_DIR=${HOOK_DIR%/*}; [ -n "$HOOK_DIR" ] || HOOK_DIR=/ ;;
   *) HOOK_DIR=. ;;
 esac
-HOOK_DIR=$(cd "$HOOK_DIR" && pwd)
+case "$HOOK_DIR/" in
+  [!/]*|*//*|*/./*|*/../*) HOOK_DIR=$(cd "$HOOK_DIR" && pwd) ;;
+esac
 THP_OK=0
 # shellcheck source=/dev/null
 . "$HOOK_DIR/target-hook-probe.sh" 2>/dev/null && THP_OK=1
@@ -994,13 +997,17 @@ input=$(cat)
 # It runs here, after the jq refusal and ahead of the first tool branch, so a
 # tool other than Bash starts no more `jq` than it did.
 #
-# THE OUTPUT GOES THROUGH A TEMPORARY FILE, NOT A PROCESS SUBSTITUTION. A command
-# substitution would drop the NULs that separate the fields, so the reads take
-# their input from a redirection. bash 3.2 runs a process substitution's child
-# with the DEBUG trap cleared, so `scripts/measure-spawn-count.sh` could not see
-# that child and would find the `jq` inside it run by a shell it never traced —
-# a process the count misses. The substitution is kept only for a host where
-# `mktemp` fails, so such a host still reads the six fields.
+# THE FIELDS ARE CUT BY LENGTH, NOT BY A SEPARATOR. A command substitution drops
+# NULs, and any other byte can stand inside a field. So the first line of the
+# output holds the byte length of each field, the fields follow with nothing
+# between them, and a closing `x` keeps the last one's trailing newlines and
+# says the output is whole. The cut runs in the C locale, where a length and an
+# offset count bytes.
+#
+# The input goes in as a here-string, so the `jq` takes the place of the
+# substitution's own shell and is the only process. The newline that adds is
+# blank to JSON. An output with no closing `x` — a host where the shell cannot
+# write the here-string's file, say — is read again through a pipe.
 JX_FILTER='def jx_ind($n): [range($n)] | map("  ") | join("");
 def jx_pp($n): if type == "object" then
     (if length == 0 then "{}" else "{\n" + ([to_entries[] | jx_ind($n + 1) + (.key | tojson) + ": " + (.value | jx_pp($n + 1))] | join(",\n")) + "\n" + jx_ind($n) + "}" end)
@@ -1010,30 +1017,31 @@ def jx_pp($n): if type == "object" then
 def jx_r: if type == "string" then . else jx_pp(0) end;
 def jx_f($vs; f): [$vs[] | try (f // empty | jx_r + "\n") catch ""] | add // "" | explode | map(select(. != 0)) | implode;
 [try inputs catch empty] as $vs
-| (try jx_f($vs; .tool_name) catch ""), "\u0000",
-  (try jx_f($vs; .tool_input.file_path // .tool_input.notebook_path) catch ""), "\u0000",
-  (try jx_f($vs; .tool_input.command) catch ""), "\u0000",
-  (try jx_f($vs; .tool_use_id) catch ""), "\u0000",
-  (try jx_f($vs; .cwd) catch ""), "\u0000"'
+| [(try jx_f($vs; .tool_name) catch ""),
+   (try jx_f($vs; .tool_input.file_path // .tool_input.notebook_path) catch ""),
+   (try jx_f($vs; .tool_input.command) catch ""),
+   (try jx_f($vs; .tool_use_id) catch ""),
+   (try jx_f($vs; .cwd) catch "")]
+| (map(utf8bytelength | tostring) | join(" ")), "\n", .[], "x"'
 jx_strip() {  # jx_strip <var> — drop every trailing newline, as `$( )` does
   local _v
   eval "_v=\${$1}"
   while [ "${_v%"$NL"}" != "$_v" ]; do _v=${_v%"$NL"}; done
   eval "$1=\$_v"
 }
-jx_read() {  # jx_read — the six fields from stdin, each up to its NUL
-  IFS= read -r -d '' tool; IFS= read -r -d '' jx_path; IFS= read -r -d '' cmd_exact
-  IFS= read -r -d '' jx_tuid; IFS= read -r -d '' jx_cwd
-  return 0
+jx_cut() {  # jx_cut — the fields out of $jx_out, each by its byte length
+  local LC_ALL=C _a _b _c _d _e _r="${jx_out#*"$NL"}"
+  read -r _a _b _c _d _e <<<"${jx_out%%"$NL"*}"
+  tool=${_r:0:_a}
+  jx_path=${_r:_a:_b}
+  cmd_exact=${_r:_a+_b:_c}
+  jx_tuid=${_r:_a+_b+_c:_d}
+  jx_cwd=${_r:_a+_b+_c+_d:_e}
 }
 tool=""; jx_path=""; cmd_exact=""; jx_tuid=""; jx_cwd=""
-if jx_tmp=$(mktemp "${TMPDIR:-/tmp}/cc-gate-pretool.XXXXXX" 2>/dev/null); then
-  printf '%s' "$input" | jq -n -j "$JX_FILTER" >"$jx_tmp"
-  jx_read <"$jx_tmp"
-  rm -f "$jx_tmp"
-else
-  jx_read < <(printf '%s' "$input" | jq -n -j "$JX_FILTER")
-fi
+jx_out=$(exec jq -n -j "$JX_FILTER" <<<"$input")
+case "$jx_out" in *x) ;; *) jx_out=$(printf '%s' "$input" | jq -n -j "$JX_FILTER") ;; esac
+case "$jx_out" in *x) jx_cut ;; esac
 jx_strip tool; jx_strip jx_path; jx_strip jx_tuid; jx_strip jx_cwd
 # An empty tool name is not a tool this hook has no opinion about; it is an
 # input it could not read. The two must not share a branch — the second is a
@@ -1684,11 +1692,20 @@ cmd=$cmd_exact; jx_strip cmd
 cmd_exact="${cmd_exact%"$NL"}"
 tuid=$jx_tuid
 pcwd=$jx_cwd
-if [ -n "$pcwd" ] && [ -d "$pcwd" ]; then pcwd=$(cd "$pcwd" && pwd -P); else pcwd=$(pwd -P); fi
 caller=""; caller_key=""
 if [ "$THP_OK" = 1 ]; then
-  caller=$(thp_caller_key)
-  [ -n "$caller" ] && caller_key=$(thp_key_norm "$caller")
+  if [ -n "$pcwd" ] && [ -d "$pcwd" ]; then
+    thp_phys_into pcwd "$pcwd"
+  else
+    thp_phys_into pcwd .
+    [ -n "$pcwd" ] || pcwd=$(pwd -P)
+  fi
+  thp_caller_key_into caller
+  [ -n "$caller" ] && thp_key_norm_into caller_key "$caller"
+elif [ -n "$pcwd" ] && [ -d "$pcwd" ]; then
+  pcwd=$(cd "$pcwd" && pwd -P)
+else
+  pcwd=$(pwd -P)
 fi
 
 # The one admit line every message below prescribes. It carries no unquoted
