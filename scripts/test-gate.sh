@@ -61513,7 +61513,8 @@ check "68: 줄 고르기 헬퍼는 tail·grep 파이프라인과 같은 답을 �
 
 # 세그먼트의 대상 조회. S1 은 마지막 두 행의 `대상` 이 `-` 와 빈 값이라 그 앞 행이 답이고,
 # S2 는 쓸 수 있는 값이 없어 매니페스트의 하나뿐인 대상이 답이다. S10 의 행은 S1 의 글자를
-# 담고 있고, 끝의 S3 행은 근거에만 `세그먼트=S1` 을 적는다.
+# 담고 있지만 S1 의 조회가 가르지 않고, S3 행은 근거에만 `세그먼트=S1` 을 적어 갈라 본 뒤
+# 버린다. S4·S5·S6 은 `세그먼트` 필드가 행 끝, 탭, 빈칸 없는 `|` 로 끝나는 행이다.
 #
 # 행 수를 함께 재는 이유: 답은 마지막 값 하나인데 행 전부를 필드로 가르면 원장이 길수록
 # `snapshot` 이 느려지고, 프로세스 수는 그대로라 프로세스 수 상한으로는 드러나지 않는다.
@@ -61529,10 +61530,13 @@ check "68: 줄 고르기 헬퍼는 tail·grep 파이프라인과 같은 답을 �
   printf -- '- `자율 승인` | 교대=1 | kind=exec | 대상= | 세그먼트=S1 | prev=x\n'
   printf -- '- `자율 승인` | 교대=1 | kind=exec | 대상=ten | 세그먼트=S10 | prev=x\n'
   printf -- '- `자율 승인` | 교대=1 | kind=exec | 대상=three | 세그먼트=S3 | 근거=세그먼트=S1 | prev=x\n'
+  printf -- '- `자율 승인` | 교대=1 | kind=exec | 대상=four | 세그먼트=S4\n'
+  printf -- '- `자율 승인` | 교대=1 | kind=exec | 대상=five | 세그먼트=S5\t| prev=x\n'
+  printf -- '- `자율 승인` | 교대=1 | kind=exec | 대상=six | 세그먼트=S6| prev=x\n'
 } > "$M68/ledger-alias.md"
 check "68: 세그먼트의 대상은 마지막의 쓸 수 있는 값이고 그 뒤의 행만 필드로 가른다" \
-  "$(m68 alias "$M68/ledger-alias.md" "$M68/manifest.md" "$M68/run" S1 S2 S10 S3 S9)" \
-  "S1=last split=5;S2=m68 split=1;S10=ten split=1;S3=three split=1;S9=m68 split=0;"
+  "$(m68 alias "$M68/ledger-alias.md" "$M68/manifest.md" "$M68/run" S1 S2 S10 S3 S4 S5 S6 S9)" \
+  "S1=last split=4;S2=m68 split=1;S10=ten split=1;S3=three split=1;S4=four split=1;S5=five split=1;S6=six split=1;S9=m68 split=0;"
 check "68: 빈 원장에서 세그먼트의 대상은 매니페스트의 하나뿐인 대상이다" \
   "$(m68 alias "$M68/empty.md" "$M68/manifest.md" "$M68/run" S1)" "S1=m68 split=0;"
 

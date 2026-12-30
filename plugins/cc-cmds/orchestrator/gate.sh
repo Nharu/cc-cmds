@@ -38678,8 +38678,9 @@ gate_segment_target_alias() {
   # splitting a row into fields with builtins costs milliseconds, so splitting
   # every row of the segment made a snapshot slower the longer the run was. The
   # rows are cut into an array by one assignment, and only a row holding the
-  # text `세그먼트=<segment>` is split.
-  local seg=$1 a='' rows r v n=0 i opts="$-" oldifs="$IFS"
+  # text `세그먼트=<segment>` with a field's end after it — a blank, `|` or the
+  # end of the row — is split, so the rows of `A2` are not split for `A`.
+  local seg=$1 a='' rows r v n=0 i opts="$-" oldifs="$IFS" tab=$'\t'
   local -a all
   gate_rows_into rows '자율 승인'
   IFS=$'\n'
@@ -38691,7 +38692,7 @@ gate_segment_target_alias() {
   while [ "$i" -gt 0 ]; do
     i=$((i - 1))
     r="${all[$i]}"
-    case "$r" in *"세그먼트=$seg"*) ;; *) continue ;; esac
+    case "$r" in *"세그먼트=$seg"|*"세그먼트=$seg"["| $tab"]*) ;; *) continue ;; esac
     gate_rows_eq_memo_into v "$r" '- `자율 승인`' '세그먼트' "$seg"
     [ -n "$v" ] || continue
     gate_row_field_into v "${r#*|}" '대상' || continue
