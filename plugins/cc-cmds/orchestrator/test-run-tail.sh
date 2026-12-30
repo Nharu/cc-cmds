@@ -5340,16 +5340,21 @@ check "아침 보고: 런 끝 꼬리가 이관 절을 종료 줄 앞에서 부�
 # ---------------------------------------------------------------------------
 eval "$(awk 'index($0, "gate_merge_turn_tally() {") == 1 { on = 1 } on { print } on && /^}/ { exit }' "$script_dir/gate.sh")"
 R37="$WORK/r37"; mkdir -p "$R37"
-r37_repo() {  # r37_repo <이름> [충돌] — 베어 원격과 세그먼트 워크트리, 그 뒤 앞서 나간 베이스 T
-  local d="$R37/$1" c=${2:-}
+r37_wf() {  # r37_wf <파일> <이름> <on 의 내용> — 지금 디렉터리에 워크플로 파일 하나
+  mkdir -p .github/workflows; printf 'name: %s\non:%b\njobs: {}\n' "$2" "$3" > ".github/workflows/$1.yml"
+}
+# r37_repo <이름> [충돌] [함수] — 베어 원격과 세그먼트 워크트리, 그 뒤 앞서 나간 베이스 T. 함수는
+# 두 커밋의 워크플로 파일을 쓴다. 인자는 세그먼트가 갈라지기 전이면 `앞`, 앞서 나간 베이스면 `뒤` 다.
+r37_repo() {
+  local d="$R37/$1" c=${2:-} w=${3:-:}
   mkdir -p "$d/run"; : > "$d/ledger.md"; : > "$d/parks"
   ( git init -q --bare "$d/origin.git" && git init -q "$d/wt" && cd "$d/wt" \
     && git config user.email t@example.invalid && git config user.name T && git config commit.gpgsign false \
-    && echo one > a.txt && git add -A && git commit -qm one && git branch -M main \
+    && echo one > a.txt && "$w" 앞 && git add -A && git commit -qm one && git branch -M main \
     && git remote add origin "$d/origin.git" && git push -q origin main \
     && git checkout -q -b seg && echo s > s.txt && { [ -z "$c" ] || echo mine > u.txt; } \
     && git add -A && git commit -qm seg && git push -q origin seg && git rev-parse HEAD > "$d/rv" \
-    && git checkout -q main && echo up > u.txt && git add -A && git commit -qm up && git push -q origin main \
+    && git checkout -q main && echo up > u.txt && "$w" 뒤 && git add -A && git commit -qm up && git push -q origin main \
     && git rev-parse HEAD > "$d/t" && git checkout -q seg ) >/dev/null 2>&1
 }
 r37_in() {  # r37_in <이름> <명령…> — 그 픽스처의 런 상태와 스텁을 세운 서브셸
@@ -5526,17 +5531,72 @@ r37_repo short; printf 'W1,W2\nW1\n' > "$R37/short/checks"; printf 'W1\nW2\n' > 
 check "37: 새 HEAD 에 실행이 있는데 검사가 끝내 나타나지 않은 워크플로는 이름을 경고하고 차례를 놓고 park 없이 4 다" \
   "$(MERGE_TURN_REGISTER_SECS=0 r37_loop short '이동 실제')|$(r37_acts short)|$(r37_n short ledger.md '사유=검사 등록 대기 상한')|$(r37_n short warns '(없는 워크플로: W2)')|$(r37_n short parks '')" \
   "4/0/줄 밖|줄섬,잡음,재합류,놓음|1|1|0"
-# PR 을 열 때만 도는 워크플로처럼 push 로 시작되지 않은 것은 새 HEAD 에 실행이 없다.
-r37_repo gone; printf 'W1,W2\nW1\n' > "$R37/gone/checks"; printf 'W1\n' > "$R37/gone/runs"
-check "37: 새 HEAD 에 실행이 없는 워크플로는 상한 뒤 이름을 경고하고, 차례를 쥔 채 0 으로 머지에 간다" \
+# 새 HEAD 에 실행이 없는 워크플로는 push 한 트리의 정의가 push 로 시작되지 않는다고 말할 때만 넘긴다.
+r37_wf_gone() { [ "$1" = 뒤 ] || { r37_wf w1 W1 ' [push, pull_request]'; r37_wf w2 W2 '\n  pull_request:\n    types: [opened, labeled]'; }; }
+r37_wf_late() { [ "$1" = 뒤 ] || { r37_wf w1 W1 ' push'; r37_wf w2 W2 ' pull_request'; }; }
+r37_wf_ren() { r37_wf w1 W1 ' push'; if [ "$1" = 뒤 ]; then r37_wf w2 W3 ' push'; else r37_wf w2 W2 ' push'; fi; }
+r37_wf_drop() { r37_wf w1 W1 ' push'; if [ "$1" = 뒤 ]; then rm .github/workflows/w2.yml; else r37_wf w2 W2 ' push'; fi; }
+r37_none() {  # r37_none <이름> <경고에 실릴 이름> — 상한에서 머지로 가지 않고 끝난 결과
+  printf '%s|%s|%s' "$(MERGE_TURN_REGISTER_SECS=0 r37_loop "$1" '이동 실제')" \
+    "$(r37_n "$1" warns "(없는 워크플로: $2)")" "$(r37_n "$1" parks '')"
+}
+r37_repo late '' r37_wf_late; printf 'W1,W2\nW1\n' > "$R37/late/checks"; printf 'W1\n' > "$R37/late/runs"
+check "37: 실행이 아직 만들어지지 않은 워크플로가 push 로 시작되는 것이면 상한 뒤 이름을 경고하고 park 없이 4 다" \
+  "$(r37_none late W2)" "4/0/줄 밖|1|0"
+r37_repo nofile '' r37_wf_drop; printf 'W1,X\nW1\n' > "$R37/nofile/checks"; printf 'W1\n' > "$R37/nofile/runs"
+check "37: 어느 트리에도 파일이 없는 워크플로는 시작 조건을 알 수 없어 넘기지 않고 4 다" \
+  "$(r37_none nofile X)" "4/0/줄 밖|1|0"
+r37_repo renheld '' r37_wf_ren; printf 'W1,W2\nW1\n' > "$R37/renheld/checks"; printf 'W1\nW3\n' > "$R37/renheld/runs"
+check "37: 베이스가 이름을 바꾼 워크플로의 실행에 아직 검사가 없으면 두 이름을 경고하고 4 다" \
+  "$(r37_none renheld 'W2, W3')" "4/0/줄 밖|1|0"
+r37_repo renlate '' r37_wf_ren; printf 'W1,W2\nW1\n' > "$R37/renlate/checks"; printf 'W1\n' > "$R37/renlate/runs"
+check "37: 베이스가 이름을 바꾼 워크플로의 실행이 아직 없으면 넘기지 않고 4 다" \
+  "$(r37_none renlate W2)" "4/0/줄 밖|1|0"
+r37_repo rendone '' r37_wf_ren; printf 'W1,W2\nW1,W3\n' > "$R37/rendone/checks"; printf 'W1\nW3\n' > "$R37/rendone/runs"
+check "37: 베이스가 이름을 바꾼 워크플로의 검사가 새 이름으로 있으면 0 으로 머지에 간다" \
+  "$(MERGE_TURN_REGISTER_SECS=0 r37_loop rendone '이동 실제')|$(r37_n rendone warns '돌지 않은 워크플로가 있습니다 (W2)')" "0/0/쥠|1"
+r37_repo drop '' r37_wf_drop; printf 'W1,W2\nW1\n' > "$R37/drop/checks"; printf 'W1\n' > "$R37/drop/runs"
+check "37: 베이스가 지운 워크플로는 이름을 경고하고 0 으로 머지에 간다" \
+  "$(MERGE_TURN_REGISTER_SECS=0 r37_loop drop '이동 실제')|$(r37_n drop warns '돌지 않은 워크플로가 있습니다 (W2)')" "0/0/쥠|1"
+r37_bad=""
+r37_on() {  # r37_on <기대> <on 의 내용> — 시작 조건 판독 한 사례. 실패는 모아서 한 줄로 낸다.
+  local got; got=$(printf 'name: x\n%b\njobs: {}\n' "$2" | driver_workflow_on_push seg/a-1)
+  [ "$got" = "$1" ] || r37_bad="$r37_bad [$2 → ${got:-빈 값}]"
+}
+r37_on 가능 'on: push'
+r37_on 가능 'on: [workflow_dispatch, pull_request]'
+r37_on 가능 'on:\n  - workflow_dispatch\n  - push'
+r37_on 가능 'on:\n- pull_request'
+r37_on 가능 'on:\n  pull_request:\n  workflow_dispatch:'
+r37_on 가능 'on:\n  pull_request:\n    branches: [main]'
+r37_on 가능 'on:\n  pull_request:\n    types: [opened, synchronize]'
+r37_on 가능 'on:\n  pull_request_target:\n    types:\n      - opened\n      - "synchronize"'
+r37_on 가능 'on:\n  pull_request:\n    types: [opened,\n      synchronize]'
+r37_on 가능 'on:\n  pull_request:\n    types: [labeled]\n  push:\n    branches: [main, seg/a-1]'
+r37_on 가능 "on:\n  push:\n    branches:\n      - main\n      - 'seg/**'"
+r37_on 가능 'on:\n  push:\n    branches-ignore: [main]'
+r37_on 가능 'on:\n  push:\n    paths: [a.txt]'
+r37_on 가능 'on: {pull_request: {types: [opened]}}'
+r37_on 가능 'on:\n  pull_request: &a\n    types: [opened]'
+r37_on 가능 'x: 1'
+r37_on 안함 'on: workflow_dispatch'
+r37_on 안함 'on: [workflow_dispatch, schedule]'
+r37_on 안함 '"on":\n  pull_request:\n    types: [opened, labeled] # synchronize'
+r37_on 안함 'on:\n  pull_request:\n    types:\n    - opened\n    branches: [main]'
+r37_on 안함 'on:\n  push:\n    branches: [main]\n    tags: ["v*"]\n  pull_request:\n    types: [labeled]'
+r37_on 안함 'on:\n  push:\n    tags:\n      - "v*"\n  schedule:\n    - cron: "0 0 * * *"'
+check "37: 시작 조건 판독은 push 로 시작되지 않음이 확인되는 모양만 안함 이고 나머지는 가능 이다" "$r37_bad" ""
+
+r37_repo gone '' r37_wf_gone; printf 'W1,W2\nW1\n' > "$R37/gone/checks"; printf 'W1\n' > "$R37/gone/runs"
+check "37: PR 을 열거나 라벨을 붙일 때만 도는 워크플로는 상한 뒤 이름을 경고하고, 차례를 쥔 채 0 으로 머지에 간다" \
   "$(MERGE_TURN_REGISTER_SECS=0 r37_loop gone '이동 실제')|$(r37_acts gone)|$(r37_n gone warns '돌지 않은 워크플로가 있습니다 (W2)')|$(r37_has gone)|$(r37_n gone parks '')" \
   "0/0/쥠|줄섬,잡음,재합류|1|합침|0"
 r37_repo norun; printf 'W1,W2\nW1\n' > "$R37/norun/checks"
 check "37: 새 HEAD 의 실행 목록을 읽지 못하면 빠진 워크플로를 넘기지 않고 4 다" \
   "$(MERGE_TURN_REGISTER_SECS=0 r37_loop norun '이동 실제')|$(r37_n norun warns '(없는 워크플로: W2)')" "4/0/줄 밖|1"
-r37_repo svc; printf -- '-,W1\n-\n' > "$R37/svc/checks"; : > "$R37/svc/runs"
-check "37: 새 HEAD 에 워크플로 밖의 검사만 있고 실행이 하나도 없으면 빠진 워크플로를 경고하고 0 으로 머지에 간다" \
-  "$(MERGE_TURN_REGISTER_SECS=0 r37_loop svc '이동 실제')|$(r37_n svc warns '돌지 않은 워크플로가 있습니다 (W1)')|$(r37_has svc)" "0/0/쥠|1|합침"
+r37_repo svc '' r37_wf_gone; printf -- '-,W2\n-\n' > "$R37/svc/checks"; : > "$R37/svc/runs"
+check "37: 새 HEAD 에 워크플로 밖의 검사만 있고 실행이 하나도 없으면 빠진 워크플로를 넘기지 않고 4 다" \
+  "$(r37_none svc W2)" "4/0/줄 밖|1|0"
 r37_repo bare; printf 'W1\n없음\n' > "$R37/bare/checks"; : > "$R37/bare/runs"
 check "37: 새 HEAD 에 검사가 하나도 없으면 실행이 없어도 빠진 워크플로를 넘기지 않고 4 다" \
   "$(MERGE_TURN_REGISTER_SECS=0 r37_loop bare '이동 실제')|$(r37_n bare warns '(없는 워크플로: W1)')" "4/0/줄 밖|1"

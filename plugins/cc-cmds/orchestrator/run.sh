@@ -16994,24 +16994,173 @@ driver_head_run_workflows() {
   gh_q "$1" run list --commit "$2" --limit 100 --json workflowName --jq '.[].workflowName'
 }
 
+driver_tree_workflows() {
+  # driver_tree_workflows <worktree> <sha> — the workflow files of that commit,
+  # `<name>\t<path>` a line. A file with no top-level `name` goes by its path,
+  # as GitHub names it. 1 when the commit could not be read.
+  local files p n
+  files=$(git -C "$1" -c core.quotePath=false ls-tree --name-only "$2" .github/workflows/ 2>/dev/null) || return 1
+  while IFS= read -r p; do
+    case "$p" in *.yml|*.yaml) ;; *) continue ;; esac
+    n=$(git -C "$1" show "$2:$p" 2>/dev/null | LC_ALL=C awk -v q="'" '
+      !got && /^name[ \t]*:/ {
+        got = 1; sub(/^name[ \t]*:[ \t]*/, ""); sub(/[ \t]+#.*$/, ""); sub(/[ \t]+$/, "")
+        if ($0 ~ /^".*"$/ || $0 ~ ("^" q ".*" q "$")) $0 = substr($0, 2, length($0) - 2)
+        print
+      }') || return 1
+    printf '%s\t%s\n' "${n:-$p}" "$p"
+  done <<<"$files"
+}
+
+driver_workflow_on_push() {
+  # driver_workflow_on_push <branch> — whether a push to a pull request's branch
+  # may start the workflow file on stdin: `안함` only when its `on` proves it
+  # does not, `가능` otherwise, any shape this reader does not know included. A
+  # push starts `pull_request` and `pull_request_target` unless their `types`
+  # leave out `synchronize`, and `push` unless it names tags alone or literal
+  # `branches` without this one. The top-level `on` is found the way the gate's
+  # `gate_label_ack_types` finds it.
+  LC_ALL=C awk -v q="'" -v br="$1" '
+    function unq(s) { gsub(/"/, "", s); gsub(q, "", s); return s }
+    function trimc(s) { sub(/[ \t]+#.*$/, "", s); sub(/^#.*$/, "", s); sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    function event(s) { return s == "push" || s == "pull_request" || s == "pull_request_target" }
+    function say(s) { print s; exit }
+    # the list under the key on line i, into V; its length, 0 when not readable
+    function list(i,   s, m, w, j, c) {
+      s = line[i]; sub(/^[^:]*:/, "", s); s = trimc(s); c = 0
+      if (s ~ /^\[.*\]$/) {
+        m = split(substr(s, 2, length(s) - 2), w, ",")
+        for (j = 1; j <= m; j++) V[++c] = unq(trimc(w[j]))
+        return c
+      }
+      if (s != "") return 0
+      for (j = i + 1; j <= n; j++) {
+        s = line[j]; sub(/^[ \t]*/, "", s)
+        if (lind[j] < lind[i] || (lind[j] == lind[i] && s !~ /^-/)) break
+        if (s !~ /^-/) return 0
+        V[++c] = unq(trimc(substr(s, 2)))
+      }
+      return c
+    }
+    /^(---|\.\.\.)([ \t].*)?$/ { if (content) bad = 1; next }
+    !/^[ \t]*(#.*)?$/ { content = 1 }
+    !found {
+      k = $0; sub(/[ \t]*:.*$/, "", k)
+      if ($0 ~ /^[^ \t#][^:]*:/ && (k == "on" || k == "\"on\"" || k == q "on" q || k == "true")) {
+        found = 1; v = $0; sub(/^[^:]*:/, "", v); v = trimc(v)
+        if (v != "") scalar = 1; else inblk = 1
+      }
+      next
+    }
+    inblk {
+      if ($0 ~ /^[ \t]*(#.*)?$/) next
+      if ($0 !~ /^[ \t-]/) { inblk = 0; next }
+      ind = match($0, /[^ \t]/) - 1
+      if (minind == "" || ind < minind) minind = ind
+      line[++n] = $0; lind[n] = ind
+    }
+    END {
+      if (bad || !found) say("가능")
+      if (scalar) {
+        if (v ~ /^\[.*\]$/) v = substr(v, 2, length(v) - 2)
+        m = split(v, w, ",")
+        for (i = 1; i <= m; i++) {
+          s = unq(trimc(w[i]))
+          if (s !~ /^[A-Za-z_]+$/ || event(s)) say("가능")
+        }
+        say("안함")
+      }
+      if (n == 0) say("가능")
+      for (i = 1; i <= n; i++) if (line[i] ~ /(^|[ \t:,\[-])[&*][A-Za-z0-9_]/ || line[i] ~ /<</) say("가능")
+      for (i = 1; i <= n; i++) {
+        if (lind[i] != minind) continue
+        s = line[i]; sub(/^[ \t]*/, "", s)
+        if (s ~ /^-/) {
+          s = unq(trimc(substr(s, 2)))
+          if (s !~ /^[A-Za-z_]+$/ || event(s)) say("가능")
+          continue
+        }
+        k = s; sub(/[ \t]*:.*$/, "", k); k = unq(k)
+        if (k !~ /^[A-Za-z_]+$/) say("가능")
+        if (!event(k)) continue
+        sub(/^[^:]*:/, "", s)
+        if (trimc(s) != "") say("가능")
+        cmin = ""; ti = 0; bi = 0; tag = 0
+        for (j = i + 1; j <= n && lind[j] > minind; j++) if (cmin == "" || lind[j] < cmin) cmin = lind[j]
+        for (j = i + 1; j <= n && lind[j] > minind; j++) {
+          if (lind[j] != cmin) continue
+          s = line[j]; sub(/^[ \t]*/, "", s); sub(/[ \t]*:.*$/, "", s); s = unq(s)
+          if (s == "types") ti = j
+          if (s == "branches") bi = j
+          if (s == "branches-ignore") say("가능")
+          if (s == "tags" || s == "tags-ignore") tag = 1
+        }
+        if (k == "push") {
+          if (!bi && tag) continue
+          c = bi ? list(bi) : 0
+          if (!c) say("가능")
+          for (j = 1; j <= c; j++) if (V[j] !~ /^[A-Za-z0-9_.\/-]+$/ || V[j] == br) say("가능")
+        } else {
+          c = ti ? list(ti) : 0
+          if (!c) say("가능")
+          for (j = 1; j <= c; j++) if (V[j] !~ /^[a-z_]+$/ || V[j] == "synchronize") say("가능")
+        }
+      }
+      say("안함")
+    }' 2>/dev/null || printf '가능'
+}
+
+driver_push_left_out() {
+  # driver_push_left_out <worktree> <previous head> <sha> <branch> <missing>
+  # <names> — 0 when the trees prove the push to <sha> started none of the
+  # <missing> workflows: its file on <sha> does not start on a push, or the
+  # previous head had the file and <sha> does not, the base having renamed or
+  # dropped it. A renamed one runs under a name the previous head did not have,
+  # so then every such name that may start on a push has to be among <names>,
+  # the workflows with a check. 1 otherwise: a workflow with no file on either
+  # tree (one GitHub itself provides) and a tree that could not be read included.
+  local old new had='' m n p seen gone=0
+  old=$(driver_tree_workflows "$1" "$2") || return 1
+  new=$(driver_tree_workflows "$1" "$3") || return 1
+  while IFS=$'\t' read -r m p; do had="$had$m"$'\n'; done <<<"$old"
+  while IFS= read -r n; do
+    seen=0
+    while IFS=$'\t' read -r m p; do
+      [ -n "$p" ] && [ "$m" = "$n" ] || continue
+      seen=1
+      [ "$(git -C "$1" show "$3:$p" 2>/dev/null | driver_workflow_on_push "$4")" = '안함' ] || return 1
+    done <<<"$new"
+    [ "$seen" = 0 ] || continue
+    case $'\n'"$had" in *$'\n'"$n"$'\n'*) gone=1 ;; *) return 1 ;; esac
+  done <<<"$5"
+  [ "$gone" = 1 ] || return 0
+  while IFS=$'\t' read -r m p; do
+    [ -n "$p" ] || continue
+    case $'\n'"$had"$'\n'"$6"$'\n' in *$'\n'"$m"$'\n'*) continue ;; esac
+    [ "$(git -C "$1" show "$3:$p" 2>/dev/null | driver_workflow_on_push "$4")" = '안함' ] || return 1
+  done <<<"$new"
+  return 0
+}
+
 DRIVER_WAIT_MISSING=""
 driver_wait_pushed_head() {
-  # driver_wait_pushed_head <slug> <branch> <sha> <workflows> — 0 once the pull
-  # request reads <sha> as its head and every one of <workflows>, those the
-  # previous head had checks from, has a check on it; with none named, one check
-  # is enough. Past MERGE_TURN_REGISTER_SECS the workflows still missing are in
-  # DRIVER_WAIT_MISSING, and it is 2 when <sha> has a check, one outside a
-  # workflow included, and none of the missing ones has a run on it: the push did
-  # not start them — they run on the pull request's opening, a label or by hand,
-  # or the base renamed or dropped them — so no check of theirs is coming.
-  # Anything else, a run list that could not be read included, is 1; a list read
-  # as empty is a commit with no run. Without this the previous head's
+  # driver_wait_pushed_head <slug> <branch> <sha> <workflows> <worktree>
+  # <previous head> — 0 once the pull request reads <sha> as its head and every
+  # one of <workflows>, those the previous head had checks from, has a check on
+  # it; with none named, one check is enough. Past MERGE_TURN_REGISTER_SECS the
+  # workflows still missing are in DRIVER_WAIT_MISSING, and it is 2 when no
+  # check of theirs is coming: <sha> has runs, each of them has a check, and the
+  # two trees prove the push did not start the missing ones
+  # (`driver_push_left_out`). A run not there yet is no such proof — GitHub may
+  # create it later than this wait. Anything else is 1, a run list that is empty
+  # or could not be read included, and a run with no check yet joins
+  # DRIVER_WAIT_MISSING. Without this the previous head's
   # checks would be read as the new one's, and a head some workflow has not
   # reached yet as a passed one. Workflows and not check names: a job that needs
   # another registers only when that one is done. The `-` of a check outside a
   # workflow is not waited for: a service may post it only once the jobs it
   # reports on are over. A passed deadline is 0: the loop's next lap ends on it.
-  local GH_Q_SECS="$MERGE_TURN_REMOTE_SECS" start ph names runs
+  local GH_Q_SECS="$MERGE_TURN_REMOTE_SECS" start ph names runs late
   start=$(date -u +%s)
   while :; do
     if past_deadline; then return 0; fi
@@ -17025,7 +17174,13 @@ driver_wait_pushed_head() {
     if [ $(( $(date -u +%s) - start )) -ge "$MERGE_TURN_REGISTER_SECS" ]; then
       [ -n "$names" ] || return 1
       runs=$(driver_head_run_workflows "$1" "$3") || return 1
-      [ -z "$(printf '%s\n' "$DRIVER_WAIT_MISSING" | grep -xF -e "$runs" || true)" ] || return 1
+      [ -n "$runs" ] || return 1
+      late=$(printf '%s\n' "$runs" | grep -vxF -e "$names" | grep . || true)
+      if [ -n "$late" ]; then
+        DRIVER_WAIT_MISSING=$(printf '%s\n%s\n' "$DRIVER_WAIT_MISSING" "$late" | LC_ALL=C sort -u)
+        return 1
+      fi
+      driver_push_left_out "$5" "$6" "$3" "$2" "$DRIVER_WAIT_MISSING" "$names" || return 1
       return 2
     fi
     sleep "$(checks_poll_sec)"
@@ -17156,9 +17311,9 @@ driver_merge_fresh_loop() {
       if run_gate_call gate_metrics_timed "$MERGE_TURN_PUSH_SECS" env GIT_TERMINAL_PROMPT=0 \
            git -C "$wt" push --quiet origin "HEAD:refs/heads/$branch" >&2; then
         log "$seg: 베이스를 합친 HEAD 를 push 했습니다 ($head) — 새 HEAD 의 검사를 기다립니다"
-        rc=0; driver_wait_pushed_head "$slug" "$branch" "$head" "$want" || rc=$?
+        rc=0; driver_wait_pushed_head "$slug" "$branch" "$head" "$want" "$wt" "${ph#* }" || rc=$?
         if [ "$rc" = 2 ]; then
-          warn "$seg: 새 HEAD 에서 돌지 않은 워크플로가 있습니다 (${DRIVER_WAIT_MISSING//$'\n'/, }) — push 로 시작되지 않는 워크플로로 보고, 등록된 검사로 계속합니다"
+          warn "$seg: 새 HEAD 에서 돌지 않은 워크플로가 있습니다 (${DRIVER_WAIT_MISSING//$'\n'/, }) — 워크플로 정의로 보아 이 push 로 시작되지 않으므로 등록된 검사로 계속합니다"
           rc=0
         fi
         [ "$rc" != 0 ] || continue
