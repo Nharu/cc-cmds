@@ -75172,7 +75172,7 @@ check "87: 머지됨 조립 함수는 호출자의 상태 필드를 거절한다
 
 # ---------------------------------------------------------------------------
 # 87b. 리뷰 사이클의 수렴 — cycle 팔의 거절, 파견 거절 셋, review-carry act
-# --- section: 87b | group: base | covers: act, plan, snapshot | anchors: 87b: 리포트 요약과 숫자가 다른 cycle 행은 rc 2 다, 87b: 몫 줄과 몫 항목 수가 다른 cycle 행은 rc 2 다, 87b: 자기·머지된·없는 세그먼트에 배정한 몫은 rc 2 다, 87b: 상한에 닿은 세그먼트의 구현 파견은 rc 3 이다, 87b: 상한의 리드 수정 파견은 상한 구현 거절에 걸리지 않고 통과한다, 87b: 리드 수정 행이 선 세그먼트의 둘째 리드 수정 파견은 rc 3 이다, 87b: 세그먼트와 다른 --slice 의 리뷰 파견은 rc 3 이다, 87b: 부적격 사이클의 review-carry act 는 rc 3 이다, 87b: 빈 argv 의 base-check act 는 행 빌더에 닿는다 (rc 3), 87b: review-line 은 마지막으로 실린 브랜치·선언 집합과 다음 사이클 리포트로 프롬프트를 낸다, 87b: review-line 이 낸 프롬프트의 리뷰 파견은 게이트를 지난다, 87b: 표류 걸음은 머지 에 닿는다, 87b: 마지막 행 뒤 HEAD 그대로의 재리뷰는 rc 3 이다, 87b: 세그먼트 S7 의 행위는 그 세그먼트 워크트리에서 돈다, 87b: 리드 수정 세그먼트의 git push 는 자동 해소를 비우면 통과하고 0 이면 승인 대기다, 87b: 사전 인가 없는 이슈 생성은 자동 해소를 비우면 통과하고 0 이면 승인 대기다 ---
+# --- section: 87b | group: base | covers: act, plan, snapshot | anchors: 87b: 리포트 요약과 숫자가 다른 cycle 행은 rc 2 다, 87b: 몫 줄과 몫 항목 수가 다른 cycle 행은 rc 2 다, 87b: 자기·머지된·없는 세그먼트에 배정한 몫은 rc 2 다, 87b: 상한에 닿은 세그먼트의 구현 파견은 rc 3 이다, 87b: 상한의 리드 수정 파견은 상한 구현 거절에 걸리지 않고 통과한다, 87b: 리드 수정 행이 선 세그먼트의 둘째 리드 수정 파견은 rc 3 이다, 87b: 멈춘 리드 수정의 사람 답 운반은 rc 19 로 재부착을 말한다, 87b: 멈춘 리드 수정은 제 세션의 재부착만 통과하고 다른 세션과 새 파견은 rc 3 이다, 87b: 세그먼트와 다른 --slice 의 리뷰 파견은 rc 3 이다, 87b: 부적격 사이클의 review-carry act 는 rc 3 이다, 87b: 빈 argv 의 base-check act 는 행 빌더에 닿는다 (rc 3), 87b: review-line 은 마지막으로 실린 브랜치·선언 집합과 다음 사이클 리포트로 프롬프트를 낸다, 87b: review-line 이 낸 프롬프트의 리뷰 파견은 게이트를 지난다, 87b: 표류 걸음은 머지 에 닿는다, 87b: 마지막 행 뒤 HEAD 그대로의 재리뷰는 rc 3 이다, 87b: 세그먼트 S7 의 행위는 그 세그먼트 워크트리에서 돈다, 87b: 리드 수정 세그먼트의 git push 는 자동 해소를 비우면 통과하고 0 이면 승인 대기다, 87b: 사전 인가 없는 이슈 생성은 자동 해소를 비우면 통과하고 0 이면 승인 대기다 ---
 #
 # 87 의 판정이 실제 act·plan 경로에 꽂혀 있는지를 픽스처 런 하나로 잰다. 런은
 # 세그먼트 S2·S3 을 계획하고, 머지된 S4 의 행은 원장에 그대로 심는다 — 머지된
@@ -75346,6 +75346,49 @@ g3c87=$cy87_rp
 check "87b: 결함 수준 줄이 없는 확인 리뷰의 cycle 행도 기록되고 다음 은 리드 수정이다" "$rc|$(snap87s3)" "0|리드 수정"
 h87_plan S3 lead-fix "$(lf87p "$g3c87")"
 check "87b: 확인 리뷰 뒤 다음 이 리드 수정이면 둘째 리드 수정 파견은 통과한다" "$rc" "0"
+# 멈추거나 끊긴 리드 수정은 제 세션으로만 이어진다 — 그 세션의 --resume 은 다음 이 확인
+# 리뷰여도 통과하고, 사람 답의 운반은 재부착을 말하는 19 로 끝난다. 새 파견, 다른 세션,
+# 정상 완료한 리드 수정의 재부착은 한 회차의 둘째 리드 수정이라 거절된다.
+lf87_rs() {  # lf87_rs <세션 id> — S3 의 리드 수정을 그 세션에 다시 붙이는 plan
+  gateL plan --manifest "$WORK/plan-R87.md" --kind skill --target infra --segment S3 --cutpoint 커밋 \
+       --surface 워크트리쓰기 --resume "$1" -- lead-fix -p '그 답으로 이어서 진행하세요'
+}
+lf87_row() {  # lf87_row <실행 버전> <세션 id> <종단 부류> — S3 의 리드 수정 행 하나
+  printf -- '- `stage-result` | 교대=1 | 세그먼트=S3 | 스테이지=S3 | 종류=lead-fix | 종료 코드=1 | 실행 버전=%s | 세션 id=%s | 종단 부류=%s | prev=x\n' "$1" "$2" "$3" >> "$L87A"
+}
+lf87_d="$STATE_LATE/cc-cmds/run/R87"
+lf87_s1=5a607182-93a4-4fb0-8132-4d5e6f708192
+lf87_s2=6b718293-a4b5-4ac1-9243-5e6f708192a3
+cp "$L87A" "$WORK/rv87-lf.ledger"
+mkdir -p "$lf87_d/halt"
+printf '%s\n' '<!-- cc-pipeline-halt v1; writer=review-unattended; reader=orchestrator; stage=S3#7; run=R87 -->' \
+  '**스킬**: review-unattended' '**스텝**: push 전 검사 실패 — 픽스처' '**분류**: gate-unanswerable' \
+  '**질문 문면**: 픽스처의 질문' '**선택지**:' '- `이 세그먼트에서 고친다` — 고친다' '- `세그먼트 park` — 멈춘다' \
+  '<!-- /cc-pipeline-halt v1 -->' > "$lf87_d/halt/S3#7.md"
+lf87_row 7 "$lf87_s1" '의도된 park'
+printf -- '- `중단 답` | 세그먼트=S3 | 중단 기록=%s | 스킬=review-unattended | 선택지=이 세그먼트에서 고친다 | 답한 주체=사람 | 근거=픽스처 | 기록 다이제스트=%s | prev=x\n' \
+  "$lf87_d/halt/S3#7.md" "$(shasum -a 256 "$lf87_d/halt/S3#7.md" | cut -d' ' -f1)" >> "$L87A"
+lf87_ln=$(wc -l < "$L87A" | tr -d ' ')
+lf87_carry() {  # lf87_carry — 그 답을 운반하는 리드 수정 act
+  gateL act --manifest "$WORK/plan-R87.md" --kind skill --carry-answer "$lf87_ln" --target infra --segment S3 --cutpoint 커밋 \
+       --surface 워크트리쓰기 --snapshot-digest "$(h87_H)" --rationale x -- lead-fix -p "$(lf87p "$g3c87")"
+}
+check "87b: 멈춘 리드 수정 뒤의 다음 은 확인 리뷰다 (아래가 공허하지 않다)" "$(snap87s3)" "확인 리뷰"
+lf87_carry
+check "87b: 멈춘 리드 수정의 사람 답 운반은 rc 19 로 재부착을 말한다" "$rc" "19"
+lf87_rs "$lf87_s1"; lf87_a=$rc
+lf87_rs "$lf87_s2"; lf87_b=$rc
+h87_plan S3 lead-fix "$(lf87p "$g3c87")"
+check "87b: 멈춘 리드 수정은 제 세션의 재부착만 통과하고 다른 세션과 새 파견은 rc 3 이다" "$lf87_a/$lf87_b/$rc" "0/3/3"
+lf87_row 8 "$lf87_s1" '한도 종료'
+lf87_rs "$lf87_s1"
+check "87b: 한도로 끊긴 리드 수정도 제 세션의 재부착은 통과한다" "$rc" "0"
+lf87_row 9 "$lf87_s1" '정상 완료'
+lf87_rs "$lf87_s1"; lf87_a=$rc
+lf87_carry
+check "87b: 정상 완료한 리드 수정의 재부착과 이미 쓰인 답의 운반은 rc 3 이다" "$lf87_a/$rc" "3/3"
+cp "$WORK/rv87-lf.ledger" "$L87A"; rm -f "$lf87_d/halt/S3#7.md"
+
 printf -- '- `stage-result` | 교대=1 | 세그먼트=S3 | 스테이지=S3 | 종류=lead-fix | 종료 코드=0 | 종단 부류=정상 완료 | prev=x\n' >> "$L87A"
 h87_plan S3 lead-fix "$(lf87p "$g3c87")"
 check "87b: 둘째 리드 수정 행이 선 뒤의 같은 회차 리드 수정 파견은 rc 3 이다" "$rc|$(snap87s3)" "3|확인 리뷰"

@@ -39248,6 +39248,34 @@ gate_segment_lead_fix_after_last_cycle() {
   [ "$(gate_report_count "$(gate_segment_review_walk "$1")" '리드 수정 뒤')" = "1" ]
 }
 
+gate_lead_fix_reattach() {
+  # gate_lead_fix_reattach <segment> — true when `--resume` names the session of
+  # the lead fix the segment's last cycle sent, and that lead fix did not end
+  # `정상 완료`: its row follows the last cycle row and is the segment's last
+  # settled `stage-result` row, attempts that died before a session passed over.
+  #
+  # A RE-ATTACHMENT IS NOT A SECOND LEAD FIX. A lead fix's own row turns `다음`
+  # to the re-check whatever it ended as, so the `다음` check alone refuses the
+  # session that halted for a person, or was cut, and the person's answer has no
+  # way back to it. The round still holds one lead fix: a finished one, another
+  # session, and a lead fix an earlier cycle sent are judged by `다음`.
+  local row
+  [ -n "${GATE_RESUME:-}" ] || return 1
+  gate_segment_lead_fix_after_last_cycle "$1" || return 1
+  row=$(gate_stage_last_settled_row "$1")
+  [ "$(gate_row_field "$row" '종류')" = "lead-fix" ] || return 1
+  [ "$(gate_row_field "$row" '세션 id')" = "$GATE_RESUME" ] || return 1
+  [ "$(gate_row_field "$row" '종단 부류')" != "정상 완료" ]
+}
+
+gate_lead_fix_next_refuse() {
+  # gate_lead_fix_next_refuse <segment> — the lead-fix dispatch's `다음` refusal:
+  # its warning and GATE_EXIT_RULE.
+  warn "세그먼트 ${1} 의 다음 처분은 「$(gate_segment_review_next "$1")」 입니다 — 리드 수정은 「다음」 이 「리드 수정」 일 때만 파견합니다"
+  warn "스냅숏의 review_next[] 의 「다음」 을 읽고 그 처분으로 가세요"
+  exit "$GATE_EXIT_RULE"
+}
+
 gate_segment_last_cycle_is_recheck() {
   # gate_segment_last_cycle_is_recheck <segment> — true when the segment's
   # first lead-fix row precedes its last cycle row, so that cycle is a re-check.
@@ -67170,7 +67198,7 @@ gate_verb_act() {
     done
     [ $# -ge 1 ] || { warn "act --kind clause-exec 는 「절=<id>」(와 「트리=<세그먼트 id>」·「분리=예」) 뒤에 실행할 명령이 있어야 합니다"; exit "$GATE_EXIT_VOCAB"; }
   fi
-  local argv="$*" impl_budget_out='' impl_cj_out='' decl_phrase_due=''
+  local argv="$*" impl_budget_out='' impl_cj_out='' lf_next_out='' decl_phrase_due=''
 
   [ -n "$alias" ]    || { printf 'gate: --target is required\n' >&2; exit 2; }
   [ -n "$cutpoint" ] || { printf 'gate: --cutpoint is required\n' >&2; exit 2; }
@@ -68741,7 +68769,9 @@ gate_verb_act() {
     # `다음` HOLDS THE LEAD FIX AND THE REVIEW AFTER IT. The lead fix is
     # dispatched only while `다음` is `리드 수정`. That alone keeps it to one per
     # round: once a lead-fix row stands, whatever it ended as, `다음` is the
-    # re-check, and a second lead fix waits for that review to ask for it. A
+    # re-check, and a second lead fix waits for that review to ask for it. The
+    # re-attachment of that lead fix's own unfinished session is not a second
+    # one and passes (`gate_lead_fix_reattach`). A
     # re-convergence whose prompt carries the scope `설계 수준 잔여 <report>` is
     # dispatched only while `다음` is `재수렴`, and on the report of the last
     # cycle, the one whose design-level items it reads. A review dispatch
@@ -68784,10 +68814,16 @@ gate_verb_act() {
     case "${1:-}" in
       lead-fix)
         rn_next=$(gate_segment_review_next "$segment")
-        if [ "$rn_next" != "리드 수정" ] && [ -z "$rk_ok" ]; then
-          warn "세그먼트 ${segment} 의 다음 처분은 「${rn_next}」 입니다 — 리드 수정은 「다음」 이 「리드 수정」 일 때만 파견합니다"
-          warn "스냅숏의 review_next[] 의 「다음」 을 읽고 그 처분으로 가세요"
-          exit "$GATE_EXIT_RULE"
+        if [ "$rn_next" != "리드 수정" ] && [ -z "$rk_ok" ] && ! gate_lead_fix_reattach "$segment"; then
+          # A carry act waits for `gate_carry_check`, as the implement budget
+          # refusal does: a halted lead fix is not in the re-entry table, so its
+          # answer ends 19 there and goes to `--resume`, and only a carry the
+          # check would hand to a fresh session is refused for `다음`.
+          if [ -n "$GATE_CARRY_ANSWER" ]; then
+            lf_next_out=1
+          else
+            gate_lead_fix_next_refuse "$segment"
+          fi
         fi ;;
       reconverge)
         # A carry act passes here on `리드 수정` when the halt it answers is the
@@ -69102,6 +69138,7 @@ gate_verb_act() {
     [ "$ha_rc" = "0" ] || exit "$ha_rc"
     [ -z "$impl_cj_out" ] || gate_ci_join_line_refuse "$segment"
     [ -z "$impl_budget_out" ] || gate_implement_budget_refuse "$segment"
+    [ -z "$lf_next_out" ] || gate_lead_fix_next_refuse "$segment"
   elif [ "$kind" = "skill" ] && { [ "$verb" = "act" ] || [ "$verb" = "plan" ]; }; then
     # AN ANSWER AN EARLIER RUN CARRIED OVER GOES ON ONLY THROUGH A CARRY ACT.
     # Any other dispatch of its key would land a `stage-result` that spends the
