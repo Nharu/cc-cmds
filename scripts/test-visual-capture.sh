@@ -40,6 +40,10 @@
 #              first and white for the second; and a screen that paints itself
 #              green only at a viewport width of 390 comes out green at 390x300
 #              through `ref` and, served from the loopback, through `app`
+#   font render  a repository font whose `가` is a full square, carried by
+#              `visual-fonts.py fetch` and `place`: the screen is clean for
+#              `scan --tokens` and the letter paints every pixel looked at; the
+#              same screen without the font does not
 #
 # python3, lsof and a real Chrome are required; there is no skipping branch.
 # When the helper finds no Chrome for the real render case, the suite ends
@@ -394,6 +398,63 @@ mkdir -p "$T/real/app"
 cp "$T/real/narrow.html" "$T/real/app/index.html"
 real_pixel "$T/real/app" narrow-app.png 390x300
 [ "$PX" = '#00ff00' ] && pass "real render: app 도 폭 390 은 390 으로 배치된다" || fail "real render: app 폭 390 화면 화소 = ${PX} (기대 #00ff00)"
+
+# A carried font. The fixture is a woff2 whose only letter, `가`, is a square
+# that fills the whole em. The subsetting tools fail here, so the repository
+# font is carried as it is; the placed screen must pass the scan, and at 300px
+# the letter must paint every pixel looked at. The same screen without the font
+# draws a device font's strokes, which leave some of them unpainted.
+FONTS="$repo_root/plugins/cc-cmds/orchestrator/visual-fonts.py"
+mkdir -p "$T/font/repo/fonts" "$T/font/ds" "$T/font/bin"
+python3 -c 'import base64,sys; open(sys.argv[1],"wb").write(base64.b64decode(sys.argv[2]))' "$T/font/repo/fonts/square.woff2" \
+  'd09GMgABAAAAAAEEAAoAAAAAAkgAAAC9AAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAABmAANAocNgE2AiQDBgsGAAQgBT4HIBunAQAeh3GssA2tpH8UD//dm/fNm03rXJpYaWDFSykWgRD8E+EFDdiAhDdzOoEL518nxxe64MHgqmdOAs7aAspjrByOUjxfZbb40VOJAXbW0Onk8gC5rA8AWAYFiQUpsKBaRlUFnUFfPg4BoICKQEUPUAFRDc8O9VtrQCD4+zV/Mr35P5LZ4HujsTKQLZeRCggf3IAGMBfZQKCoAhQAABSLUtRRYY7eL6bMOXBg2ZE3X868u3Loyo0vj1ueAgA='
+printf '%s\n' '#!/bin/sh' 'exit 1' > "$T/font/bin/pyftsubset"
+chmod +x "$T/font/bin/pyftsubset"
+mkdir -p "$T/font/py/fontTools"
+echo 'raise SystemExit(1)' > "$T/font/py/fontTools/__init__.py"
+printf '%s\n' ':root { --font-title: "CC Square", sans-serif; --color-ink: #123456; }' > "$T/font/ds/tokens.css"
+echo '- CC Square | 기타 | 400 | 보통 | 레포:fonts/square.woff2 | 저자 선택: 네모 글자' > "$T/font/ds/fonts.md"
+font_screen() { # <out> <tokens.css>
+  {
+    echo '<!doctype html>'
+    echo '<html><head>'
+    echo '<style data-cc-tokens>'; cat "$2"; echo '</style>'
+    echo '<style>'
+    echo 'html, body { margin: 0; }'
+    echo 'p { margin: 0; font: 400 300px/300px var(--font-title); color: var(--color-ink); }'
+    echo '</style>'
+    echo '</head><body><p>가</p></body></html>'
+  } > "$1"
+}
+font_screen "$T/font/plain.html" "$T/font/ds/tokens.css"
+rc=0; env PATH="$T/font/bin:$PATH" PYTHONPATH="$T/font/py" python3 "$FONTS" fetch "$T/font/ds" --repo "$T/font/repo" > "$T/font/fetch.out" 2>&1 || rc=$?
+grep -qF '원본 그대로' "$T/font/ds/fonts.json" && [ "$rc" = 0 ] && pass "글꼴 렌더: 줄이는 도구가 없으면 레포 woff2 를 원본 그대로 싣는다" || fail "글꼴 렌더: fetch = ${rc} $(cat "$T/font/fetch.out" "$T/font/ds/fonts.json")"
+font_screen "$T/font/square.html" "$T/font/ds/tokens.css"
+rc=0; python3 "$FONTS" place "$T/font/square.html" "$T/font/ds" > "$T/font/place.out" 2>&1 || rc=$?
+[ "$rc" = 0 ] && grep -qF 'data:font/woff2;base64,' "$T/font/square.html" && pass "글꼴 렌더: place 가 글꼴 블록을 넣는다" || fail "글꼴 렌더: place = ${rc} $(cat "$T/font/place.out")"
+rc=0; bash "$CHECK" scan "$T/font/square.html" --tokens "$T/font/ds/tokens.css" > "$T/font/scan.out" 2>&1 || rc=$?
+[ "$rc" = 0 ] && pass "글꼴 렌더: place 한 화면은 scan --tokens 에서 발견 0" || fail "글꼴 렌더: scan = ${rc} $(grep -vE '^# ' "$T/font/scan.out" | cut -c1-200 | head -n 3)"
+# ink_count <screen> <png name> — how many of the pixels looked at are the ink
+# colour, `<n>/<all>`, or the capture failure.
+ink_count() {
+  local xy n=0 all=0
+  real_pixel "$1" "$2"
+  case "$PX" in '#'*) ;; *) INK=$PX; return 0 ;; esac
+  for xy in '10 10' '150 10' '290 10' '10 150' '80 80' '150 150' '220 220' '290 150' '10 290' '150 290' '290 290'; do
+    all=$((all + 1))
+    # shellcheck disable=SC2086
+    [ "$(python3 -I "$T/pixel.py" "$T/real-out/$2" $xy 2>&1 || true)" != '#123456' ] || n=$((n + 1))
+  done
+  INK="$n/$all"
+}
+ink_count "$T/font/square.html" square.png
+[ "$INK" = 11/11 ] && pass "글꼴 렌더: 실은 글꼴의 네모 글자가 화소를 모두 채운다" || fail "글꼴 렌더: 글자 색 화소 = ${INK} (기대 11/11)"
+ink_count "$T/font/plain.html" plain.png
+case "$INK" in
+  11/11) fail "글꼴 렌더: 글꼴 없는 화면도 화소를 모두 채웠다" ;;
+  */11) pass "글꼴 렌더: 글꼴 없는 대조 화면은 채우지 않는다 (${INK})" ;;
+  *) fail "글꼴 렌더: 대조 화면 = ${INK}" ;;
+esac
 
 echo
 echo "passed=${passed} failures=${failures}"

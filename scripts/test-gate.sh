@@ -69096,8 +69096,8 @@ graded_as '등급 미상'    '79:맨 이름의 stage-rules.sh 는 등급 미상�
 graded_as '등급 미상'    '79:심볼릭 링크 뒤 .. 로 접은 stage-rules.sh 는 등급 미상이다' -- "$(dotdot_spelling 79sr stage-rules.sh)" status
 
 # ---------------------------------------------------------------------------
-# 79v. The four visual helpers and the headless Chrome screenshot
-# --- section: 79v | group: bsplit | covers: grade, exec | anchors: 79v:visual-capture.sh ref 는 트리 밖 쓰기다, 79v:visual-tokens.py takeback 은 트리 밖 쓰기다, 79v:모르는 visual-tokens.py 하위 명령은 등급 미상이다, 79v:visual-config.sh snapshot 은 읽기다, 79v:모르는 visual-check.sh 하위 명령은 등급 미상이다, 79v:헤드리스 스크린숏 형태의 chromium 은 트리 밖 쓰기다, 79v:스크린숏 없는 헤드리스 chromium 은 등급 미상이다, 79v:원격 페이지를 찍는 스크린숏은 등급 미상이다, 79v:다른 프로그램을 띄우는 런처 스위치는 등급 미상이다, 79v:bash 뒤의 승인 술어 읽기는 스위치 0 에서 거부된다, 79v:/opt/homebrew 아래의 스크린숏은 등급 미상이다 ---
+# 79v. The six visual helpers and the headless Chrome screenshot
+# --- section: 79v | group: bsplit | covers: grade, exec | anchors: 79v:visual-capture.sh ref 는 트리 밖 쓰기다, 79v:visual-tokens.py takeback 은 트리 밖 쓰기다, 79v:visual-fonts.py fetch 는 트리 밖 쓰기다, 79v:visual-asset.sh collapse 는 트리 밖 쓰기다, 79v:모르는 visual-tokens.py 하위 명령은 등급 미상이다, 79v:visual-config.sh snapshot 은 읽기다, 79v:모르는 visual-check.sh 하위 명령은 등급 미상이다, 79v:헤드리스 스크린숏 형태의 chromium 은 트리 밖 쓰기다, 79v:스크린숏 없는 헤드리스 chromium 은 등급 미상이다, 79v:원격 페이지를 찍는 스크린숏은 등급 미상이다, 79v:다른 프로그램을 띄우는 런처 스위치는 등급 미상이다, 79v:bash 뒤의 승인 술어 읽기는 스위치 0 에서 거부된다, 79v:/opt/homebrew 아래의 스크린숏은 등급 미상이다 ---
 #
 # The helpers are graded by their subcommand and trusted by where they are:
 # what a stage may run reads or writes one output directory outside the tree,
@@ -69130,6 +69130,19 @@ graded_as '읽기'         '79v:visual-tokens.py verify 는 읽기다'          
 graded_as '트리밖쓰기'   '79v:visual-tokens.py takeback 은 트리 밖 쓰기다'      -- "$CC_ORCH/visual-tokens.py" takeback docs/visual-system/tokens.css docs/visual-system/tokens.md --json /tmp/x/canvas.json --out /tmp/x/tb
 graded_as '등급 미상'    '79v:모르는 visual-tokens.py 하위 명령은 등급 미상이다' -- "$CC_ORCH/visual-tokens.py" frob docs/visual-system/tokens.css docs/visual-system/tokens.md
 graded_as '등급 미상'    '79v:이름만 같은 다른 경로의 visual-tokens.py 는 등급 미상이다' -- /x/scripts/visual-tokens.py build a.css a.md
+for w79v in css choices report; do
+  graded_as '읽기'       "79v:visual-fonts.py $w79v 는 읽기다"                 -- "$CC_ORCH/visual-fonts.py" "$w79v" docs/visual-system
+done
+graded_as '트리밖쓰기'   '79v:visual-fonts.py fetch 는 트리 밖 쓰기다'          -- "$CC_ORCH/visual-fonts.py" fetch docs/visual-system --repo .
+graded_as '트리밖쓰기'   '79v:visual-fonts.py place 는 트리 밖 쓰기다'          -- "$CC_ORCH/visual-fonts.py" place docs/visual/x.home.html docs/visual-system
+graded_as '트리밖쓰기'   '79v:visual-fonts.py original 은 트리 밖 쓰기다'       -- "$CC_ORCH/visual-fonts.py" original docs/visual-system --out /tmp/x --repo .
+graded_as '등급 미상'    '79v:모르는 visual-fonts.py 하위 명령은 등급 미상이다'  -- "$CC_ORCH/visual-fonts.py" frob docs/visual-system
+graded_as '등급 미상'    '79v:이름만 같은 다른 경로의 visual-fonts.py 는 등급 미상이다' -- /x/scripts/visual-fonts.py css docs/visual-system
+graded_as '트리밖쓰기'   '79v:visual-asset.sh collapse 는 트리 밖 쓰기다'       -- "$CC_ORCH/visual-asset.sh" collapse docs/visual/x.home.html /tmp/x/home.html
+for w79v in fetch render place frob; do
+  graded_as '등급 미상'  "79v:visual-asset.sh $w79v 는 등급 미상이다"          -- "$CC_ORCH/visual-asset.sh" "$w79v"
+done
+graded_as '등급 미상'    '79v:이름만 같은 다른 경로의 visual-asset.sh 는 등급 미상이다' -- /x/scripts/visual-asset.sh collapse a.html b.html
 graded_as '트리밖쓰기'   '79v:헤드리스 스크린숏 형태의 chromium 은 트리 밖 쓰기다' -- chromium --headless --screenshot=/tmp/x/a.png --window-size=1280,800 file:///tmp/a.html
 graded_as '트리밖쓰기'   '79v:--headless=new 의 google-chrome 스크린숏도 트리 밖 쓰기다' -- google-chrome --headless=new --screenshot=/tmp/x/a.png file:///tmp/a.html
 graded_as '트리밖쓰기'   '79v:macOS 번들 실행 파일의 스크린숏도 트리 밖 쓰기다' -- '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' --headless --screenshot=/tmp/x/a.png file:///tmp/a.html
@@ -69210,6 +69223,46 @@ case "$msg" in
   *under-declar*) ok "79v:그 거부는 과소 선언 거부다" ;;
   *) bad "79v:그 거부는 과소 선언 거부다" "got '$msg'" ;;
 esac
+
+# `visual-asset.sh fetch|render|place` has no grade, and a declaration opens it
+# while the run is auto-resolving: the visual stage's lead fetches and places
+# the assets it generated. The call here carries no argument, so an admitted
+# one ends with the helper's own usage error and writes nothing. Every other
+# ungraded spelling of the two helpers stays refused under the same declaration.
+declared79v() {  # declared79v <argv...> — run one act with an out-of-tree declaration
+  gate exec --manifest "$FX_MANIFEST" --target infra --cutpoint 커밋 --surface 트리밖쓰기 \
+       --reach 런로컬 --snapshot-digest "$(HH)" --rationale x -- "$@"
+}
+CC_CMDS_AUTOPILOT_AUTO_RESOLVE=1
+for w79v in fetch render place; do
+  declared79v "$CC_ORCH/visual-asset.sh" "$w79v"
+  if [ "$rc" = 2 ] && grep -qF '게이트 통과' "$WORK/last-output.txt"; then
+    ok "79v:선언한 visual-asset.sh $w79v 은 열린다"
+  else
+    bad "79v:선언한 visual-asset.sh $w79v 은 열린다" "rc=$rc '$msg'"
+  fi
+done
+for w79v in visual-asset.sh visual-fonts.py; do
+  declared79v "$CC_ORCH/$w79v" frob
+  case "$rc:$msg" in
+    0:*) bad "79v:선언한 모르는 $w79v 하위 명령은 열리지 않는다" "rc=$rc '$msg'" ;;
+    *"the gate's own visual helper is graded by its subcommand"*) ok "79v:선언한 모르는 $w79v 하위 명령은 열리지 않는다" ;;
+    *) bad "79v:선언한 모르는 $w79v 하위 명령은 열리지 않는다" "rc=$rc '$msg'" ;;
+  esac
+done
+mkdir -p "$WORK/zz-79v-copy"
+cp "$CC_ORCH/visual-asset.sh" "$WORK/zz-79v-copy/visual-asset.sh"
+for w79v in copy env; do
+  case "$w79v" in
+    copy) declared79v "$WORK/zz-79v-copy/visual-asset.sh" fetch ;;
+    env)  declared79v env X=1 "$CC_ORCH/visual-asset.sh" fetch ;;
+  esac
+  case "$msg" in
+    *"no declaration opens a visual helper the table left ungraded"*) ok "79v:다른 경로나 실행기 뒤의 visual-asset.sh fetch 는 선언으로 열리지 않는다 ($w79v)" ;;
+    *) bad "79v:다른 경로나 실행기 뒤의 visual-asset.sh fetch 는 선언으로 열리지 않는다 ($w79v)" "rc=$rc '$msg'" ;;
+  esac
+done
+rm -rf "$WORK/zz-79v-copy"
 CC_CMDS_AUTOPILOT_AUTO_RESOLVE=$w79v_prev_ar
 
 # ---------------------------------------------------------------------------

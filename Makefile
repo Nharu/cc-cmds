@@ -656,6 +656,7 @@ ORCH_TESTS := \
 	scripts/test-visual-asset.sh \
 	scripts/test-visual-capture.sh \
 	scripts/test-visual-tokens.sh \
+	scripts/test-visual-fonts.sh \
 	scripts/test-meta-invariants.sh \
 	scripts/test-local-bundle.sh \
 	scripts/test-ci-signature.sh \
