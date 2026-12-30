@@ -93,63 +93,49 @@ jobs:
     needs: changes
     if: needs.changes.outputs.run == 'true'
     runs-on: macos-latest
+    outputs:
+      seconds: ${{ steps.duration.outputs.seconds }}
     # This leg runs only what the ubuntu leg cannot check — the short list in
-    # the Makefile's `test-darwin-narrow` target. It no longer runs the whole
-    # gate suite, so the old reason for a very long ceiling (that suite slowing
-    # down as it runs) no longer applies to this job.
+    # the Makefile's `test-darwin-narrow` target — as two jobs side by side:
+    # this one runs `test-darwin-narrow-rest`, and `test-run-macos` below runs
+    # `test-darwin-narrow-run`. Together they are the whole list, each suite once.
     #
-    # The 30-minute ceiling is the outer safety net, not the thing that tells
+    # The 45-minute ceiling is the outer safety net, not the thing that tells
     # a hang from progress. The make step is armed (scripts/ci-step-guard.sh)
     # with a deadline inside this ceiling — the job start plus CC_JOB_BUDGET_S,
     # less a margin for its dump — and every suite under it has a deadline
     # inside that one, so a stall ends as a named failure with the holders
     # dumped before the runner would cancel the job.
     #
-    # How the job fits. On the runner's three cores, the last master run
-    # before test-run.sh was split spent 819 seconds in that one suite, while
-    # every other suite took 152 seconds or less and all of them were done
-    # about 370 seconds in; after that test-run.sh ran alone with two cores
-    # idle. Its time swung with the runner's load from 598 to 852 seconds in
-    # successful runs, and runs of 856 to 863 seconds were reaped by the old
-    # 16-minute ceiling with no assertion failing, so the ceiling went up to
-    # twenty. The suite now runs as two parts side by side. Split first at the head of its
-    # lane-persistence section, the PR run took 741 seconds: part 1 539 and
-    # part 2 716, since the later part now shares the cores as well. The
-    # boundary then moved down to the hook-decision tests, the last marker
-    # above the one where the isolation check cuts the suite (T17), which in
-    # that run's log carries about 30 seconds from part 2 to part 1, and the
-    # PR run then took 606 seconds. The target is a job of 720 seconds or
-    # less, which leaves eight of the twenty minutes as margin for runner
-    # variance; the work of all the suites over three cores puts a floor of
-    # about 645 seconds under the test step. When the list grows, recompute
-    # it the same way: the longest part, plus the remaining suites laid over
-    # the three cores beside it, plus the steps around the test step (checkout,
-    # the brew install and the duration signal: 26 seconds of that run's 847),
-    # plus a margin for variance; if that does not leave a quarter of the
-    # ceiling, split differently before raising the ceiling.
+    # Why two jobs. Three entries are far longer than the rest: test-run.sh
+    # part 1, test-run-tail.sh and the test-gate.sh sections. In one job on the
+    # runner's three cores, the green master runs of 2026-12-29 spent 1144 and
+    # 1321 seconds in part 1, 1121 and 1193 in the tail and 1320 and 1347 in the
+    # sections, which only start once a core is free, so the test step took 1524
+    # and 1623 seconds. On a slower runner that day part 1 and the tail took
+    # 1482 and 1498 seconds, and the sections were reaped at the step deadline
+    # with no assertion failing. So the two long test-run.sh entries have a
+    # runner of their own, and here the sections start first with the short
+    # suites laid over the other two cores.
     #
-    # The suite has since outgrown the twenty minutes. On 2026-11-20 a master
-    # run passed with part 1 at 908 seconds and part 2 at 1014, about 85
-    # seconds inside the suites' 1099-second deadline, and a pull request run
-    # that did not touch test-run.sh or run.sh was reaped at that deadline in
-    # both parts, twice in a row, with no assertion failing. So the ceiling
-    # went up to thirty rather than waiting on a third part: this leg is not
-    # what sets a pull request's critical path — the ubuntu gate shards take
-    # over half an hour — so the higher ceiling costs a pull request no wall
-    # clock, while a split needs a second boundary barrier placed where every
-    # section below it stands on setup alone. By the rule above, the longest
-    # part plus the steps around it (about 1040 seconds) now leaves about 42
-    # percent of the ceiling. When the parts grow past three quarters of it,
-    # split into more parts rather than raising the ceiling again.
+    # Why the ceiling is 45 minutes and not 30. The sections are one entry, so
+    # no split of the list shortens them: with room to finish on a slow runner
+    # they took 1887 seconds. The ubuntu gate shards take longer than this leg,
+    # so the ceiling costs a pull request no wall clock.
+    #
+    # When the list grows, estimate each job as its longest entry, plus what
+    # has to wait for a core beside it, plus the steps around the test step,
+    # plus a margin for runner variance. If that does not leave a quarter of the
+    # ceiling, split differently before raising the ceiling again.
     #
     # CC_JOB_BUDGET_S below must equal this ceiling times 60:
     # `timeout-minutes` cannot read `env`, so the
     # two are tied by a check in scripts/test-suite-guard.sh rather than by a
-    # reference. Change both together.
-    timeout-minutes: 30
+    # reference. Change both together, here and in `test-run-macos`.
+    timeout-minutes: 45
     env:
       CC_SUITE_GUARD_STRICT: '1'
-      CC_JOB_BUDGET_S: '1800'
+      CC_JOB_BUDGET_S: '2700'
     steps:
       # First, before checkout: the step deadline is measured from here.
       - name: Record job start
@@ -180,15 +166,68 @@ jobs:
         # line arms the step before make starts; the make line stays as is.
         run: |
           . scripts/ci-step-guard.sh
-          make -j"$(sysctl -n hw.ncpu)" test-darwin-narrow
+          make -j"$(sysctl -n hw.ncpu)" test-darwin-narrow-rest
 
-      # Not a make line: the scope lint reads this workflow's single
-      # `run: make <target>` as the leg's whole scope. The token is this
-      # step's alone, so the suites above run without one.
+      - name: Record the test duration
+        id: duration
+        run: echo "seconds=$(( $(date +%s) - CC_TEST_T0 ))" >> "$GITHUB_OUTPUT"
+
+  # The other half of the list: the two parts of test-run.sh and
+  # test-run-tail.sh. The steps, the ceiling and the arming line are those of
+  # `lint-and-test-macos` above, and the reasons for them are given there.
+  test-run-macos:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    runs-on: macos-latest
+    outputs:
+      seconds: ${{ steps.duration.outputs.seconds }}
+    timeout-minutes: 45
+    env:
+      CC_SUITE_GUARD_STRICT: '1'
+      CC_JOB_BUDGET_S: '2700'
+    steps:
+      - name: Record job start
+        run: echo "CC_JOB_T0=$(date +%s)" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+
+      - name: Install yq + terminal-notifier
+        run: brew install yq terminal-notifier
+        timeout-minutes: 3
+
+      - name: yq sanity check
+        run: yq --version
+
+      - name: Record the test start
+        run: echo "CC_TEST_T0=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Run darwin-only tests
+        run: |
+          . scripts/ci-step-guard.sh
+          make -j"$(sysctl -n hw.ncpu)" test-darwin-narrow-run
+
+      - name: Record the test duration
+        id: duration
+        run: echo "seconds=$(( $(date +%s) - CC_TEST_T0 ))" >> "$GITHUB_OUTPUT"
+
+  # The duration signal of the leg. The two jobs run side by side, so the
+  # leg's elapsed test time is the longer of the two. It is judged only when
+  # both passed: a cut-short time is not a measurement.
+  macos-duration:
+    needs: [changes, lint-and-test-macos, test-run-macos]
+    if: needs.lint-and-test-macos.result == 'success' && needs.test-run-macos.result == 'success'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
       - name: Duration signal
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci-duration.sh check --key notify-macos --seconds "$(( $(date +%s) - CC_TEST_T0 ))" --window-out "$RUNNER_TEMP/ci-duration-notify-macos"
+          REST_S: ${{ needs.lint-and-test-macos.outputs.seconds }}
+          RUN_S: ${{ needs.test-run-macos.outputs.seconds }}
+        run: |
+          echo "macOS 시험 단계: lint-and-test-macos ${REST_S}초, test-run-macos ${RUN_S}초"
+          bash scripts/ci-duration.sh check --key notify-macos --seconds "$(( REST_S > RUN_S ? REST_S : RUN_S ))" --window-out "$RUNNER_TEMP/ci-duration-notify-macos"
 
       - name: Upload the duration window
         if: github.event_name == 'push' && github.ref == 'refs/heads/master'
@@ -203,7 +242,7 @@ jobs:
   # cancelled; a leg skipped because the change does not reach it passes it.
   notify-macos-required:
     name: notify-macos-required
-    needs: [changes, lint-and-test-macos]
+    needs: [changes, lint-and-test-macos, test-run-macos, macos-duration]
     if: always()
     runs-on: ubuntu-24.04
     steps:
