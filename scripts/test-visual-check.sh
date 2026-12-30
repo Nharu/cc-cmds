@@ -792,6 +792,13 @@ n=$(grep -E '^- \*\*`(시각|디자인-시스템)-판정`\*\* carries' "$SKP" | 
 [ "$n" = 2 ] && pass "visual-publish-unattended: 두 판정의 질문 문면에 특징과 의도" || fail "visual-publish-unattended: 특징과 의도를 싣는 판정 기록 ${n}곳 (기대 2)"
 n=$(grep -E '^- \*\*`(시각|디자인-시스템)-판정`\*\* carries' "$SKP" | grep -cF 'each as a list item (`- **특징**: …`, `- **의도 표현**: …`)' || true)
 [ "$n" = 2 ] && pass "visual-publish-unattended: 두 판정의 특징과 의도 줄은 목록 항목" || fail "visual-publish-unattended: 특징과 의도 줄을 목록 항목으로 싣는 판정 기록 ${n}곳 (기대 2)"
+# A design system revision makes the tokens again and may publish nothing; a
+# screen revision leaves the tokens alone and still publishes a new version.
+same_tokens='with no new version when the tokens come back the same'
+n=$(grep -E '^- \*\*`디자인-시스템-판정`\*\* carries' "$SKP" | grep -cF "$same_tokens" || true)
+[ "$n" = 1 ] && pass "visual-publish-unattended: 디자인 시스템 수정 요청은 토큰이 같으면 새 버전이 없다고 말한다" || fail "visual-publish-unattended: 디자인-시스템-판정 에 토큰이 같을 때의 문구가 없다"
+n=$(grep -E '^- \*\*`시각-판정`\*\* carries' "$SKP" | grep -F 'publishes a new version on the same URL and asks again' | grep -vcF "$same_tokens" || true)
+[ "$n" = 1 ] && pass "visual-publish-unattended: 화면 수정 요청은 새 버전을 토큰에 걸지 않는다" || fail "visual-publish-unattended: 시각-판정 의 수정 요청이 새 버전을 토큰에 건다"
 # The question a person sees is cut at a line in the bare field form, so the
 # list-item form is run through the reader: what follows the two lines stays.
 halt_question() { # <prefix of the two lines> — the question the seat shows
