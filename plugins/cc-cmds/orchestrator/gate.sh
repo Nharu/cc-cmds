@@ -8305,7 +8305,7 @@ surface_of_argv0() {
   case "$cmd" in
     clickup-create.py|clickup-relate.py|base-split.py|similar-items.py|doc-tidy.py|lead-read-set.sh|external-state.py)
       gate_own_helper "$1" || { printf '등급 미상'; return 0; } ;;
-    visual-config.sh|visual-check.sh|visual-capture.sh|visual-tokens.py)
+    visual-config.sh|visual-check.sh|visual-capture.sh|visual-tokens.py|visual-asset.sh|visual-fonts.py)
       gate_own_helper "$1" || { printf '등급 미상'; return 0; } ;;
     # The stage rules helper is reached by its path only. A bare name is
     # whatever the act's PATH puts first, and nothing tells the person who runs
@@ -8510,7 +8510,7 @@ surface_of_argv0() {
         status) printf '읽기' ;;
         *)      printf '등급 미상' ;;
       esac ;;
-    # The four visual helpers, graded by their subcommand. `visual-config.sh
+    # The six visual helpers, graded by their subcommand. `visual-config.sh
     # snapshot` reads the run's copy of the visual settings, `lane` reads the
     # pinned lane from the host file and `allowed` the allow list. `account`
     # logs the publishing account in the host file and `record` writes the
@@ -8544,9 +8544,17 @@ surface_of_argv0() {
     # the tree, and `app` serves the build on a loopback port it takes down itself.
     # `visual-tokens.py` `build`, `report` and `verify` read the two token files
     # (and the read-back file) and print; `takeback` writes its candidate
-    # `tokens.css` and `tokens.md` into the `--out` directory the publish stage
-    # keeps under the run directory, so it is declared `런로컬`, whose cell
-    # opens `트리밖쓰기`. It never writes a repository file.
+    # `tokens.css` and `tokens.md`, with the font files beside them, into the
+    # `--out` directory the publish stage keeps under the run directory, so it
+    # is declared `런로컬`, whose cell opens `트리밖쓰기`. It never writes a
+    # repository file.
+    # `visual-fonts.py` `css`, `choices` and `report` read the design system
+    # directory and print. `fetch` downloads from its own fixed list of font
+    # addresses into that directory, `place` fills the font block of one
+    # screen, and `original` writes the unsubset fonts into an output
+    # directory; all three are declared `런로컬`. `visual-asset.sh collapse`
+    # writes the copy of a screen a model reads, without its asset and font
+    # bytes. The other subcommands of `visual-asset.sh` have no grade.
     visual-config.sh)
       case "${1:-}" in
         snapshot|lane|allowed) printf '읽기' ;;
@@ -8603,6 +8611,17 @@ surface_of_argv0() {
         build|report|verify) printf '읽기' ;;
         takeback)            printf '트리밖쓰기' ;;
         *)                   printf '등급 미상' ;;
+      esac ;;
+    visual-fonts.py)
+      case "${1:-}" in
+        css|choices|report)   printf '읽기' ;;
+        fetch|place|original) printf '트리밖쓰기' ;;
+        *)                    printf '등급 미상' ;;
+      esac ;;
+    visual-asset.sh)
+      case "${1:-}" in
+        collapse) printf '트리밖쓰기' ;;
+        *)        printf '등급 미상' ;;
       esac ;;
     # A HEADLESS CHROME SCREENSHOT, AND NOTHING ELSE CHROME DOES. Rendering a
     # local page to an image file is how an unattended review compares a screen,
@@ -19618,7 +19637,7 @@ gate_segment_redeclare_locked() {
     [ -n "$pf" ] || continue
     pk=${pf%%=*}
     case "$pk" in
-      id|교대|상태|'선언 파일 집합'|'선언 다이제스트'|'강제 표면'|재선언|'머지 순서'|'리뷰 정책'|출처|적용|인가면|'머지 대조'|'최종 사이클'|종류|'고정 헤드'|'베이스 sha'|'고칠 곳'|'판정 주체'|'판정 신호'|'판정 근거'|prev) continue ;;
+      id|교대|상태|'재개 승인'|'선언 파일 집합'|'선언 다이제스트'|'강제 표면'|재선언|'머지 순서'|'리뷰 정책'|출처|적용|인가면|'머지 대조'|'최종 사이클'|종류|'고정 헤드'|'베이스 sha'|'고칠 곳'|'판정 주체'|'판정 신호'|'판정 근거'|prev) continue ;;
     esac
     row+=("$pf")
   done <<<"$(printf '%s\n' "$prow" | awk '
@@ -19874,7 +19893,7 @@ gate_segment_allow_cause() {
     [ -n "$pf" ] || continue
     pk=${pf%%=*}
     case "$pk" in
-      id|교대|상태|'선언 파일 집합'|재선언|'머지 순서'|'리뷰 정책'|출처|적용|인가면|'머지 대조'|'최종 사이클'|종류|'고정 헤드'|'베이스 sha'|'고칠 곳'|'판정 주체'|'판정 신호'|'판정 근거'|prev) continue ;;
+      id|교대|상태|'재개 승인'|'선언 파일 집합'|재선언|'머지 순서'|'리뷰 정책'|출처|적용|인가면|'머지 대조'|'최종 사이클'|종류|'고정 헤드'|'베이스 sha'|'고칠 곳'|'판정 주체'|'판정 신호'|'판정 근거'|prev) continue ;;
     esac
     row+=("$pf")
   done <<<"$(awk '
@@ -30732,11 +30751,13 @@ gate_halt_answer_is_park() {
   # record's `**스킬**` line; <라우팅> is the answer row's `라우팅`, empty before
   # any answer. <원장> defaults to this run's ledger.
   #
-  # ONE JUDGMENT FOR THREE READERS. The consumer decides what spends an answer
+  # ONE JUDGMENT FOR FOUR READERS. The consumer decides what spends an answer
   # from it, `park-consequence` decides which label of a record waiting for a
-  # person a consequence row may name, and `halt-answer` decides whether the
-  # answer it writes agrees to that consequence. Three spellings could let a
-  # label count as a park for the consequence and not for the consumer.
+  # person a consequence row may name, `halt-answer` decides whether the
+  # answer it writes agrees to that consequence, and
+  # `gate_segment_person_park_line` decides whether a person's answer may be
+  # what stopped a segment. Separate spellings could let a label count as a park for the
+  # consequence and not for the consumer.
   #
   # Besides the label `세그먼트 park` itself, four answers are parks: `보류` to
   # an implement-unattended `Step 3 강제 표면 좌석 적용` record (route
@@ -44297,6 +44318,56 @@ gate_record_cone() {
     return "$GATE_EXIT_VOCAB"
   fi
 
+  # `미완 선행` SAYS THE ANCHOR STOPPED ONLY BECAUSE ITS PREDECESSORS PARKED.
+  # The router writes it on a cone it anchors on a segment that waits on a
+  # parked `선행` or `머지 순서` predecessor and has no cause of its own, and the
+  # rekick seat's `gate_segment_cone_dep_park_unmet` reads such a row as a
+  # dependency park on those predecessors instead of a cause of its own. It is
+  # the only row that says so: a segment a predecessor's cone merely holds is
+  # asked of a person. So the claim is checked here rather than taken on trust:
+  # the anchor is a segment,
+  # and every token is one of its `선행 ∪ 머지 순서` whose last `segment` row is
+  # `park`. A value with no token is refused too, since the reader takes it as
+  # absent. The other cone callers inside the gate never pass the field.
+  local uarg uhave=0 uval="" utoks ut udeps ubad=""
+  for uarg in "$@"; do
+    case "$uarg" in '미완 선행='*) uhave=1; uval=${uarg#'미완 선행='} ;; esac
+  done
+  if [ "$uhave" = "1" ]; then
+    if [ -z "$(gate_segment_field "$anchor" '상태')" ]; then
+      warn "\`미완 선행\` needs a segment anchor — $anchor has no segment row"
+      return "$GATE_EXIT_VOCAB"
+    fi
+    gate_dep_tokens_into utoks "$uval"
+    if [ -z "$utoks" ]; then
+      warn "\`미완 선행\` names no predecessor (observed: ${uval:-(empty)}) — leave the field out when the anchor has a cause of its own"
+      return "$GATE_EXIT_VOCAB"
+    fi
+    udeps=" $(gate_chain_deps_of "$anchor") "
+    for ut in $utoks; do
+      case "$udeps" in
+        *" $ut "*) [ "$(gate_segment_field "$ut" '상태')" = "park" ] || ubad="$ubad $ut(park 아님)" ;;
+        *) ubad="$ubad $ut(선행 아님)" ;;
+      esac
+    done
+    if [ -n "$ubad" ]; then
+      warn "\`미완 선행\` has to name parked \`선행\`/\`머지 순서\` predecessors of the anchor $anchor — refused:${ubad}"
+      return "$GATE_EXIT_VOCAB"
+    fi
+    # A SEGMENT A PERSON'S ANSWER MAY HAVE STOPPED DOES NOT WAIT ONLY ON ITS
+    # PREDECESSORS, so the row would say something false and the segment would
+    # come back to work once they are released.
+    local upl uprc=0
+    upl=$(gate_segment_person_park_line "$anchor") || uprc=$?
+    case "$uprc" in
+      0) warn "세그먼트 $anchor 는 사람의 답(원장 ${upl}행)으로 park 되었을 수 있어 \`미완 선행\` 을 실은 원뿔을 세우지 않습니다 — 선행이 풀려도 저절로 재개되지 않습니다"
+         return "$GATE_EXIT_RULE" ;;
+      1) : ;;
+      *) warn "세그먼트 $anchor 를 멈춘 답을 원장에서 읽지 못해 \`미완 선행\` 을 실은 원뿔을 세우지 않습니다"
+         return "$GATE_EXIT_RULE" ;;
+    esac
+  fi
+
   derived=$(gate_cone_members "$anchor" | tr '\n' ',' | sed 's/,$//')
   if [ -z "$derived" ]; then
     warn "the cone is empty — a cone that does not even contain its anchor is not recorded"
@@ -45648,10 +45719,19 @@ gate_physical_path() {
 }
 
 gate_own_visual_helper() {
-  # gate_own_visual_helper <argv0> — 0 when argv0 is one of the four visual
+  # gate_own_visual_helper <argv0> — 0 when argv0 is one of the six visual
   # helpers beside this gate (`gate_own_helper`).
   case "${1##*/}" in
-    visual-config.sh|visual-check.sh|visual-capture.sh|visual-tokens.py) gate_own_helper "$1" ;;
+    visual-config.sh|visual-check.sh|visual-capture.sh|visual-tokens.py|visual-asset.sh|visual-fonts.py) gate_own_helper "$1" ;;
+    *) return 1 ;;
+  esac
+}
+
+gate_own_visual_asset_act() {
+  # gate_own_visual_asset_act <argv...> — 0 when argv is `fetch`, `render` or
+  # `place` of the `visual-asset.sh` beside this gate, called directly.
+  case "${1##*/}:${2:-}" in
+    visual-asset.sh:fetch|visual-asset.sh:render|visual-asset.sh:place) gate_own_helper "$1" ;;
     *) return 1 ;;
   esac
 }
@@ -45669,7 +45749,7 @@ gate_argv_visual_helper() {
   [ -n "$w" ] || return 0
   shift
   case "${w##*/}" in
-    visual-config.sh|visual-check.sh|visual-capture.sh|visual-tokens.py) printf '%s' "$w" ;;
+    visual-config.sh|visual-check.sh|visual-capture.sh|visual-tokens.py|visual-asset.sh|visual-fonts.py) printf '%s' "$w" ;;
     env) gate_unwrap_env gate_argv_visual_helper '' '' "$@" ;;
     timeout|nice|nohup|stdbuf) gate_unwrap_wrapper "${w##*/}" gate_argv_visual_helper '' '' "$@" ;;
     time) gate_unwrap_time gate_argv_visual_helper '' '' "$@" ;;
@@ -49673,6 +49753,37 @@ gate_record_row() {
             return "$GATE_EXIT_RULE" ;;
         esac
       fi
+      # A SEGMENT A PERSON'S ANSWER MAY HAVE STOPPED GOES BACK TO WORK ONLY ON
+      # A PERSON'S DIRECTION. The router puts a segment back once the
+      # predecessors it waited on are released, and that release says nothing
+      # about the answer. So the four states in which it works again are
+      # refused unless the row names, in `재개 승인`, the `사람-결정` a person
+      # answered after the park (`gate_segment_resume_approval_ok`). The other
+      # states are not a return to work. The field is refused where there is
+      # nothing to resume, because an approval cited there is never counted as
+      # what stopped the segment again.
+      local ra_f ra_have=0 ra_id="" ra_ln="" ra_rc=0
+      for ra_f in "$@"; do
+        case "$ra_f" in '재개 승인='*) ra_have=1; ra_id=${ra_f#*=} ;; esac
+      done
+      case "$st" in
+        계획됨|실행중|리뷰중|사후리뷰) ra_ln=$(gate_segment_person_park_line "$seg") || ra_rc=$? ;;
+        *) ra_rc=1 ;;
+      esac
+      case "$ra_rc:$ra_have" in
+        1:0) : ;;
+        1:1)
+          warn "세그먼트 ${seg} 의 상태=${st} 행에는 「재개 승인」 을 적지 않습니다 — 사람의 답으로 park 된 세그먼트를 다시 진행시키는 행에만 씁니다"
+          return "$GATE_EXIT_RULE" ;;
+        0:1) gate_segment_resume_approval_ok "$seg" "$ra_id" || return "$GATE_EXIT_RULE" ;;
+        0:0)
+          warn "세그먼트 ${seg} 는 사람의 답(원장 ${ra_ln}행)으로 park 되었을 수 있어 「${st}」 로 되돌리지 않습니다 — 선행이 풀린 것만으로는 재개하지 않습니다"
+          warn "재개하려면 이 세그먼트에 사람-결정을 물어 재개하라는 답을 받고, 그 승인 id 를 「재개 승인=<승인 id>」 로 적습니다"
+          return "$GATE_EXIT_RULE" ;;
+        *)
+          warn "세그먼트 ${seg} 를 멈춘 답을 원장에서 읽지 못해 「${st}」 로 되돌리지 않습니다"
+          return "$GATE_EXIT_RULE" ;;
+      esac
       # `리뷰-후-머지` resolves the branch's current HEAD by entering this value,
       # so a segment row without it turns a merge refusal into one that names a
       # missing worktree instead of the review — the wrong repair at 3am.
@@ -51776,6 +51887,26 @@ EOF
       # here was opened by a person's answer — auto-resolution refuses a question
       # without a class, so it never sends one here.
       log "판단 등급 $jgrade 기록 — 부류 ${jcls:-없음}"
+      # A FREE-TEXT ANSWER THE SEGMENT GOES ON FROM NEEDS A ROW THAT SAYS SO.
+      # `gate_segment_person_park_line` counts a spent one until a `segment` row
+      # that is not `park` follows it, and only the reader of the words knows
+      # whether they direct a stop, so the gate names the row and writes none. A
+      # segment already `park` goes back through `재개 승인` instead, and a landed
+      # one has nothing to go on with. The row also takes up every earlier answer
+      # to a halt record of the segment and leaves an earlier refused act approval
+      # out of the count, so the line says to carry those out first.
+      if [ "${GATE_JUDGMENT_DECISION:-}" = "자유 입력 소비" ]; then
+        local jnext=""
+        case "$(gate_segment_field "$seg" '상태')" in
+          계획됨|실행중) jnext=실행중 ;;
+          리뷰중) jnext=리뷰중 ;;
+          사후리뷰) jnext=사후리뷰 ;;
+        esac
+        if [ "$jnext" = "실행중" ] && gate_segment_merge_adopted "$seg" && gate_segment_post_merge "$seg"; then
+          jnext=사후리뷰
+        fi
+        [ -z "$jnext" ] || log "이 자유 입력 답이 지금이나 나중의 정지를 지시하지 않으면, 이어서 세그먼트 ${seg} 에 「상태=${jnext}」 행을 씁니다(워크트리와 계획 행의 선행을 함께) — 그 행이 없으면 이후의 park 를 사람이 멈춘 것으로 읽습니다. 이 세그먼트에 아직 이행하지 않은 중단 답(answered_halts)이나 거부된 행위 승인이 있으면 그것을 먼저 이행하고, 그 이행으로 park 되면 이 행을 쓰지 않습니다"
+      fi
       ;;
     blocked)
       # THE ROUTER MAY RESOLVE A RUN-SCOPE BLOCK, AND MAY NOT CREATE ONE. Blocks
@@ -54725,6 +54856,309 @@ gate_segment_dep_park_unmet() {
   printf '%s' "$v" | tr ',' ' '
 }
 
+gate_segment_person_park_line() {
+  # gate_segment_person_park_line <segment> [<승인 id to leave out>] — when the
+  # segment's last `segment` row is `park` and a person's answer may be what
+  # stopped it, print the ledger line of the last such answer and return 0;
+  # return 1 when no answer may be, and 2 when the ledger cannot be read.
+  # Reads `$LEDGER` and writes nothing.
+  #
+  # ONE JUDGMENT FOR FOUR READERS: the cone row that says a segment waits only
+  # on its predecessors (`gate_record_cone`), the `segment` row that would put
+  # it back to work, the snapshot's `사람 park`, and the rekick seat through
+  # `gate_segment_cone_dep_park_unmet`. Separate spellings could let a segment a
+  # person stopped come back as one that only waited.
+  #
+  # Any of four answers counts. The stretch is what follows the segment's last
+  # `segment` row that is not `park` and carries no `재선언`: the gate writes a
+  # `재선언` row in the state the segment already had, so it is not the segment
+  # going on from an answer.
+  #   1. a refusal or a free-text answer an `자율 승인` row of the segment spends
+  #      (`결정=거절 소비`, `결정=자유 입력 소비`) inside the stretch. The router
+  #      spends a refusal only once the `park` row stands, so the spending row
+  #      comes after it and the stretch is not cut there. After spending a
+  #      free-text answer that directs no stop, the router writes a `segment` row
+  #      in a working state, so the stretch starts after that answer;
+  #   2. a `사람-결정` or `시각-승인` answer no `자율 승인` row names in `해소 승인`,
+  #      wherever it stands: a `거부` or `무효`, which holds the segment until it
+  #      is spent, or a free-text one. The run can end between the park and the
+  #      row that spends it;
+  #   3. a `거부` or `무효` of any other approval on the segment, an act's
+  #      included, inside the stretch. No row spends such a refusal, so one the
+  #      segment went on from is not counted;
+  #   4. a `중단 답` row of the segment inside the stretch, before or after its
+  #      `park` row, whose answer is carried out by parking it
+  #      (`gate_halt_answer_is_park`). That judgment reads the halt record's
+  #      step, so when the record cannot be read the labels it would have looked
+  #      the step up for (`보류`, `파킹`, `런 밖에서 처리`) count as parks too.
+  # Free text may say anything, a park included, and only a person can tell. The
+  # answer row carries neither the class nor the segment, so both are taken from
+  # any row of the approval id, as `gate_approval_field` takes them. An approval
+  # the gate closed itself (`처분 사유=자동 해소`) is no person's answer and does
+  # not count, refused or not.
+  #
+  # AN ANSWER GIVEN BEFORE THE SEGMENT'S LAST `재개 승인` ROW NEVER COUNTS. That
+  # row put the segment back to work on a person's later direction, so it takes
+  # back every answer before it, the cited one included, even when the row that
+  # spends such an answer comes after it. The second argument leaves out the one
+  # answer such a row is about to cite.
+  local s="${1:-}" lines line v ln rec lab best=0
+  [ -n "$s" ] || return 1
+  [ -n "${LEDGER:-}" ] && [ -f "$LEDGER" ] || return 1
+  lines=$(GATE_PPL_S="$s" GATE_PPL_X="${2:-}" awk '
+    function fv(k,   n, i, s, p, f, last) {
+      n = split($0, f, "|"); last = ""
+      for (i = 2; i <= n; i++) {
+        s = f[i]; sub(/^ +/, "", s); sub(/[ \t]+$/, "", s)
+        p = index(s, "=")
+        if (p > 0 && substr(s, 1, p - 1) == k) last = substr(s, p + 1)
+      }
+      return last
+    }
+    index($0, "- `segment` ") == 1 {
+      if (fv("id") != ENVIRON["GATE_PPL_S"]) next
+      st = fv("상태")
+      if (fv("재개 승인") != "") lr = NR
+      if (st != "park" && fv("재선언") == "") l0 = NR
+      next
+    }
+    index($0, "- `승인` ") == 1 {
+      id = fv("승인 id"); if (id == "") next
+      as[id] = fv("상태"); why[id] = fv("처분 사유"); al[id] = NR
+      v = fv("막는 세그먼트"); if (v != "") seg[id] = v
+      v = fv("판단 부류"); if (v != "") cls[id] = v
+      next
+    }
+    index($0, "- `자율 승인` ") == 1 {
+      id = fv("해소 승인"); if (id != "") used[id] = 1
+      v = fv("결정")
+      if (fv("세그먼트") == ENVIRON["GATE_PPL_S"] && (v == "거절 소비" || v == "자유 입력 소비")) { ns++; sid[ns] = id; sl[ns] = NR }
+      next
+    }
+    index($0, "- `중단 답` ") == 1 && fv("세그먼트") == ENVIRON["GATE_PPL_S"] { nh++; hr[nh] = $0; hl[nh] = NR }
+    END {
+      S = ENVIRON["GATE_PPL_S"]; X = ENVIRON["GATE_PPL_X"]
+      if (st != "park") exit
+      for (i = 1; i <= ns; i++) {
+        if (sl[i] <= l0 || (X != "" && sid[i] == X)) continue
+        n = (sid[i] in al) ? al[sid[i]] : sl[i]
+        if (n > lr) print "P\t" n
+      }
+      for (id in as) {
+        if ((id in used) || id == X || seg[id] != S || al[id] <= lr || why[id] == "자동 해소") continue
+        person = (cls[id] == "사람-결정" || cls[id] == "시각-승인")
+        if ((as[id] == "거부" || as[id] == "무효") && (person || al[id] > l0)) print "P\t" al[id]
+        else if (person && as[id] == "승인" && why[id] == "자유 입력") print "P\t" al[id]
+      }
+      for (i = 1; i <= nh; i++) if (hl[i] > l0) print "H\t" hl[i] "\t" hr[i]
+    }' "$LEDGER" 2>/dev/null) || return 2
+  while IFS= read -r line; do
+    case "$line" in
+      P$'\t'*) ln=${line#*$'\t'} ;;
+      H$'\t'*)
+        v=${line#*$'\t'}; ln=${v%%$'\t'*}; v=${v#*$'\t'}
+        rec=$(gate_row_field "$v" '중단 기록'); lab=$(gate_row_field "$v" '선택지')
+        if ! gate_halt_answer_is_park "$s" "$rec" "$(gate_row_field "$v" '스킬')" "$lab" "$(gate_row_field "$v" '라우팅')"; then
+          if [ -f "$rec" ] && [ -r "$rec" ]; then continue; fi
+          case "$lab" in 보류|파킹|'런 밖에서 처리') : ;; *) continue ;; esac
+        fi ;;
+      *) continue ;;
+    esac
+    if [ "$ln" -gt "$best" ]; then best=$ln; fi
+  done <<EOF
+$lines
+EOF
+  [ "$best" -gt 0 ] || return 1
+  printf '%s' "$best"
+}
+
+gate_segment_resume_approval_ok() {
+  # gate_segment_resume_approval_ok <segment> <승인 id> — 0 when the approval is
+  # a person's direction to put back to work a segment a person's answer
+  # stopped; 1, with the condition that failed warned, otherwise. The caller has
+  # already found the segment stopped that way.
+  #
+  # THE ANSWER HAS TO BE ABOUT THIS STOP, and the rows' order is what shows it.
+  # The question and its answer both come after the last answer that may have
+  # stopped the segment, so an answer given before that one is not read as
+  # taking it back; and the answer comes after the first `park` row of the
+  # current stretch, so one that resumed the segment from an earlier park does
+  # not resume it from this one. What the person wrote is not judged: a
+  # free-text answer is taken, and the router that cites it has read it.
+  local s="$1" id="$2" prev=0 prc=0 pos q a p
+  if [ "$(gate_approval_field "$id" '판단 부류')" != "사람-결정" ]; then
+    warn "재개 승인=${id:-(빈 값)} 은 사람-결정 승인이 아닙니다 — 세그먼트 ${s} 를 재개할지 사람에게 묻고 그 답의 승인 id 를 적습니다"
+    return 1
+  fi
+  if [ "$(gate_approval_field "$id" '막는 세그먼트')" != "$s" ]; then
+    warn "재개 승인=$id 이 세운 세그먼트는 $(gate_approval_field "$id" '막는 세그먼트') 이고 이 행의 세그먼트는 ${s} 입니다"
+    return 1
+  fi
+  if [ "$(gate_approval_state "$id")" != "승인" ]; then
+    warn "재개 승인=$id 의 상태가 승인이 아닙니다 (상태 $(gate_approval_state "$id"))"
+    return 1
+  fi
+  if [ "$(gate_row_field "$(gate_approval_last_row "$id")" '처분 사유')" = "자동 해소" ]; then
+    warn "재개 승인=$id 은 게이트가 자동 해소로 닫은 승인입니다 — 사람이 멈춘 세그먼트는 사람의 답으로만 재개합니다"
+    return 1
+  fi
+  prev=$(gate_segment_person_park_line "$s" "$id") || prc=$?
+  case "$prc" in
+    0) : ;;
+    1) prev=0 ;;
+    *) warn "세그먼트 ${s} 를 멈춘 답을 원장에서 읽지 못해 재개 승인=$id 을 확인할 수 없습니다"
+       return 1 ;;
+  esac
+  pos=$(GATE_PPL_S="$s" GATE_PPL_X="$id" awk '
+    function fv(k,   n, i, s, p, f, last) {
+      n = split($0, f, "|"); last = ""
+      for (i = 2; i <= n; i++) {
+        s = f[i]; sub(/^ +/, "", s); sub(/[ \t]+$/, "", s)
+        p = index(s, "=")
+        if (p > 0 && substr(s, 1, p - 1) == k) last = substr(s, p + 1)
+      }
+      return last
+    }
+    index($0, "- `segment` ") == 1 && fv("id") == ENVIRON["GATE_PPL_S"] {
+      if (fv("상태") != "park") pk = 0
+      else if (!pk) pk = NR
+    }
+    index($0, "- `승인` ") == 1 && fv("승인 id") == ENVIRON["GATE_PPL_X"] { if (!q) q = NR; a = NR }
+    END { print q + 0, a + 0, pk + 0 }' "$LEDGER" 2>/dev/null) || pos=""
+  read -r q a p <<<"$pos"
+  if [ -z "${p:-}" ] || [ "$q" = 0 ] || [ "$p" = 0 ]; then
+    warn "재개 승인=$id 의 질문·답 행과 세그먼트 ${s} 의 park 행을 원장에서 읽지 못했습니다"
+    return 1
+  fi
+  if [ "$q" -le "$prev" ] || [ "$a" -le "$prev" ]; then
+    warn "재개 승인=$id 의 질문(원장 ${q}행)과 답(${a}행)이 모두 세그먼트 ${s} 를 멈춘 마지막 답(${prev}행) 뒤에 서야 합니다 — 재개할지 새로 묻습니다"
+    return 1
+  fi
+  if [ "$a" -le "$p" ]; then
+    warn "재개 승인=$id 의 답(원장 ${a}행)이 세그먼트 ${s} 의 이번 park 행(${p}행)보다 앞섭니다 — park 된 뒤에 받은 답만 재개의 근거입니다"
+    return 1
+  fi
+  return 0
+}
+
+gate_segment_cone_dep_park_unmet() {
+  # gate_segment_cone_dep_park_unmet <segment> — the router run's dependency
+  # park. Print the predecessors the segment waits on, space-separated in
+  # ledger order, and return 0 when its current park stands only on them;
+  # return 1 when it does not, and 2 when the rows cannot tell: they contradict
+  # the segment's declared dependencies, or no row says why the segment parked.
+  # Reads `$LEDGER` and writes nothing.
+  #
+  # A ROUTER'S CONE ROW CARRIES THE ALIAS IN `대상`, so
+  # `gate_segment_dep_park_unmet` never sees it. The rows read here are the
+  # `blocked` rows after the segment's last `segment` row that is not `park`,
+  # the same park stretch `rk_park_answer_records` reads. Item 2 is read first:
+  #   1. a row with `대상=<segment>` is a cause of its own (the driver's rows
+  #      were already read by `gate_segment_dep_park_unmet`) → 1. So is a row
+  #      outside the cone scope that names the segment in `세그먼트` and is not
+  #      `원인=해소`: an act-scope row carries the alias in `대상`. Its `사유` is
+  #      not consulted, since many writers use this shape, so a segment left with
+  #      only a reach park row is asked about once more;
+  #   2. a person's answer that may have stopped the segment
+  #      (`gate_segment_person_park_line`) is a cause of its own → 1, and 2 when
+  #      that cannot be read. The router's own cone row for such an answer may
+  #      be missing, when its session ended between the two rows;
+  #   3. cone rows anchored on the segment count only when every one of them
+  #      names a non-empty `미완 선행` (which `gate_record_cone` checked); the
+  #      union of those values is the candidate set, otherwise → 1;
+  #   4. every own-cone candidate has to be reached from the segment by
+  #      following `gate_chain_deps_of` repeatedly: all of them → 0, one outside
+  #      that set → 2;
+  #   5. with no cone of its own the answer is never 0. The anchors of other
+  #      `막힘`/`거절 소진` cone rows whose `의존 세그먼트` names the segment are
+  #      looked at: none, or one the segment does not reach → 1, because a cone
+  #      also takes members by ancestry, defect identity or a run-scope step;
+  #      all reached → 2. Being held by a predecessor's cone does not say why
+  #      the segment itself parked — a cause of its own that left no row reads
+  #      the same — so a person is asked.
+  # The free sentences (`사유`, `근거`) are never read.
+  local s="${1:-}" lines line v toks t own=0 cands=" " ocands=" " reach=" " seen q nxt d prc=0
+  [ -n "$s" ] || return 1
+  [ -n "${LEDGER:-}" ] && [ -f "$LEDGER" ] || return 1
+  gate_segment_person_park_line "$s" >/dev/null || prc=$?
+  case "$prc" in 0) return 1 ;; 1) : ;; *) return 2 ;; esac
+  lines=$(GATE_CDP_S="$s" awk '
+    function fv(k,   n, i, s, p, f, last) {
+      n = split($0, f, "|"); last = ""
+      for (i = 2; i <= n; i++) {
+        s = f[i]; sub(/^ +/, "", s); sub(/[ \t]+$/, "", s)
+        p = index(s, "=")
+        if (p > 0 && substr(s, 1, p - 1) == k) last = substr(s, p + 1)
+      }
+      return last
+    }
+    index($0, "- `segment` ") == 1 {
+      if (fv("id") != ENVIRON["GATE_CDP_S"]) next
+      st = fv("상태")
+      if (st != "park") l0 = NR
+      next
+    }
+    index($0, "- `blocked` ") == 1 { nb++; br[nb] = $0; bl[nb] = NR }
+    END {
+      S = ENVIRON["GATE_CDP_S"]
+      if (st != "park") { print "NOTPARK"; exit }
+      for (i = 1; i <= nb; i++) {
+        if (bl[i] <= l0) continue
+        $0 = br[i]
+        if (fv("대상") == S) { print "SELF"; exit }
+        if (fv("스코프") != "cone") {
+          if (fv("세그먼트") == S && fv("원인") != "해소") { print "SELF"; exit }
+          continue
+        }
+        a = fv("앵커 세그먼트")
+        if (a == S) { print "OWN\t" fv("미완 선행"); continue }
+        c = fv("원인")
+        if (c != "막힘" && c != "거절 소진") continue
+        n = split(fv("의존 세그먼트"), tk, ",")
+        for (j = 1; j <= n; j++) if (tk[j] == S) { if (a != "") print "OTHER\t" a; break }
+      }
+    }' "$LEDGER" 2>/dev/null) || return 2
+  while IFS= read -r line; do
+    case "$line" in
+      NOTPARK|SELF) return 1 ;;
+      OWN$'\t'*)
+        v=${line#*$'\t'}
+        gate_dep_tokens_into toks "$v"
+        [ -n "$toks" ] || return 1
+        own=1
+        for t in $toks; do
+          case "$cands" in *" $t "*) ;; *) cands="$cands$t " ;; esac
+        done ;;
+      OTHER$'\t'*)
+        t=${line#*$'\t'}
+        case "$ocands" in *" $t "*) ;; *) ocands="$ocands$t " ;; esac ;;
+    esac
+  done <<EOF
+$lines
+EOF
+  [ "$own" = "1" ] || cands=$ocands
+  [ "$cands" != " " ] || return 1
+  seen=" $s "; q=$(gate_chain_deps_of "$s")
+  while [ -n "$q" ]; do
+    nxt=""
+    for d in $q; do
+      case "$seen" in *" $d "*) continue ;; esac
+      seen="$seen$d "; reach="$reach$d "
+      nxt="$nxt $(gate_chain_deps_of "$d")"
+    done
+    q=${nxt# }
+  done
+  for t in $cands; do
+    case "$reach" in
+      *" $t "*) : ;;
+      *) if [ "$own" = "1" ]; then return 2; else return 1; fi ;;
+    esac
+  done
+  [ "$own" = "1" ] || return 2
+  v=${cands# }
+  printf '%s' "${v% }"
+}
+
 gate_rekick_p0_residual() {
   # gate_rekick_p0_residual [<ledger>] [<manifest>] — print one
   # `<segment>\t<report>` line per segment parked at the re-check cap with P0
@@ -54745,8 +55179,10 @@ gate_rekick_p0_residual() {
   #
   # DEPENDENCIES ARE COUNTED TRANSITIVELY. C waiting on B waiting on A, with A
   # the P0 park, admits B and then C; the walk repeats until nothing is added.
-  # A dependent left by a writer that names no `미완 선행` is not admitted, so
-  # the answer there is the conservative one — `해당없음` and a person.
+  # Only a `blocked` row with `대상=<segment>` is read as a dependency park
+  # here, so a router run's cone row, whose `대상` is the target alias, is not
+  # admitted even when it names `미완 선행`, and the answer there is the
+  # conservative one — `해당없음` and a person.
   local LEDGER="${1:-${LEDGER:-}}" MANIFEST="${2:-${MANIFEST:-}}"
   local segs sid rep p0lines="" acc=" " deps d changed allin st
   [ -n "$LEDGER" ] && [ -f "$LEDGER" ] || return 1
@@ -66442,8 +66878,17 @@ gate_act_cell_front() {
     # `append` no person approved. A launcher the table has no row for
     # (`xargs`, `sudo`) or one it delegates past its own operands (`find -exec`)
     # names the helper further in, which the word scan reads.
-    { [ -n "$(gate_argv_visual_helper "$@")" ] || gate_argv_visual_helper_write "$@"; } \
-      || GATE_UNKNOWN_DECLARED=1
+    #
+    # THE ONE EXCEPTION is `fetch`, `render` and `place` of the gate's own
+    # `visual-asset.sh`. The table has no grade for them, and the lead of the
+    # unattended visual stage has to run them to fetch and place the assets it
+    # generated, so its declaration goes to the disposition evaluator like any
+    # ungraded tool's. Another copy, a launcher in front of it and an unknown
+    # subcommand are refused as above.
+    if gate_own_visual_asset_act "$@" \
+      || ! { [ -n "$(gate_argv_visual_helper "$@")" ] || gate_argv_visual_helper_write "$@"; }; then
+      GATE_UNKNOWN_DECLARED=1
+    fi
   fi
   if [ "${GATE_OPAQUE:-0}" = "1" ] && [ "$graded" != "등급 미상" ] && gate_argv_visual_helper_write "$@"; then
     # AN INTERPRETER RUNNING A VISUAL HELPER'S WRITING SUBCOMMAND. `bash <copy>
@@ -81266,6 +81711,15 @@ gate_snapshot_segments_json() {
            gate_row_field_into slast "$slast" '스테이지' || slast=''
            gate_json_escape_into j_sid "$sid"
            gate_row_field_into v "$srow" '상태' || v=''; gate_json_escape_into j_st "$v"
+           # `사람 park` is what the `segment` row and the cone row are refused
+           # on, so the router reads which parked segments a predecessor's
+           # release does not bring back. An unreadable ledger reads `true`, as
+           # both refusals read it.
+           j_pp=false
+           if [ "$v" = "park" ]; then
+             ppc=0; gate_segment_person_park_line "$sid" >/dev/null || ppc=$?
+             [ "$ppc" = 1 ] || j_pp=true
+           fi
            sal=''
            [ "$sform" = "한줄" ] || sal=$(gate_segment_target_alias "$sid")
            gate_json_escape_into j_ap "$(gate_segment_apply_state "$sal" "$sid")"
@@ -81284,8 +81738,8 @@ gate_snapshot_segments_json() {
            gate_json_escape_into j_sp "$(gate_segment_surface_paths "$sid")"
            gate_json_escape_into j_sc "$(gate_segment_seat_commits "$sid")"
            gate_json_escape_into j_dc "$(gate_segment_decl_snapshot "$sid")"
-           printf '    {"id": "%s", "상태": "%s", "적용": "%s", "착지": %s, "워크트리": "%s", "선행": "%s", "머지 순서": "%s", "머지 대기": %s, "커밋": "%s", "마지막 스테이지": "%s", "브랜치": %s, "HEAD": %s, "원격 팁": %s, "PR": {"번호": %s, "상태": %s, "HEAD": %s}, "원격 단계": "%s", "리뷰 줄": %s, "강제 표면": "%s", "좌석 적용 커밋": "%s", "선언 파일": "%s"},\n' \
-             "$j_sid" "$j_st" "$j_ap" "$sland" "$j_wt" "$j_pre" "$j_mo" \
+           printf '    {"id": "%s", "상태": "%s", "적용": "%s", "사람 park": %s, "착지": %s, "워크트리": "%s", "선행": "%s", "머지 순서": "%s", "머지 대기": %s, "커밋": "%s", "마지막 스테이지": "%s", "브랜치": %s, "HEAD": %s, "원격 팁": %s, "PR": {"번호": %s, "상태": %s, "HEAD": %s}, "원격 단계": "%s", "리뷰 줄": %s, "강제 표면": "%s", "좌석 적용 커밋": "%s", "선언 파일": "%s"},\n' \
+             "$j_sid" "$j_st" "$j_ap" "$j_pp" "$sland" "$j_wt" "$j_pre" "$j_mo" \
              "$(gate_json_id_array $mw)" \
              "$j_cm" "$j_last" "$j_br" "$j_hd" "$j_tip" "$j_prn" "$j_prs" "$j_prh" \
              "$j_rs" "$j_rl" "$j_sp" "$j_sc" "$j_dc"

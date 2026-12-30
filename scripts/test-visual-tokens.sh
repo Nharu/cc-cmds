@@ -23,6 +23,10 @@
 #                   spelling-only difference, names added, two styles editing
 #                   one token two ways, an unreadable file (1, nothing written),
 #                   and every byte outside the edited values kept
+#   fonts           `fonts.json` fills type.fonts, files and the fingerprint
+#                   line that disagree are exit 2, `verify --fonts` checks font
+#                   files and license texts, and takeback copies the font files
+#                   and refuses a changed type.fonts and a changed first family
 #   usage           unknown subcommand, missing option, missing file (2)
 #
 # Usage:
@@ -374,6 +378,106 @@ rc=0; vt takeback "$WORK/tb/tokens.css" "$WORK/tb/tokens.md" --json "$WORK/cc/ol
 check "takeback: 옛 꼴은 판독 실패(1)" "$rc" "1"
 check "takeback: 판독 실패 줄" "$(cat "$WORK/tb/s4.txt")" "회수 판독 실패"
 if [[ -e "$WORK/tb/o4" ]]; then fail "takeback: 판독 실패는 아무것도 쓰지 않는다"; else pass "takeback: 판독 실패는 아무것도 쓰지 않는다"; fi
+
+# --- fonts ---
+mkdir -p "$WORK/fo/fonts"
+FONTS="$repo_root/plugins/cc-cmds/orchestrator/visual-fonts.py"
+printf 'wOF2 one' > "$WORK/fo/fonts/gowun-batang-400.woff2"
+printf 'wOF2 two' > "$WORK/fo/fonts/gowun-batang-700-italic.woff2"
+printf 'OFL text\n' > "$WORK/fo/fonts/gowun-batang-LICENSE.txt"
+cat > "$WORK/fo/fonts.md" <<'EOF'
+- Gowun Batang | 세리프 | 400 | 보통 | google | 저자 선택: 제목
+- Gowun Batang | 세리프 | 700 | 기울임 | google | 저자 선택: 강조
+EOF
+python3 - "$WORK/fo" <<'PY'
+import hashlib, json, os, sys
+d = sys.argv[1]
+sha = lambda n: hashlib.sha256(open(os.path.join(d, n), "rb").read()).hexdigest()
+lic = "fonts/gowun-batang-LICENSE.txt"
+fonts, choices = [], []
+for w, s, n in (("400", "normal", "fonts/gowun-batang-400.woff2"),
+                ("700", "italic", "fonts/gowun-batang-700-italic.woff2")):
+    fonts.append({"family": "Gowun Batang", "weight": w, "style": s, "file": n, "sha256": sha(n),
+                  "source": "google", "license": "OFL", "licenseFile": lic, "licenseSha256": sha(lic)})
+    choices.append({"family": "Gowun Batang", "kind": "세리프", "weight": w, "style": s, "source": "google"})
+json.dump({"version": 1, "choices": choices, "fonts": fonts, "missing": []},
+          open(os.path.join(d, "fonts.json"), "w", encoding="utf-8"), ensure_ascii=False)
+PY
+cat > "$WORK/fo/tokens.css" <<'EOF'
+:root {
+  --font-serif: "Gowun Batang", serif;
+  --font-size-body: 13px;
+}
+EOF
+: > "$WORK/fo/tokens.md"
+python3 "$FONTS" css "$WORK/fo" > "$WORK/fo.body"
+fo_sha=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$WORK/fo.body")
+cp "$WORK/fo/tokens.css" "$WORK/fo.nomark.css"
+printf '/* cc-fonts sha256=%s */\n' "$fo_sha" >> "$WORK/fo/tokens.css"
+rc=0; vt build "$WORK/fo/tokens.css" "$WORK/fo/tokens.md" > "$WORK/fo.json" || rc=$?
+check "fonts: 지문이 맞는 build 는 0" "$rc" "0"
+check "fonts: type.fonts 는 실은 파일의 목록이고 기울임만 style 을 적는다" "$(jget "$WORK/fo.json" 'o["type"]["fonts"]')" \
+  "[{'family': 'Gowun Batang', 'file': 'fonts/gowun-batang-400.woff2', 'weight': '400'}, {'family': 'Gowun Batang', 'file': 'fonts/gowun-batang-700-italic.woff2', 'weight': '700', 'style': 'italic'}]"
+check "fonts: 플러그인 트리에 __pycache__ 를 남기지 않는다" \
+  "$(find "$repo_root/plugins/cc-cmds/orchestrator" -name 'visual*fonts*.pyc' | wc -l | tr -d ' ')" "0"
+
+# fo_copy <dir> — a fresh copy of the font fixture
+fo_copy() { rm -rf "$1"; cp -R "$WORK/fo" "$1"; }
+fo_copy "$WORK/fo1"; cp "$WORK/fo.nomark.css" "$WORK/fo1/tokens.css"
+rc=0; vt build "$WORK/fo1/tokens.css" "$WORK/fo1/tokens.md" >/dev/null 2>&1 || rc=$?
+check "fonts: 글꼴을 실었는데 지문 줄이 없으면 2" "$rc" "2"
+fo_copy "$WORK/fo1"; printf 'x' >> "$WORK/fo1/fonts/gowun-batang-400.woff2"
+for sub in build report; do
+  rc=0; vt "$sub" "$WORK/fo1/tokens.css" "$WORK/fo1/tokens.md" >/dev/null 2>&1 || rc=$?
+  check "fonts: 글꼴 파일이 기록과 다르면 $sub 는 2" "$rc" "2"
+done
+fo_copy "$WORK/fo1"; rm "$WORK/fo1/fonts.json"
+rc=0; vt build "$WORK/fo1/tokens.css" "$WORK/fo1/tokens.md" >/dev/null 2>&1 || rc=$?
+check "fonts: 지문 줄만 있고 fonts.json 이 없으면 2" "$rc" "2"
+
+# fo_verify <name> <want rc> <want line> [--fonts DIR]
+fo_verify() {
+  local name=$1 want=$2 line=$3 rc=0
+  shift 3
+  vt verify "$WORK/fo/tokens.css" "$WORK/fo/tokens.md" --json "$WORK/fo.json" "$@" > "$WORK/fo.v" || rc=$?
+  check "$name — 종료" "$rc" "$want"
+  has_line "$name" "$WORK/fo.v" "판정${TAB}$line"
+}
+fo_verify "fonts: verify 는 같은 파일이면 일치" 0 "일치" --fonts "$WORK/fo/fonts"
+fo_verify "fonts: --fonts 없는 verify 는 불일치" 1 "불일치${TAB}실은 글꼴이 있는데 --fonts 가 없음"
+for n in gowun-batang-400.woff2 gowun-batang-LICENSE.txt; do
+  rm -rf "$WORK/back"; cp -R "$WORK/fo/fonts" "$WORK/back"
+  printf 'x' >> "$WORK/back/$n"
+  fo_verify "fonts: 되읽은 $n 이 다르면 불일치" 1 "불일치${TAB}글꼴 파일 다름 — fonts/$n" --fonts "$WORK/back"
+  rm "$WORK/back/$n"
+  fo_verify "fonts: 되읽은 $n 이 없으면 불일치" 1 "불일치${TAB}글꼴 파일 없음 — fonts/$n" --fonts "$WORK/back"
+done
+
+# fo_take <out dir> <python statements over o>
+fo_take() {
+  python3 -c 'import json,sys; o=json.load(open(sys.argv[1], encoding="utf-8")); exec(sys.argv[3]); open(sys.argv[2],"w",encoding="utf-8").write(json.dumps(o, ensure_ascii=False))' \
+    "$WORK/fo.json" "$WORK/fo.edit.json" "$2"
+  vt takeback "$WORK/fo/tokens.css" "$WORK/fo/tokens.md" --json "$WORK/fo.edit.json" --out "$1" > "$WORK/fo.t"
+}
+fo_take "$WORK/fot1" 'o["type"]["families"][0]["value"]="\"gowun batang\", Georgia, serif"'
+has_line "fonts: 맨 앞 계열이 그대로인 편집은 받는다" "$WORK/fo.t" "바뀜${TAB}font-serif${TAB}Light${TAB}\"Gowun Batang\", serif${TAB}\"gowun batang\", Georgia, serif"
+if diff -r "$WORK/fo/fonts" "$WORK/fot1/fonts" >/dev/null && cmp -s "$WORK/fo/fonts.json" "$WORK/fot1/fonts.json" \
+    && cmp -s "$WORK/fo/fonts.md" "$WORK/fot1/fonts.md"; then
+  pass "fonts: takeback 은 글꼴 파일을 함께 복사한다"
+else
+  fail "fonts: takeback 은 글꼴 파일을 함께 복사한다"
+fi
+rc=0; vt build "$WORK/fot1/tokens.css" "$WORK/fot1/tokens.md" > "$WORK/fot1.json" || rc=$?
+check "fonts: 후보 디렉터리의 build 는 0" "$rc" "0"
+fo_take "$WORK/fot2" 'o["type"]["families"][0]["value"]="Georgia, \"Gowun Batang\", serif"; o["type"]["fonts"].pop()'
+check "fonts: 바뀐 맨 앞 계열과 바뀐 type.fonts 는 받지 않는다" "$(cat "$WORK/fo.t")" \
+  "안받음${TAB}font-serif${TAB}맨 앞 글꼴을 바꾸려면 수정 요청 으로 적어야 함
+안받음${TAB}type.fonts${TAB}글꼴 파일 목록은 캔버스에서 받지 않음"
+if cmp -s "$WORK/fo/tokens.css" "$WORK/fot2/tokens.css"; then pass "fonts: 받지 않은 편집은 후보를 바꾸지 않는다"; else fail "fonts: 받지 않은 편집은 후보를 바꾸지 않는다"; fi
+vt build "$WORK/cc/tokens.css" "$WORK/cc/tokens.md" > "$WORK/cc.base.json"
+python3 -c 'import json,sys; o=json.load(open(sys.argv[1], encoding="utf-8")); o["type"]["families"][0]["value"]="Georgia, serif"; json.dump(o, open(sys.argv[2],"w",encoding="utf-8"), ensure_ascii=False)' "$WORK/cc.base.json" "$WORK/cc.edit.json"
+vt takeback "$WORK/cc/tokens.css" "$WORK/cc/tokens.md" --json "$WORK/cc.edit.json" --out "$WORK/cco" > "$WORK/cc.t"
+has_line "fonts: fonts.json 이 없으면 맨 앞 계열 편집도 받는다" "$WORK/cc.t" "바뀜${TAB}font-sans${TAB}Light${TAB}-apple-system, \"Apple SD Gothic Neo\", sans-serif${TAB}Georgia, serif"
 
 # --- usage ---
 rc=0; vt frob "$WORK/cc/tokens.css" "$WORK/cc/tokens.md" >/dev/null 2>&1 || rc=$?

@@ -7,7 +7,7 @@ plugins/cc-cmds/orchestrator/rekick.sh	rk_await	U20	재킥오프 await 의 한 �
 plugins/cc-cmds/orchestrator/gate.sh	gate_verb_wait	U21	게이트 wait 의 한 바퀴
 plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	U22,U33,U34,U35,U36,U37,U38,U39,U40,U41,U42,U43,U44,U45,U46,U47,U48,U49,U50,U51,U52,U53,U54,U55,U56,U57	교대 대기의 한 바퀴 — 기다리는 일의 종류마다 조용한 바퀴와 대기 집합을 다시 유도하는 바퀴, 부하를 재는 바퀴, 확인 명령을 돌리는 바퀴
 plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_watch	U27	플릿의 관측 자식의 한 바퀴
-plugins/cc-cmds/hostq/hostq.sh	hq_wait	U23,U24,U25	호스트 큐 대기의 한 바퀴 — 자리가 없을 때, 부하에 막혔을 때, 1분이 지난 뒤
+plugins/cc-cmds/hostq/hostq.sh	hq_doze	U23,U24,U25	호스트 큐 대기의 한 바퀴 — 자리가 없을 때, 부하에 막혔을 때, 1분이 지난 뒤. hq_wait 가 부르는 쉼이 이 루프다
 plugins/cc-cmds/hooks/stage-cache-keepalive.sh	(main)	U26	캐시 유지 훅의 한 바퀴
 plugins/cc-cmds/orchestrator/gate.sh	gate_pair_drain	제외	살아 있는 스테이지를 기다리지 않는다 — 열린 짝 정리를 하나씩 부르는 반복이고, 스테이지 생존 판정은 후보를 거르는 데만 쓰며 GATE_PAIR_RUN_CAP_S 초가 지나면 새 정리를 시작하지 않는다
 plugins/cc-cmds/orchestrator/gate.sh	gate_base_guard_marker_wait	제외	살아 있는 스테이지를 기다리지 않는다 — 베이스 가드 표지가 기록을 가리키거나 사라질 때까지 1초마다 다시 읽고 60초 안에 끝난다
