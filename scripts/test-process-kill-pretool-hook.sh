@@ -347,6 +347,12 @@ tilde 'pkill -f ~'                             '<-f><--></Users/x>'
 tilde 'pkill -f ~/"my app"'                    '<-f><--></Users/x/my app>'
 tilde 'pkill -f ~"/x"'                         '<-f><--></Users/x/x>'
 tilde 'pkill -f ~:/x'                          '<-f><--></Users/x:/x>'
+tilde 'P=a":"~/x; pkill -f "$P"'               '<-f><--><a:/Users/x/x>'
+tilde 'P=a\:~/x; pkill -f "$P"'                '<-f><--><a:/Users/x/x>'
+tilde $'pkill -f \\\n~/x'                      '<-f><--></Users/x/x>'
+tilde $'pkill -f ~\\\n/x'                      '<-f><--></Users/x/x>'
+tilde $'P=\\\n~/x; pkill -f "$P"'              '<-f><--></Users/x/x>'
+tilde $'pkill -f a\\\n~/x'                     '<-f><--><a~/x>'
 tilde "pkill -f '~/x'"                         '<-f><--><~/x>'
 tilde 'pkill -f "~/x"'                         '<-f><--><~/x>'
 tilde 'pkill -f \~/x'                          '<-f><--><~/x>'
@@ -366,6 +372,8 @@ fixes "pkill -f '~/x' -n"                      "pkill -n -f '~/x'"
 fixes 'pkill -f ~/"my app" -n'                 'pkill -n -f "$HOME/my app"'
 fixes 'pkill -f ~bob/x -n'                     'pkill -n -f ~bob/x'
 fixes 'pkill -f ~bob/"my app" -n'              "pkill -n -f ~bob/'my app'"
+fixes 'pkill -f A=~bob/x -n'                   'pkill -n -f A=~bob/x'
+fixes $'pkill -f \\\n~/x -n'                   'pkill -n -f "$HOME/x"'
 
 # --- 5 calls that are not looked up ----------------------------------------------------------
 for c in 'kill 1234' 'pgrep -f foo' 'pgrep -f foo -u ian' 'pgrep foo; kill -9 $!' 'pgrep foo; kill $$' \
