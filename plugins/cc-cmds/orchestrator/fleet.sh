@@ -2607,11 +2607,14 @@ fleet_reentry_tick() {
 # A run that ended with a `재킥오프` consent row is judged for a follow-up run
 # by the seat that ended it, or here when there is no seat. `successor.sh` is
 # the only writer of the judgment records; this file reads them and calls it.
-# Two places in the dispatch tick:
+# Three places in the dispatch tick:
 #
 #   (1d) `successor.sh scan` every tick, before eligibility. It calls no model:
 #        it records what the re-kickoff rules settle and leaves `세션 판단` for
 #        a headless session. Every run is scanned, whichever account it ran on.
+#   (1e) a follow-up a seat started and that already ended is marked as started,
+#        on any label and before eligibility. It calls no model and starts
+#        nothing.
 #   (2c) on an eligible label with no repair record to take, before the
 #        backlog lock of (3): one headless judgment session, then one
 #        follow-up run the host opened, or one whose start left no `교대 기동`
@@ -2620,7 +2623,7 @@ fleet_reentry_tick() {
 #
 # For a session and a start, a record is a label's under the boot-time re-entry
 # rule: the source run's `config-dir` names that label's account, or no label's.
-# `successor.off` under the pace root turns both places off.
+# `successor.off` under the pace root turns all three places off.
 # ===========================================================================
 
 fleet_successor_off() { [ -e "$PACE_ROOT/successor.off" ]; }
@@ -2736,8 +2739,10 @@ fleet_successor_startable() {
 
 fleet_successor_startable_core() {
   # The same without the queue's records: what the source's record and the
-  # follow-up's own files say. A follow-up that ended is told first and without
-  # a process: its record stays for good, and every tick meets it again.
+  # follow-up's own files say. One recorded as started that ended is told first
+  # and without a process: its record stays for good, and every tick meets it
+  # again. One still waiting is not asked whether it ended: a run a seat started
+  # and that ended has its record moved to `예` by fleet_successor_settle.
   local n
   case "$3" in
     대기) ;;
@@ -2911,6 +2916,40 @@ fleet_successor_start() {
   # A lock passed to a launcher is no longer this process's to release.
   [ -n "$FLEET_LAUNCH_PASSED" ] || fleet_reentry_unlock "$lk"
   return "$rc"
+}
+
+fleet_successor_settle() {
+  # fleet_successor_settle <lane> — (1e). Mark as started every follow-up a seat
+  # started and that ended while its record still waits: the run directory has
+  # `seat-call` and `done` and no `host-started`. Until then the record reads as
+  # a start to make on every label, and once the run directory is reclaimed
+  # nothing shows that it ran. IT ASKS NEITHER WHOSE ACCOUNT THE SOURCE RAN ON
+  # NOR WHETHER THIS LABEL IS ELIGIBLE: no model is called and no run started,
+  # and the label that owns the source may never be eligible. A follow-up with an
+  # open queue record is the queue's. The mark is made under the follow-up run's
+  # re-entry lock, as every start is, and `successor.sh started` reads the
+  # record again under the claim. rc 0 when a record was moved.
+  local lane="$1" rows src st first up who sess tries succ base rd lk rc did=1
+  ! fleet_successor_off || return 1
+  rows=$(fleet_successor_rows start) || return 1
+  while IFS=$'\037' read -r src st first up who sess tries succ base; do
+    [ "$up" = "대기" ] && [ -n "$succ" ] && [ -n "$base" ] || continue
+    rd="${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/run/$succ"
+    [ -e "$rd/done" ] && [ -f "$rd/seat-call" ] && [ ! -e "$rd/host-started" ] || continue
+    fleet_successor_current "$src" "$succ" || continue
+    [ -z "$(fleet_backlog_v2_of "$succ")" ] || continue
+    mkdir -p "$(fleet_reentry_dir)"
+    lk="$(fleet_reentry_dir)/$succ.lock"
+    fleet_reentry_lock "$lk" || continue
+    rc=0
+    fleet_successor_cmd "$base" started --source "$src" --successor "$succ" --actor 호스트 >/dev/null 2>&1 || rc=$?
+    fleet_reentry_unlock "$lk"
+    fleet_log "후속 $lane: $src 의 후속 $succ 는 좌석이 기동해 이미 끝났다 — 기동 표시만 한다 (rc=$rc)"
+    [ "$rc" != 0 ] || did=0
+  done <<EOF
+$rows
+EOF
+  return "$did"
 }
 
 fleet_successor_undo() {
@@ -4667,8 +4706,10 @@ fleet_dispatch() {
 
   # (1e) NOTHING TO DO ON ANY LANE ends the tick here, before the inventory and
   #      the accounts are read. What becomes pending after this look is the next
-  #      tick's.
-  if fleet_dispatch_idle; then
+  #      tick's. A tick that has something to do first settles the records of
+  #      follow-ups that already ended, and looks again when it moved one; an
+  #      idle tick spends nothing on that.
+  if fleet_dispatch_idle || { fleet_successor_settle "$lane" && fleet_dispatch_idle; }; then
     fleet_log "dispatch $lane: 할 일이 없다"
     return 0
   fi

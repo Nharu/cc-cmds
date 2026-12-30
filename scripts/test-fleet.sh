@@ -2351,6 +2351,28 @@ a_fresh a-idle-succ; s_opened SI1 SNI "$H2"
 check "이른 종료: 다른 레이블 계정의 후속이 기동을 기다려도 이어 간다" "$(idle_got idle-succ)" "0/1"
 : > "$PACE/successor.off"
 check "이른 종료: successor.off 면 그 후속은 할 일이 아니다" "$(idle_got idle-off)" "1/0"
+# A follow-up a seat started, its record never marked. The source's account has a
+# label of its own by the lending enrolment, so no other label may start it.
+s_seated() {
+  # s_seated <source> <follow-up> — that record; the follow-up still runs.
+  s_opened "$1" "$2" "$H_CC"
+  mkdir -p "$WORK/xdg/cc-cmds/run/$2"
+  printf 'manifest=%s\n' "$SPR/$2.plan.md" > "$WORK/xdg/cc-cmds/run/$2/seat-call"
+}
+a_fresh a-idle-seat; inv_write '.accounts[0].interactive_lending = "auto"'
+s_seated SI3 SIN3
+sfleet u1 >/dev/null 2>"$WORK/idle-seat-1.err"
+check "이른 종료: 좌석이 기동해 아직 도는 후속의 표시는 다른 레이블이 고치지 않는다" \
+  "$(s_rec SI3 기동):$(grep -c '할 일이 없다' "$WORK/idle-seat-1.err" || true)" "대기:0"
+: > "$WORK/xdg/cc-cmds/run/SIN3/done"
+: > "$PACE/successor.off"
+sfleet u1 >/dev/null 2>&1
+check "이른 종료: successor.off 면 끝난 후속의 표시도 고치지 않는다" "$(s_rec SI3 기동)" "대기"
+rm -f "$PACE/successor.off"
+sfleet u1 >/dev/null 2>"$WORK/idle-seat-2.err"
+check "이른 종료: 좌석이 기동해 끝난 후속은 다른 레이블의 한 틱이 기동으로 표시하고 그 틱이 일찍 끝난다" \
+  "$(s_rec SI3 기동):$(grep -c '할 일이 없다' "$WORK/idle-seat-2.err" || true):$(q_shifts):$(ls "$PACE/reentry" | count_lines /dev/stdin)" "예:1::0"
+inv_write
 a_fresh a-idle-sess; s_session SI2 "$H2"
 check "이른 종료: 세션 판단을 기다리는 기록만 있어도 이어 간다" "$(idle_got idle-sess)" "0/1"
 printf 'a\tx\nb\tx\n' > "$PACE/successor/SI2/session.launches"
