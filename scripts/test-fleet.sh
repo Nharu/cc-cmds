@@ -2358,14 +2358,21 @@ check "이른 종료: 두 번 띄운 판정 세션은 할 일이 아니다" "$(i
 
 # The records of ended follow-ups stay for good, so what a tick spends on them
 # does not grow with their number, and a broken one hides none after it.
+# `jq` reads a record, and `dirname` runs each time `successor.sh` is loaded.
 JQN="$WORK/bin-jqn"; mkdir -p "$JQN"
-cat > "$JQN/jq" <<EOF
+for s_i in jq dirname; do
+  cat > "$JQN/$s_i" <<EOF
 #!/usr/bin/env bash
-printf 'jq\n' >> "$WORK/jq.log"
-exec "$(command -v jq)" "\$@"
+printf '%s\n' $s_i >> "$WORK/procs.log"
+exec "$(command -v "$s_i")" "\$@"
 EOF
-chmod +x "$JQN/jq"
-idle_jq() { : > "$WORK/jq.log"; PATH="$JQN:$PATH" fleet_cc >/dev/null 2>"$WORK/$1.err"; count_lines "$WORK/jq.log"; }
+  chmod +x "$JQN/$s_i"
+done
+idle_procs() {
+  # idle_procs <name> — `<jq 수>/<dirname 수>` of one tick.
+  : > "$WORK/procs.log"; PATH="$JQN:$PATH" fleet_cc >/dev/null 2>"$WORK/$1.err"
+  printf '%s/%s' "$(grep -c '^jq$' "$WORK/procs.log" || true)" "$(grep -c '^dirname$' "$WORK/procs.log" || true)"
+}
 s_done() {
   # s_done <source> <follow-up> — a record whose follow-up was started and ended.
   s_opened "$1" "$2" "$H2"
@@ -2373,11 +2380,28 @@ s_done() {
   mkdir -p "$WORK/xdg/cc-cmds/run/$2"; : > "$WORK/xdg/cc-cmds/run/$2/done"
 }
 a_fresh a-idle-many; s_done SM0 SMN0
-n_one=$(idle_jq idle-one)
+# The first tick of a fresh store also makes what later ones find there.
+idle_procs idle-first >/dev/null
+n_one=$(idle_procs idle-one)
 for s_i in 1 2 3 4 5 6 7 8; do s_done "SM$s_i" "SMN$s_i"; done
-n_many=$(idle_jq idle-many)
-check "이른 종료: 끝난 후속의 기록이 늘어도 틱이 띄우는 jq 수는 같다" \
-  "$n_many:$( [ "$n_one" -gt 0 ] && printf counted):$(grep -c '할 일이 없다' "$WORK/idle-many.err" || true)" "$n_one:counted:1"
+n_many=$(idle_procs idle-many)
+case "$n_one" in 0/*|*/0) s_i=uncounted ;; *) s_i=counted ;; esac
+check "이른 종료: 끝난 후속의 기록이 늘어도 틱이 띄우는 프로세스 수는 같다" \
+  "$n_many:$s_i:$(grep -c '할 일이 없다' "$WORK/idle-many.err" || true)" "$n_one:counted:1"
+rm -rf "$WORK"/xdg/cc-cmds/run/SMN*
+check "이른 종료: 끝난 후속의 런 디렉터리가 회수된 뒤에도 그 수는 같다" \
+  "$(idle_procs idle-reaped):$(grep -c '할 일이 없다' "$WORK/idle-reaped.err" || true)" "$n_one:1"
+rm -f "$PACE/successor/SM0/ended"
+check "이른 종료: 끝난 것을 본 적 없이 디렉터리만 없는 후속은 끝난 것으로 치지 않는다" "$(idle_got idle-gone)" "0/1"
+printf 'SMN0\n' > "$PACE/successor/SM0/ended"
+cat > "$JQN/jq" <<EOF
+#!/usr/bin/env bash
+[ "\$1" != "-rR" ] || exit 5
+exec "$(command -v jq)" "\$@"
+EOF
+PATH="$JQN:$PATH" fleet_cc >/dev/null 2>"$WORK/idle-unread.err"
+check "이른 종료: 기록을 읽지 못한 틱은 할 일이 없다고 하지 않는다" \
+  "$(grep -c '할 일이 없다' "$WORK/idle-unread.err" || true)/$(grep -c '부적격' "$WORK/idle-unread.err" || true)" "0/1"
 mkdir -p "$PACE/successor/SA0"; printf '{"schema":"cc-succ' > "$PACE/successor/SA0/record.json"
 s_opened SZ1 SZN1 "$H2"
 check "이른 종료: 깨진 기록이 앞에 있어도 뒤의 후속을 읽어 이어 간다" "$(idle_got idle-broken)" "0/1"

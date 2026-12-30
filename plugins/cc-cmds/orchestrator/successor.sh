@@ -45,6 +45,9 @@
 #   <source>/start.launches  one line per time the host started a follow-up run
 #                           (UTC ISO, follow-up id); written by `fleet.sh`,
 #                           which starts each follow-up at most twice
+#   <source>/ended          the follow-up id the host saw end; written by
+#                           `fleet.sh`, and read once that run's directory is
+#                           reclaimed
 #   <source>/last-try       when `scan` last began to judge the source (UTC ISO)
 #   <source>/error         the one-line cause of a claim or marker that could
 #                           not be made for an environment reason
