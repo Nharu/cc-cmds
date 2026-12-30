@@ -3,7 +3,7 @@
 
     visual-tokens.py build    TOKENS_CSS TOKENS_MD
     visual-tokens.py report   TOKENS_CSS TOKENS_MD
-    visual-tokens.py verify   TOKENS_CSS TOKENS_MD --json READBACK
+    visual-tokens.py verify   TOKENS_CSS TOKENS_MD --json READBACK [--fonts DIR]
     visual-tokens.py takeback TOKENS_CSS TOKENS_MD --json CANVAS --out DIR
 
 `build` prints the `tokens.json` a Design System artifact carries as
@@ -13,6 +13,10 @@ one key per kind the canvas draws — `color.tokens` and `color.themes`,
 `radius.tokens` and `shadow.tokens`. The same input always gives the same
 bytes: items in the declaration order of `tokens.css`, `ensure_ascii=False`,
 indent 2 and one final newline. Every kind is written even when empty.
+`type.fonts` lists the font files the `fonts.json` beside `tokens.css` carries
+(`family`, `file`, `weight`, and `style` for an italic), and is empty without
+one. Every subcommand exits 2 when `fonts.json`, the files of `fonts/` and the
+font fingerprint line of `tokens.css` do not agree.
 
 `report` prints one `수\t<kind>\t<n>` line per kind and one
 `빠짐\t<name>\t<reason>` line per token the list does not carry.
@@ -21,7 +25,9 @@ indent 2 and one final newline. Every kind is written even when empty.
 or one `판정\t불일치\t<reason>` line per mismatch (exit 1): the read-back file
 is not JSON, it is the older top-level `tokens` shape (`옛 꼴`), it does not
 fit the shape table, or it differs from the local `build` (a kind whose count
-differs is named with both counts). Dropped tokens alone are no mismatch.
+differs is named with both counts). Dropped tokens alone are no mismatch. When
+fonts are carried, DIR holds the read-back font files and license texts, and a
+missing `--fonts`, a missing file or other bytes is a mismatch too.
 
 `takeback` compares the canvas file with the local `build` and writes candidate
 `tokens.css` and `tokens.md` into DIR. It changes only the value bytes of
@@ -32,7 +38,10 @@ a style field on the token the style points at. A token whose base value moved
 also has the value cell of its `tokens.md` line changed. Values are compared
 with surrounding blanks removed, inner blanks collapsed and hex colours lower
 case, so a spelling difference is no edit. Names added or removed, and one
-token edited to two values through two styles, are not taken. It prints
+token edited to two values through two styles, are not taken. Neither is a
+changed `type.fonts`, nor, when there is a `fonts.json`, a font family list
+whose first family changed. `fonts.md`, `fonts.json` and the files of `fonts/`
+are copied into DIR with the candidates. It prints
 `바뀜\t<name>\t<theme>\t<before>\t<after>[\t별칭 풀림]` and
 `안받음\t<name>\t<reason>` lines, or `변경 없음`. A canvas file the shape table
 cannot read prints `회수 판독 실패` and exits 1 with nothing written. No
@@ -47,10 +56,19 @@ found to read another spelling, the table and its tests are what change.
 """
 
 import argparse
+import importlib.util
 import json
 import os
 import re
 import sys
+
+# The record of the carried fonts is read by the helper that writes it. No
+# bytecode is written: the plugin tree is not a place to leave files in.
+sys.dont_write_bytecode = True
+_spec = importlib.util.spec_from_file_location(
+    "visual_fonts", os.path.join(os.path.dirname(os.path.abspath(__file__)), "visual-fonts.py"))
+visual_fonts = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(visual_fonts)
 
 # --- shape table -----------------------------------------------------------
 # kind label -> (top key, list key). `color` additionally carries `themes`,
@@ -89,6 +107,8 @@ R_STYLE_UNUSED = "글자 스타일 묶음에 들지 않음"
 R_NAMES_MOVED = "이름이 늘거나 줆"
 R_STYLE_CONFLICT = "스타일 공유 토큰 충돌"
 R_STYLE_FAMILY = "스타일 글꼴 참조 변경"
+R_FONTS = "글꼴 파일 목록은 캔버스에서 받지 않음"
+R_FIRST_FAMILY = "맨 앞 글꼴을 바꾸려면 수정 요청 으로 적어야 함"
 
 COLOR_FUNCS = ("rgb(", "rgba(", "hsl(", "hsla(", "hwb(", "lab(", "lch(",
                "oklab(", "oklch(", "color(")
@@ -509,12 +529,24 @@ class Model:
         return {
             "color": {"tokens": items("color.tokens"),
                       THEMES_KEY: {d: {n: v for n, v in entries} for d, _, entries in self.themes}},
-            "type": {FONTS_KEY: [], "families": items("type.families"),
+            "type": {FONTS_KEY: [font_obj(f) for f in self.fonts], "families": items("type.families"),
                      GROUPS_KEY: [{"name": GROUP_NAME, STYLES_KEY: styles}] if styles else []},
             "spacing": {"tokens": items("spacing.tokens")},
             "radius": {"tokens": items("radius.tokens")},
             "shadow": {"tokens": items("shadow.tokens")},
         }
+
+
+def font_obj(font):
+    obj = {k: font[k] for k in ("family", "file", "weight")}
+    if font["style"] != "normal":
+        obj["style"] = font["style"]
+    return obj
+
+
+def first_family(v):
+    m = re.match(r"""\s*(["'])(.*?)\1""", v, re.S)
+    return " ".join((m.group(2) if m else v.split(",")[0]).split()).lower()
 
 
 def strip_prefix(name, prefixes):
@@ -668,7 +700,48 @@ def read_text(path):
 
 
 def load(args):
-    return Model(read_text(args.css), read_text(args.md))
+    model = Model(read_text(args.css), read_text(args.md))
+    try:
+        model.font_record = visual_fonts.checked_record(
+            os.path.dirname(args.css) or ".", model.css.encode("utf-8"))
+    except visual_fonts.InputError as exc:
+        raise InputError(str(exc))
+    model.fonts = model.font_record["fonts"] if model.font_record else []
+    return model
+
+
+def font_verdicts(fonts, directory):
+    """One reason per font file or license text the read-back lacks or differs in."""
+    if not fonts:
+        return []
+    if directory is None:
+        return ["실은 글꼴이 있는데 --fonts 가 없음"]
+    want = {}
+    for f in fonts:
+        want[f["file"]] = f["sha256"]
+        if "licenseFile" in f:
+            want[f["licenseFile"]] = f["licenseSha256"]
+    out = []
+    for name, digest in want.items():
+        try:
+            with open(os.path.join(directory, os.path.basename(name)), "rb") as f:
+                if visual_fonts.sha256(f.read()) != digest:
+                    out.append(f"글꼴 파일 다름 — {name}")
+        except OSError:
+            out.append(f"글꼴 파일 없음 — {name}")
+    return out
+
+
+def font_files(directory):
+    """{relative path: bytes} of what the font helper keeps beside tokens.css."""
+    names = [n for n in ("fonts.md", "fonts.json") if os.path.isfile(os.path.join(directory, n))]
+    folder = os.path.join(directory, "fonts")
+    if os.path.isdir(folder):
+        names += [f"fonts/{n}" for n in sorted(os.listdir(folder)) if os.path.isfile(os.path.join(folder, n))]
+    try:
+        return {n: visual_fonts.read_bytes(os.path.join(directory, n)) for n in names}
+    except visual_fonts.InputError as exc:
+        raise InputError(str(exc))
 
 
 def dumps(obj):
@@ -717,6 +790,7 @@ def cmd_verify(args):
                 verdicts.append(f"수 다름 — {k} 로컬 {lc[k]} 되읽음 {gc[k]}")
         if not verdicts:
             verdicts.append("로컬 build 결과와 다름")
+    verdicts += font_verdicts(model.fonts, args.fonts)
     lines += [f"판정\t불일치\t{v}" for v in verdicts] or ["판정\t일치"]
     sys.stdout.write("".join(l + "\n" for l in lines))
     return 1 if verdicts else 0
@@ -781,11 +855,17 @@ def cmd_takeback(args):
                 md_edits[name] = text
                 out_lines.append(f"바뀜\t{name}\t{DEFAULT_THEME}\t{old}\t{new}")
             else:
+                if label == "type.families" and model.font_record is not None \
+                        and first_family(old) != first_family(new):
+                    refuse(name, R_FIRST_FAMILY)
+                    continue
                 text = new.strip()
                 write_decls(model.base_decls(name), text)
                 md_edits[name] = text
                 tail = "\t별칭 풀림" if "var(" in model.base_raw(name) else ""
                 out_lines.append(f"바뀜\t{name}\t{DEFAULT_THEME}\t{old}\t{new}{tail}")
+    if canvas.get("type", {}).get(FONTS_KEY, []) != [font_obj(f) for f in model.fonts]:
+        refuse("type.fonts", R_FONTS)
     # themes
     local_themes = {d: (k, dict(entries)) for d, k, entries in model.themes}
     for d in list(local_themes) + [t for t in cthemes if t not in local_themes]:
@@ -839,7 +919,13 @@ def cmd_takeback(args):
     for (s, e) in sorted(css_edits, reverse=True):
         css = css[:s] + css_edits[(s, e)] + css[e:]
     md = edit_md(model.md, md_edits)
+    carried = font_files(os.path.dirname(args.css) or ".")
     os.makedirs(args.out, exist_ok=True)
+    for fname, data in carried.items():
+        path = os.path.join(args.out, fname)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
     for fname, body in (("tokens.css", css), ("tokens.md", md)):
         with open(os.path.join(args.out, fname), "w", encoding="utf-8", newline="") as f:
             f.write(body)
@@ -883,6 +969,8 @@ def main(argv):
         sp.add_argument("md")
         if name in ("verify", "takeback"):
             sp.add_argument("--json", required=True)
+        if name == "verify":
+            sp.add_argument("--fonts")
         if name == "takeback":
             sp.add_argument("--out", required=True)
     args = p.parse_args(argv)

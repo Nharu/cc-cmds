@@ -5402,7 +5402,8 @@ PY
   # are here rather than in the first section that calls them so that each of
   # the three cuts alone stands.
   hwg() {
-    # hwg <argv…> — the gate in process on the cap run, leaving `rc` and `msg`.
+    # hwg <argv…> — the gate in process on the cap run, leaving `rc`, `msg` and
+    # `hw_raw`, the output with the `[run] ` lines `msg` drops.
     # `HW_AR` is the auto-resolve switch for this one call (off by default, as
     # the suite runs), and `HW_SID` the session id a `close` reads its
     # transcript under.
@@ -5410,6 +5411,7 @@ PY
     out=$(cd "$WT" && XDG_STATE_HOME="$STATE_CONE" CLAUDE_CONFIG_DIR="$NCFG" \
           CLAUDE_CODE_SESSION_ID="${HW_SID:-}" CC_CMDS_AUTOPILOT_AUTO_RESOLVE="${HW_AR:-0}" \
           gate_inproc "$@" 2>&1); rc=$?
+    hw_raw=$out
     msg=$(printf '%s' "$out" | grep -vE '\[run\] ' | tr '\n' ' ' | sed 's/[[:space:]]*$//')
   }
   hw_snap() {  # hw_snap [argv…] — the cap run's snapshot, read the way `hwg` acts
@@ -33590,6 +33592,10 @@ hw_cite S3 "31ax — 첫 물음 (스위치 켬)" "$hw_q1"
 check "31ax: 답을 인용한 판단은 근거가 달라도 그 답을 소비한다" "$rc" "0"
 check "31ax: 자유 입력 답의 소비 행은 자유 입력 소비를 싣는다" \
   "$(row_field "$(cap_rows '자율 승인' | grep -F "| 해소 승인=$hw_q1 |" | tail -1)" '결정')" "자유 입력 소비"
+case "$hw_raw" in
+  *'세그먼트 S3 에 「상태=실행중」 행을 씁니다'*) ok "31ax: 자유 입력 답의 소비는 이어서 쓸 진행 행을 이름 댄다" ;;
+  *) bad "31ax: 자유 입력 답의 소비는 이어서 쓸 진행 행을 이름 댄다" "$hw_raw" ;;
+esac
 check "31ax: 인용한 소비는 승인 행을 새로 쓰지 않는다" "$(cap_rows '승인' | grep -c '| 승인 id=J-' || true)" "$hw_n_ap"
 hw_cite S3 "31ax — 첫 물음 (스위치 켬)" "$hw_q1"
 check "31ax: 소비된 답의 재인용은 거부된다" "$rc" "3"
@@ -45211,7 +45217,7 @@ shh_refused "좌석 실행이 아닌 답의 고칠 곳" 3 '중단 답' "$shh_h0"
 CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$SHH_PREV_AR"
 
 # --- 34q. 종료 절 근거 요청 — 절 키 원뿔은 세그먼트를 잡지 않는다 ---
-# --- section: 34q | group: cone | covers: act, snapshot, shift-halt, gate_record_cone, gate_cone_members, gate_done_conditions | anchors: 34q: 종료 절 근거 기록이 halt/shift/clause-C2#1.md 에 선다, 34q: 절 키 원뿔의 의존 세그먼트에 세그먼트가 없다, 34q: 절 키 원소의 보류는 비어 있다, 34q: 절 키 원뿔은 종료 조건 5 에 세지 않고 10 은 남는다 ---
+# --- section: 34q | group: cone | covers: act, snapshot, shift-halt, gate_record_cone, gate_cone_members, gate_done_conditions, gate_segment_person_park_line, gate_segment_resume_approval_ok | anchors: 34q: 거부로 park 된 세그먼트는 선행이 풀려도 실행중이 되지 않는다, 34q: park 뒤에 묻고 받은 승인을 적은 실행중 행은 서고 그 id 를 싣는다, 34q: 앵커의 선행이 아닌 미완 선행은 거절되고 행이 서지 않는다, 34q: park 된 선행을 든 미완 선행 원뿔이 서고 행이 그 값을 싣는다, 34q: 종료 절 근거 기록이 halt/shift/clause-C2#1.md 에 선다,34q: 절 키 원뿔의 의존 세그먼트에 세그먼트가 없다, 34q: 절 키 원소의 보류는 비어 있다, 34q: 절 키 원뿔은 종료 조건 5 에 세지 않고 10 은 남는다 ---
 #
 # A CLAUSE NO READ OF THE RUN CAN SETTLE IS ASKED OF A PERSON, NOT HELD. The
 # shift stops at `종료 절 근거` with `--segment -` and `절=<id>`; the gate makes
@@ -45363,6 +45369,229 @@ cap_gate "$CLQ_SHIFT" "$CLQ_RID#1" act --manifest "$CAP_NM" --kind propose-done 
          --rationale "픽스처 — 종료 제안" -- 절=C1,C2,C3 "근거=$CAP_LEDGER"
 check "34q: 모든 절이 정산된 뒤 propose-done 이 받아들여진다" "$rc" "0"
 [ "$rc" = "0" ] || printf '  34q: %s\n' "$msg"
+
+# A CONE ANCHORED ON A SEGMENT THAT STOPS ONLY FOR A PARKED PREDECESSOR NAMES
+# THAT PREDECESSOR in `미완 선행`, and the gate checks the name: it has to be a
+# `선행` or `머지 순서` predecessor of the anchor, and parked. A wrong name
+# would let the re-kick read a successor with a cause of its own as one that
+# only waits, so the row is refused and nothing is written. M2 waits on M1
+# (parked) and M4 (running); M3 is parked but no predecessor of M2.
+cap_fx_new RMDP1
+mkdir -p "$CAP_DIR/halt/shift"
+sed -i.bak '/^\*\*구속 다이제스트\*\*/d' "$CAP_NM" && rm -f "$CAP_NM.bak"
+MDP_SEAT="6e6e6e6e-5555-2222-3333-444444444455"
+{ cap_usage_line 10000 5000 1000; } > "$NTX/$MDP_SEAT.jsonl"
+for mdp_s in M1 M3 M4; do
+  cap_gate "$MDP_SEAT" '' act --manifest "$CAP_NM" --kind segment --target infra --segment "$mdp_s" \
+           --cutpoint 커밋 --surface 읽기 --snapshot-digest "$(cap_H "$MDP_SEAT" '')" \
+           --rationale x -- 워크트리="$CONE_C" 상태=실행중 선행=없음
+done
+cap_gate "$MDP_SEAT" '' act --manifest "$CAP_NM" --kind segment --target infra --segment M2 \
+         --cutpoint 커밋 --surface 읽기 --snapshot-digest "$(cap_H "$MDP_SEAT" '')" \
+         --rationale x -- 워크트리="$CONE_C" 상태=실행중 선행=M1,M4
+check "34q: 미완 선행 픽스처의 세그먼트가 선다" "$rc" "0"
+cap_gate "$MDP_SEAT" '' act --manifest "$CAP_NM" --kind router-shift --target infra \
+         --cutpoint 커밋 --surface 워크트리쓰기 --snapshot-digest "$(cap_H "$MDP_SEAT" '')" \
+         --rationale "픽스처 — 교대 기동" \
+         -- 상한 -p "/cc-cmds:autopilot-router-shift $CAP_NM"
+check "34q: 미완 선행 픽스처의 교대 기동이 섰다" "$rc" "0"
+MDP_SHIFT=$(row_field "$(cap_rows '교대 기동' | tail -1)" '세션 id')
+{ cap_usage_line 10000 5000 1000; } > "$NTX/$MDP_SHIFT.jsonl"
+hw_row segment 교대=0 id=M1 "워크트리=$CONE_C" 상태=park 선행=없음
+hw_row segment 교대=0 id=M3 "워크트리=$CONE_C" 상태=park 선행=없음
+mdp_cone() {  # mdp_cone <미완 선행> — the shift's cone row anchored on M2
+  cap_gate "$MDP_SHIFT" "RMDP1#1" act --manifest "$CAP_NM" --kind blocked --target infra \
+           --cutpoint 커밋 --surface 읽기 --snapshot-digest "$(cap_H "$MDP_SHIFT" "RMDP1#1")" \
+           --rationale "픽스처 — 선행 park 로 멈춘 원뿔" \
+           -- 스코프=cone 원인=막힘 '앵커 세그먼트=M2' '사유=선행 M1 이 park 되었다' '근거=픽스처' "미완 선행=$1"
+}
+mdp_nblk() { cap_rows 'blocked' | grep -c . || true; }
+mdp_b0=$(mdp_nblk)
+mdp_cone M3
+check "34q: 앵커의 선행이 아닌 미완 선행은 거절되고 행이 서지 않는다" "$rc/$(mdp_nblk)" "2/$mdp_b0"
+case "$msg" in
+  *'M3(선행 아님)'*) ok "34q: 그 거절은 선행이 아닌 id 를 이름 댄다" ;;
+  *) bad "34q: 그 거절은 선행이 아닌 id 를 이름 댄다" "$msg" ;;
+esac
+mdp_cone M4
+check "34q: park 되지 않은 선행을 든 미완 선행은 거절되고 행이 서지 않는다" "$rc/$(mdp_nblk)" "2/$mdp_b0"
+case "$msg" in
+  *'M4(park 아님)'*) ok "34q: 그 거절은 park 되지 않은 선행을 이름 댄다" ;;
+  *) bad "34q: 그 거절은 park 되지 않은 선행을 이름 댄다" "$msg" ;;
+esac
+mdp_cone M1
+check "34q: park 된 선행을 든 미완 선행 원뿔이 서고 행이 그 값을 싣는다" \
+  "$rc/$(mdp_nblk)/$(row_field "$(cap_rows 'blocked' | tail -1)" '미완 선행')" "0/$((mdp_b0 + 1))/M1"
+[ "$rc" = "0" ] || printf '  34q: %s\n' "$msg"
+
+# A SEGMENT A PERSON'S ANSWER STOPPED IS NOT BROUGHT BACK BY ITS PREDECESSOR'S
+# RELEASE. Every segment here has `선행=P`, and P is parked until the cones have
+# been tried. The question, answer and spending rows are planted in the shapes
+# the gate writes them; every cone and every return to `실행중` is a real act.
+cap_fx_new RPPK1
+mkdir -p "$CAP_DIR/halt"
+sed -i.bak '/^\*\*구속 다이제스트\*\*/d' "$CAP_NM" && rm -f "$CAP_NM.bak"
+ppk_row() {  # ppk_row <세그먼트> <상태> — one planted segment row
+  hw_row segment 교대=0 "id=$1" "워크트리=$CONE_C" "상태=$2" "선행=${3:-P}"
+}
+ppk_ask() {  # ppk_ask <승인 id> <세그먼트> [부류] — the question row
+  hw_row 승인 "승인 id=$1" 상태=대기 대상=infra 절단점=판단 "막는 세그먼트=$2" "질문 문면=픽스처 물음 $1" "판단 부류=${3:-사람-결정}"
+}
+ppk_ans() {  # ppk_ans <승인 id> <상태> [처분 사유] — the closing row, which names neither class nor segment
+  hw_row 승인 "승인 id=$1" "상태=$2" "질문 문면=픽스처 물음 $1" "처분 사유=${3:--}"
+}
+ppk_spend() {  # ppk_spend <승인 id> <세그먼트> <결정>
+  hw_row '자율 승인' kind=judgment "결정=$3" "세그먼트=$2" "해소 승인=$1" 등급=2 '판단 부류=사람-결정' '근거=픽스처'
+}
+ppk_n() { cap_rows "$1" | grep -c . || true; }
+ppk_cone() {  # ppk_cone <세그먼트> — leaves PPK_R=<종료 코드>/<늘어난 blocked 행>
+  local n; n=$(ppk_n blocked)
+  hwg act --manifest "$CAP_NM" --kind blocked --target infra --cutpoint 커밋 --surface 읽기 \
+      --snapshot-digest "$(hw_H)" --rationale "픽스처 — 선행 park 로 멈춘 원뿔" \
+      -- 스코프=cone 원인=막힘 "앵커 세그먼트=$1" '사유=선행 park' '근거=머지 대기 P' '미완 선행=P'
+  PPK_R="$rc/$(($(ppk_n blocked) - n))"
+}
+ppk_go() {  # ppk_go <세그먼트> [필드…] — back to 실행중; leaves PPK_R=<종료 코드>/<늘어난 segment 행>
+  local s="$1" n; shift
+  n=$(ppk_n segment)
+  hwg act --manifest "$CAP_NM" --kind segment --target infra --segment "$s" --cutpoint 커밋 --surface 읽기 \
+      --snapshot-digest "$(hw_H)" --rationale "픽스처 — 재개" -- "워크트리=$CONE_C" 상태=실행중 선행=P "$@"
+  PPK_R="$rc/$(($(ppk_n segment) - n))"
+}
+ppk_row P 실행중 없음; ppk_row P park 없음
+for ppk_s in A B C D E F G H K N R U V W X; do ppk_row "$ppk_s" 실행중; done
+# A — the cone row stands first, and the refusal comes after it.
+ppk_cone A
+check "34q: 답이 없는 세그먼트의 미완 선행 원뿔은 선다" "$PPK_R" "0/1"
+ppk_ask J-ppka1 A; ppk_ans J-ppka1 거부; ppk_row A park; ppk_spend J-ppka1 A '거절 소비'
+# B — the refusal parks it, and the predecessor's park is recorded afterwards.
+ppk_ask J-ppkb1 B; ppk_ans J-ppkb1 거부; ppk_row B park; ppk_spend J-ppkb1 B '거절 소비'
+ppk_cone B
+check "34q: 사람이 거부해 park 된 세그먼트의 미완 선행 원뿔은 거절되고 행이 서지 않는다" "$PPK_R" "3/0"
+# C — free text spent. D — a halt answered `세그먼트 park`. E — the predecessor alone.
+ppk_ask J-ppkc1 C; ppk_ans J-ppkc1 승인 '자유 입력'; ppk_row C park; ppk_spend J-ppkc1 C '자유 입력 소비'
+hw_row '중단 답' 세그먼트=D "중단 기록=$CAP_DIR/halt/D#1.md" 스킬=implement-unattended '선택지=세그먼트 park' '답한 주체=사람' '근거=픽스처'
+ppk_row D park
+ppk_row E park; ppk_cone E
+check "34q: 선행만 기다리는 park 세그먼트의 미완 선행 원뿔은 선다" "$PPK_R" "0/1"
+# F — a refusal the segment went on from, then the predecessor's park.
+ppk_ask J-ppkf1 F; ppk_ans J-ppkf1 거부; ppk_row F park; ppk_spend J-ppkf1 F '거절 소비'
+ppk_row F 실행중; ppk_row F park; ppk_cone F
+check "34q: 다시 진행하기 전의 거부는 미완 선행 원뿔을 막지 않는다" "$PPK_R" "0/1"
+# G — an answer from before the refusal, then the refusal and its park.
+ppk_ask J-ppkg0 G; ppk_ans J-ppkg0 승인; ppk_ask J-ppkg1 G; ppk_ans J-ppkg1 거부
+ppk_row G park; ppk_spend J-ppkg1 G '거절 소비'
+# H — the later question was answered before the segment parked.
+ppk_ask J-ppkh1 H; ppk_ans J-ppkh1 거부; ppk_ask J-ppkh2 H; ppk_ans J-ppkh2 승인
+ppk_row H park; ppk_spend J-ppkh1 H '거절 소비'
+# K — an act's approval refused; no row spends it.
+hw_row 승인 '승인 id=A-ppkk1' 상태=대기 대상=infra 절단점=PR '막는 세그먼트=K' '질문 문면=사전 인가 밖 행위를 수행할까요'
+hw_row 승인 '승인 id=A-ppkk1' 상태=거부 '질문 문면=사전 인가 밖 행위를 수행할까요'
+ppk_row K park
+# N — a refusal the gate gave by itself, then the predecessor's park.
+ppk_ask J-ppkn1 N 팀-구성; ppk_ans J-ppkn1 거부 '자동 해소'; ppk_row N park
+# R — the gate declares the segment's files again between the answer and its park.
+hw_row '중단 답' 세그먼트=R "중단 기록=$CAP_DIR/halt/R#1.md" 스킬=implement-unattended '선택지=세그먼트 park' '답한 주체=사람' '근거=픽스처'
+hw_row segment 교대=0 id=R "워크트리=$CONE_C" 상태=실행중 선행=P '재선언=reconverge#1'
+ppk_row R park
+# U — a voided question no row spends. W — a halt answered `보류` whose record is gone.
+ppk_ask J-ppku1 U; ppk_ans J-ppku1 무효; ppk_row U park
+hw_row '중단 답' 세그먼트=W "중단 기록=$CAP_DIR/halt/W#1.md" 스킬=implement-unattended '선택지=보류' '답한 주체=사람' '근거=픽스처'
+ppk_row W park
+# V — parked for a visual approval the person then gave.
+ppk_row V park; ppk_ask J-ppkv1 V 시각-승인; ppk_ans J-ppkv1 승인; ppk_spend J-ppkv1 V 채택
+# X — free text spent, the row that says the segment went on, then the
+# predecessor's park.
+ppk_ask J-ppkx1 X; ppk_ans J-ppkx1 승인 '자유 입력'; ppk_spend J-ppkx1 X '자유 입력 소비'
+ppk_go X
+check "34q: 자유 입력 답을 소비한 뒤의 진행 행은 재개 승인 없이 선다" "$PPK_R" "0/1"
+ppk_row X park; ppk_cone X
+check "34q: 진행 행이 뒤따른 자유 입력 답은 미완 선행 원뿔을 막지 않는다" "$PPK_R" "0/1"
+check "34q: 스냅숏의 사람 park 가 사람의 답이 멈춘 세그먼트만 true 로 낸다" \
+  "$(hw_snap | jq -r '[.segments[] | .id + "=" + (.["사람 park"] | tostring)] | sort | join(",")')" \
+  "A=true,B=true,C=true,D=true,E=false,F=false,G=true,H=true,K=true,N=false,P=false,R=true,U=true,V=false,W=true,X=false"
+ppk_row P 실행중 없음
+ppk_go A
+check "34q: 원뿔이 먼저 섰어도 사람이 거부한 세그먼트는 선행이 풀려 실행중이 되지 않는다" "$PPK_R" "3/0"
+case "$msg" in
+  *'재개 승인='*) ok "34q: 그 거절은 재개하는 길을 알린다" ;;
+  *) bad "34q: 그 거절은 재개하는 길을 알린다" "$msg" ;;
+esac
+ppk_go B
+check "34q: 거부로 park 된 세그먼트는 선행이 풀려도 실행중이 되지 않는다" "$PPK_R" "3/0"
+ppk_go C
+check "34q: 자유 입력 답을 소비한 park 는 실행중이 되지 않는다" "$PPK_R" "3/0"
+ppk_go D
+check "34q: 세그먼트 park 로 답한 세그먼트는 실행중이 되지 않는다" "$PPK_R" "3/0"
+ppk_go K
+check "34q: 행위 승인이 거부되어 park 된 세그먼트는 실행중이 되지 않는다" "$PPK_R" "3/0"
+ppk_go R
+check "34q: 답과 park 사이에 선 재선언 행은 사람의 답을 지우지 않는다" "$PPK_R" "3/0"
+ppk_go N
+check "34q: 게이트가 자동 해소로 닫은 거부는 실행중 복귀를 막지 않는다" "$PPK_R" "0/1"
+ppk_go E '재개 승인=J-ppkc1'
+check "34q: 사람의 답으로 멈추지 않은 세그먼트의 재개 승인은 거절된다" "$PPK_R" "3/0"
+ppk_go E
+check "34q: 선행만 기다리던 세그먼트는 선행이 풀리면 실행중이 된다" "$PPK_R" "0/1"
+ppk_go F
+check "34q: 다시 진행하기 전의 거부는 실행중 복귀를 막지 않는다" "$PPK_R" "0/1"
+ppk_go V
+check "34q: 채택된 시각-승인 뒤의 실행중 행은 선다" "$PPK_R" "0/1"
+[ "$rc" = "0" ] || printf '  34q: %s\n' "$msg"
+ppk_go X
+check "34q: 자유 입력 답을 이행하고 진행한 세그먼트는 선행이 풀리면 실행중이 된다" "$PPK_R" "0/1"
+[ "$rc" = "0" ] || printf '  34q: %s\n' "$msg"
+# The direction to resume: refused for each condition alone, then taken.
+ppk_go G '재개 승인='
+check "34q: 빈 재개 승인은 거절된다" "$PPK_R" "3/0"
+ppk_go G '재개 승인=J-ppkg1'
+check "34q: 거부된 승인은 재개의 근거가 아니다" "$PPK_R" "3/0"
+ppk_go G '재개 승인=J-ppkc1'
+check "34q: 다른 세그먼트의 승인은 재개의 근거가 아니다" "$PPK_R" "3/0"
+ppk_go G '재개 승인=J-ppkg0'
+check "34q: 멈춘 답보다 앞선 승인은 재개의 근거가 아니다" "$PPK_R" "3/0"
+ppk_go H '재개 승인=J-ppkh2'
+check "34q: park 되기 전에 받은 승인은 재개의 근거가 아니다" "$PPK_R" "3/0"
+case "$msg" in
+  *'park 된 뒤에 받은 답만'*) ok "34q: 그 거절은 park 행의 순서를 이유로 든다" ;;
+  *) bad "34q: 그 거절은 park 행의 순서를 이유로 든다" "$msg" ;;
+esac
+ppk_ask J-ppkh3 H; ppk_ans J-ppkh3 승인 '자동 해소'
+ppk_go H '재개 승인=J-ppkh3'
+check "34q: 자동 해소로 닫힌 승인은 재개의 근거가 아니다" "$PPK_R" "3/0"
+ppk_ask J-ppkg2 G; ppk_ans J-ppkg2 승인 '자유 입력'
+ppk_go G '재개 승인=J-ppkg2'
+check "34q: park 뒤에 묻고 받은 승인을 적은 실행중 행은 서고 그 id 를 싣는다" \
+  "$PPK_R/$(row_field "$(cap_rows segment | tail -1)" '재개 승인')" "0/1/J-ppkg2"
+[ "$rc" = "0" ] || printf '  34q: %s\n' "$msg"
+# The answers that resumed row took back do not stop the segment again, though
+# the row spending the last one stands after it.
+ppk_spend J-ppkg2 G '자유 입력 소비'
+ppk_row P park 없음; ppk_row G park; ppk_cone G
+check "34q: 재개한 뒤 선행만으로 멈춘 세그먼트의 미완 선행 원뿔은 선다" "$PPK_R" "0/1"
+ppk_row P 실행중 없음; ppk_go G
+check "34q: 그 세그먼트는 선행이 풀리면 재개 승인 없이 실행중이 된다" "$PPK_R" "0/1"
+# The act that spends free text names the row to go on with, in the state the
+# segment is in, and names none for a segment already parked.
+ppk_hint() {  # ppk_hint <세그먼트> <상태> — spend a free-text answer by a real act; leaves PPK_R=<종료 코드>/<안내한 상태>
+  ppk_row "$1" "$2"
+  ppk_ask "J-ppkhint$1" "$1"; ppk_ans "J-ppkhint$1" 승인 '자유 입력'
+  hwg act --manifest "$CAP_NM" --kind judgment --target infra --segment "$1" --cutpoint 커밋 --surface 읽기 \
+      --snapshot-digest "$(hw_H)" --rationale "픽스처 — 자유 입력 답의 소비" \
+      -- 등급=2 '판단 부류=사람-결정' "기준=픽스처 물음 $1" '근거=답에 따라 한 일' "답한 승인=J-ppkhint$1"
+  case "$hw_raw" in
+    *"세그먼트 $1 에 「상태="*) PPK_R=${hw_raw#*"세그먼트 $1 에 「상태="}; PPK_R="$rc/${PPK_R%%」*}" ;;
+    *) PPK_R="$rc/없음" ;;
+  esac
+}
+ppk_hint Y 리뷰중
+check "34q: 리뷰 중인 세그먼트의 자유 입력 소비는 리뷰중 행을 안내한다" "$PPK_R" "0/리뷰중"
+case "$hw_raw" in
+  *'중단 답(answered_halts)이나 거부된 행위 승인이 있으면 그것을 먼저 이행하고'*) ok "34q: 그 안내는 이행하지 않은 다른 답을 먼저 이행하라고 한다" ;;
+  *) bad "34q: 그 안내는 이행하지 않은 다른 답을 먼저 이행하라고 한다" "$hw_raw" ;;
+esac
+ppk_hint Z park
+check "34q: park 된 세그먼트의 자유 입력 소비는 이어 쓸 행을 안내하지 않는다" "$PPK_R" "0/없음"
 
 # --- 34qp. park 귀결 — 사람이 고른 park 가 질문이 이름 댄 종료 절을 정산한다 ---
 # --- section: 34qp | group: cone | covers: act, snapshot, shift-halt, halt-answer, park-consequence, gate_halt_answer_consumer, gate_halt_answer_is_park | anchors: 34qp: 귀결 절을 단 도달 거부 기록이 park 귀결 절 줄을 싣는다, 34qp: 사람의 세그먼트 park 답이 귀결 절=C1,C2 를 싣는다, 34qp: park 귀결 을 인용한 C1 의 불가능 정산이 선다, 34qp: park-consequence 행이 park 라벨=세그먼트 park 를 싣는다, 34qp: 귀결 절을 담으면 상한을 넘는 답은 귀결 절 없이 쓰인다 ---
@@ -57534,7 +57763,22 @@ check "(g) 이 절의 wait 들은 경계 승인 행을 하나도 남기지 않�
 # Self-contained: a cut of this section alone must not lean on section 40's
 # definitions, so the run directory, the dead pid and the tip helper are
 # (re)declared here — every one of them is idempotent.
+#
+# THE SECTION ALSO RUNS ON A RUN OF ITS OWN, minted from the preamble's pristine
+# manifest and grant. `HL` below is taken as this run's open in `STATE_LATE`, and
+# that holds only for a run whose ledger has no `run` row yet. A section that ran
+# earlier in the same cut can leave `FX_MANIFEST` on a run it opened in another
+# state home — 33 switches it to `R2` — and the gate then reads that run here as
+# one whose directory was taken away: a read that settles nothing, so every
+# settlement below came back `0`. The previous fixture names are put back at the
+# end of the section for the sections after it.
 . "$LIVENESS"
+S41_PREV_MANIFEST=$FX_MANIFEST S41_PREV_LEDGER=$FX_LEDGER S41_PREV_GRANT=$FX_GRANT
+fx_rid_copy R1 R41 "$MBAK" "$WT/plan-R41.md"
+fx_rid_copy R1 R41 "$GBAK" "$WT/docs/pipeline-grant/R41.md"
+FX_MANIFEST="$WT/plan-R41.md"
+FX_LEDGER="$WT/docs/pipeline-run/R41.md"
+FX_GRANT="$WT/docs/pipeline-grant/R41.md"
 RD40=$(fx_late_run_dir)
 mkdir -p "$RD40/log"
 sh -c 'exit 0' & DEAD40=$!; wait "$DEAD40" 2>/dev/null || true
@@ -57664,6 +57908,7 @@ gateL plan --manifest "$FX_MANIFEST" --target infra --cutpoint 커밋 --surface 
 check "plan 의 프리루드는 정산하지 않는다" "$(rows41 S41P)" "0"
 check "plan 뒤에도 그 기록은 그대로다" "$( [ -e "$RD40/S41P.pid" ] && printf 'yes' || printf 'no' )" "yes"
 rm -f "$RD40/S41P.pid" "$RD40/S41P.start" "$RD40/S41P.attempt" "$RD40/S41P.kind"
+FX_MANIFEST=$S41_PREV_MANIFEST FX_LEDGER=$S41_PREV_LEDGER FX_GRANT=$S41_PREV_GRANT
 
 # ---------------------------------------------------------------------------
 # 42. 라우터 행만 늘어난 스테이지는 `정상 완료` 가 아니다
@@ -69454,8 +69699,8 @@ graded_as '등급 미상'    '79:맨 이름의 stage-rules.sh 는 등급 미상�
 graded_as '등급 미상'    '79:심볼릭 링크 뒤 .. 로 접은 stage-rules.sh 는 등급 미상이다' -- "$(dotdot_spelling 79sr stage-rules.sh)" status
 
 # ---------------------------------------------------------------------------
-# 79v. The four visual helpers and the headless Chrome screenshot
-# --- section: 79v | group: bsplit | covers: grade, exec | anchors: 79v:visual-capture.sh ref 는 트리 밖 쓰기다, 79v:visual-tokens.py takeback 은 트리 밖 쓰기다, 79v:모르는 visual-tokens.py 하위 명령은 등급 미상이다, 79v:visual-config.sh snapshot 은 읽기다, 79v:모르는 visual-check.sh 하위 명령은 등급 미상이다, 79v:헤드리스 스크린숏 형태의 chromium 은 트리 밖 쓰기다, 79v:스크린숏 없는 헤드리스 chromium 은 등급 미상이다, 79v:원격 페이지를 찍는 스크린숏은 등급 미상이다, 79v:다른 프로그램을 띄우는 런처 스위치는 등급 미상이다, 79v:bash 뒤의 승인 술어 읽기는 스위치 0 에서 거부된다, 79v:/opt/homebrew 아래의 스크린숏은 등급 미상이다 ---
+# 79v. The six visual helpers and the headless Chrome screenshot
+# --- section: 79v | group: bsplit | covers: grade, exec | anchors: 79v:visual-capture.sh ref 는 트리 밖 쓰기다, 79v:visual-tokens.py takeback 은 트리 밖 쓰기다, 79v:visual-fonts.py fetch 는 트리 밖 쓰기다, 79v:visual-asset.sh collapse 는 트리 밖 쓰기다, 79v:모르는 visual-tokens.py 하위 명령은 등급 미상이다, 79v:visual-config.sh snapshot 은 읽기다, 79v:모르는 visual-check.sh 하위 명령은 등급 미상이다, 79v:헤드리스 스크린숏 형태의 chromium 은 트리 밖 쓰기다, 79v:스크린숏 없는 헤드리스 chromium 은 등급 미상이다, 79v:원격 페이지를 찍는 스크린숏은 등급 미상이다, 79v:다른 프로그램을 띄우는 런처 스위치는 등급 미상이다, 79v:bash 뒤의 승인 술어 읽기는 스위치 0 에서 거부된다, 79v:/opt/homebrew 아래의 스크린숏은 등급 미상이다 ---
 #
 # The helpers are graded by their subcommand and trusted by where they are:
 # what a stage may run reads or writes one output directory outside the tree,
@@ -69476,6 +69721,7 @@ graded_as '등급 미상'    '79v:스테이지 없는 visual-check.sh pin 은 �
 graded_as '등급 미상'    '79v:모르는 visual-check.sh 하위 명령은 등급 미상이다' -- "$CC_ORCH/visual-check.sh" frob docs/x.md
 graded_as '트리밖쓰기'   '79v:visual-capture.sh ref 는 트리 밖 쓰기다'          -- "$CC_ORCH/visual-capture.sh" ref docs/visual/x.home.html --out /tmp/x --size 1280x800
 graded_as '트리밖쓰기'   '79v:visual-capture.sh app 은 트리 밖 쓰기다'          -- "$CC_ORCH/visual-capture.sh" app --root dist --out /tmp/x --size 1280x800
+graded_as '등급 미상'    '79v:외부 주소를 찍는 visual-capture.sh url 은 등급 미상이다' -- "$CC_ORCH/visual-capture.sh" url https://example.com/ --out /tmp/x --size 1280x800
 graded_as '등급 미상'    '79v:하위 명령 없는 visual-capture.sh 는 등급 미상이다' -- "$CC_ORCH/visual-capture.sh"
 graded_as '등급 미상'    '79v:이름만 같은 다른 경로의 visual-capture.sh 는 등급 미상이다' -- /x/scripts/visual-capture.sh ref a.html --out /tmp/x
 graded_as '등급 미상'    '79v:맨 이름의 visual-check.sh 는 등급 미상이다'       -- visual-check.sh scan d.md
@@ -69487,6 +69733,19 @@ graded_as '읽기'         '79v:visual-tokens.py verify 는 읽기다'          
 graded_as '트리밖쓰기'   '79v:visual-tokens.py takeback 은 트리 밖 쓰기다'      -- "$CC_ORCH/visual-tokens.py" takeback docs/visual-system/tokens.css docs/visual-system/tokens.md --json /tmp/x/canvas.json --out /tmp/x/tb
 graded_as '등급 미상'    '79v:모르는 visual-tokens.py 하위 명령은 등급 미상이다' -- "$CC_ORCH/visual-tokens.py" frob docs/visual-system/tokens.css docs/visual-system/tokens.md
 graded_as '등급 미상'    '79v:이름만 같은 다른 경로의 visual-tokens.py 는 등급 미상이다' -- /x/scripts/visual-tokens.py build a.css a.md
+for w79v in css choices report; do
+  graded_as '읽기'       "79v:visual-fonts.py $w79v 는 읽기다"                 -- "$CC_ORCH/visual-fonts.py" "$w79v" docs/visual-system
+done
+graded_as '트리밖쓰기'   '79v:visual-fonts.py fetch 는 트리 밖 쓰기다'          -- "$CC_ORCH/visual-fonts.py" fetch docs/visual-system --repo .
+graded_as '트리밖쓰기'   '79v:visual-fonts.py place 는 트리 밖 쓰기다'          -- "$CC_ORCH/visual-fonts.py" place docs/visual/x.home.html docs/visual-system
+graded_as '트리밖쓰기'   '79v:visual-fonts.py original 은 트리 밖 쓰기다'       -- "$CC_ORCH/visual-fonts.py" original docs/visual-system --out /tmp/x --repo .
+graded_as '등급 미상'    '79v:모르는 visual-fonts.py 하위 명령은 등급 미상이다'  -- "$CC_ORCH/visual-fonts.py" frob docs/visual-system
+graded_as '등급 미상'    '79v:이름만 같은 다른 경로의 visual-fonts.py 는 등급 미상이다' -- /x/scripts/visual-fonts.py css docs/visual-system
+graded_as '트리밖쓰기'   '79v:visual-asset.sh collapse 는 트리 밖 쓰기다'       -- "$CC_ORCH/visual-asset.sh" collapse docs/visual/x.home.html /tmp/x/home.html
+for w79v in fetch render place frob; do
+  graded_as '등급 미상'  "79v:visual-asset.sh $w79v 는 등급 미상이다"          -- "$CC_ORCH/visual-asset.sh" "$w79v"
+done
+graded_as '등급 미상'    '79v:이름만 같은 다른 경로의 visual-asset.sh 는 등급 미상이다' -- /x/scripts/visual-asset.sh collapse a.html b.html
 graded_as '트리밖쓰기'   '79v:헤드리스 스크린숏 형태의 chromium 은 트리 밖 쓰기다' -- chromium --headless --screenshot=/tmp/x/a.png --window-size=1280,800 file:///tmp/a.html
 graded_as '트리밖쓰기'   '79v:--headless=new 의 google-chrome 스크린숏도 트리 밖 쓰기다' -- google-chrome --headless=new --screenshot=/tmp/x/a.png file:///tmp/a.html
 graded_as '트리밖쓰기'   '79v:macOS 번들 실행 파일의 스크린숏도 트리 밖 쓰기다' -- '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' --headless --screenshot=/tmp/x/a.png file:///tmp/a.html
@@ -69567,6 +69826,46 @@ case "$msg" in
   *under-declar*) ok "79v:그 거부는 과소 선언 거부다" ;;
   *) bad "79v:그 거부는 과소 선언 거부다" "got '$msg'" ;;
 esac
+
+# `visual-asset.sh fetch|render|place` has no grade, and a declaration opens it
+# while the run is auto-resolving: the visual stage's lead fetches and places
+# the assets it generated. The call here carries no argument, so an admitted
+# one ends with the helper's own usage error and writes nothing. Every other
+# ungraded spelling of the two helpers stays refused under the same declaration.
+declared79v() {  # declared79v <argv...> — run one act with an out-of-tree declaration
+  gate exec --manifest "$FX_MANIFEST" --target infra --cutpoint 커밋 --surface 트리밖쓰기 \
+       --reach 런로컬 --snapshot-digest "$(HH)" --rationale x -- "$@"
+}
+CC_CMDS_AUTOPILOT_AUTO_RESOLVE=1
+for w79v in fetch render place; do
+  declared79v "$CC_ORCH/visual-asset.sh" "$w79v"
+  if [ "$rc" = 2 ] && grep -qF '게이트 통과' "$WORK/last-output.txt"; then
+    ok "79v:선언한 visual-asset.sh $w79v 은 열린다"
+  else
+    bad "79v:선언한 visual-asset.sh $w79v 은 열린다" "rc=$rc '$msg'"
+  fi
+done
+for w79v in visual-asset.sh visual-fonts.py; do
+  declared79v "$CC_ORCH/$w79v" frob
+  case "$rc:$msg" in
+    0:*) bad "79v:선언한 모르는 $w79v 하위 명령은 열리지 않는다" "rc=$rc '$msg'" ;;
+    *"the gate's own visual helper is graded by its subcommand"*) ok "79v:선언한 모르는 $w79v 하위 명령은 열리지 않는다" ;;
+    *) bad "79v:선언한 모르는 $w79v 하위 명령은 열리지 않는다" "rc=$rc '$msg'" ;;
+  esac
+done
+mkdir -p "$WORK/zz-79v-copy"
+cp "$CC_ORCH/visual-asset.sh" "$WORK/zz-79v-copy/visual-asset.sh"
+for w79v in copy env; do
+  case "$w79v" in
+    copy) declared79v "$WORK/zz-79v-copy/visual-asset.sh" fetch ;;
+    env)  declared79v env X=1 "$CC_ORCH/visual-asset.sh" fetch ;;
+  esac
+  case "$msg" in
+    *"no declaration opens a visual helper the table left ungraded"*) ok "79v:다른 경로나 실행기 뒤의 visual-asset.sh fetch 는 선언으로 열리지 않는다 ($w79v)" ;;
+    *) bad "79v:다른 경로나 실행기 뒤의 visual-asset.sh fetch 는 선언으로 열리지 않는다 ($w79v)" "rc=$rc '$msg'" ;;
+  esac
+done
+rm -rf "$WORK/zz-79v-copy"
 CC_CMDS_AUTOPILOT_AUTO_RESOLVE=$w79v_prev_ar
 
 # ---------------------------------------------------------------------------

@@ -31,9 +31,17 @@
 # value to `신규`. `신규`, a section reading `없음 — …` and a record without the
 # line are not checked, and the file's `owner-repo=` is not read.
 #
+# When the `**레퍼런스**` line of that section has a value that does not begin
+# with `없음`, `--base <dir>` must be given too, and the record must pass
+# `visual-config.sh refs-check` beside this script: the `### 레퍼런스` sub-block
+# exists in its form, its image and source files exist under `<dir>` and the
+# images have the recorded sha256. Its reasons are added to the ones here; any
+# other way that helper ends is a violation as well. The form of the sub-block
+# is read there and never here.
+#
 # A record without `## 요구사항 문답` holds the visual direction alone and no
-# interview, so only the design system check above runs on it before its hash
-# is printed.
+# interview, so only the design system and reference checks above run on it
+# before its hash is printed.
 #
 # Usage: interview-check.sh <record path> [--base <dir>]
 #
@@ -111,9 +119,44 @@ if [[ -n "$ds_value" ]]; then
   fi
 fi
 
+# The reference value of `## 시각 방향`; empty when the line is absent.
+ref_value=$(awk -v S='## 시각 방향' -v K='**레퍼런스**:' '
+  /^```/ { fence = !fence; next }
+  fence { next }
+  /^## / { in_s = ($0 == S); next }
+  in_s && index($0, K) == 1 {
+    v = substr($0, length(K) + 1)
+    sub(/^[ \t]+/, "", v)
+    print v
+    exit
+  }
+' "$rec")
+
+ref_reasons=""
+if [[ -n "$ref_value" && "$ref_value" != 없음* ]]; then
+  if [[ "$has_base" -eq 0 ]]; then
+    ref_reasons="## 시각 방향 의 **레퍼런스** 가 없음이 아닌 기록인데 --base 가 없다 — 설계 문서가 있는 저장소의 <base> 를 --base 로 넘긴다"
+  else
+    ref_rc=0
+    ref_reasons=$(bash "$script_dir/visual-config.sh" refs-check "$rec" --base "$base" 2>&1) || ref_rc=$?
+    if [[ "$ref_rc" -eq 0 ]]; then
+      ref_reasons=""
+    elif [[ "$ref_rc" -ne 1 || -z "$ref_reasons" ]]; then
+      ref_reasons="레퍼런스 검사를 끝내지 못했다 (visual-config.sh refs-check 종료 ${ref_rc})${ref_reasons:+ — $ref_reasons}"
+    fi
+  fi
+fi
+
+# The reasons that hold for a record with or without an interview.
+visual_reasons="$ds_reasons"
+if [[ -n "$ref_reasons" ]]; then
+  visual_reasons="${visual_reasons:+$visual_reasons
+}$ref_reasons"
+fi
+
 if ! grep -qxF '## 요구사항 문답' "$rec"; then
-  if [[ -n "$ds_reasons" ]]; then
-    printf '%s\n' "$ds_reasons" | sed 's/^/interview-check: /' >&2
+  if [[ -n "$visual_reasons" ]]; then
+    printf '%s\n' "$visual_reasons" | sed 's/^/interview-check: /' >&2
     exit 1
   fi
   echo "sha256=$rec_hash"
@@ -198,12 +241,12 @@ reasons=$(awk -v Q='## 요구사항 문답' -v V='## 검증 선결' \
   }
 ' "$rec")
 
-if [[ -n "$ds_reasons" ]]; then
+if [[ -n "$visual_reasons" ]]; then
   if [[ -n "$reasons" ]]; then
     reasons="$reasons
-$ds_reasons"
+$visual_reasons"
   else
-    reasons="$ds_reasons"
+    reasons="$visual_reasons"
   fi
 fi
 
