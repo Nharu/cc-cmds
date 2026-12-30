@@ -796,7 +796,8 @@ check "13 맨 --once 는 --run-env 로 환경을 바꾸지 않는다" "$(state_o
 # real `Daemon` and a `Ctx` whose call is replaced: the gate's own traces
 # (`started-at` and the `자율 승인`, `pace` and `master 판독` rows) do not break
 # the hold, any other row, a halt record, a stage that changed while the slow
-# pass ran and a rewritten ledger do. The time limit is the real `Ctx.call` on a
+# pass ran and a rewritten ledger do. Outside a hold the same rows call nothing,
+# while `started-at`, any other change and every clock do. The time limit is the real `Ctx.call` on a
 # pinned script that sleeps past the default ten seconds. The excerpt is held by
 # its effect: a pass over the same run with and without three thousand
 # `자율 승인` rows decides the same and leaves no excerpt behind.
@@ -902,6 +903,40 @@ print("slow-line=%s" % bool(re.fullmatch(r"watch\.sh 느린 판 RUN 11\.5초 원
 # and one more than ten seconds after the last tick ended is.
 step("after-slow", 30113.5, False)
 step("stalled", 30124.5, False)
+
+# Outside a hold (rc 0 starts none): what a change has to be to call the pass.
+# Ticks stand one second apart, so no other reason to call is due but the ones
+# the steps below plant.
+rows("자율 승인", "pace", "master 판독")
+step("free-quiet", 30125.5)
+step("free-same", 30126.5)
+rows("pace", "segment")
+step("free-mixed", 30127.5)
+gate_entry()
+step("free-started", 30128.5)
+rows("pace")
+with open(os.path.join(rd, "watch.next"), "w") as f:
+    f.write("30129\n")
+step("free-deadline", 30129.5)
+os.unlink(os.path.join(rd, "watch.next"))
+rows("pace")
+step("free-before-stall", 30130.5)
+rows("pace")
+step("free-stalled", 30142.5)
+t = 30142.5
+k = len(c.limits)
+while t < 30442.0:
+    t += 1.0
+    rows("pace")
+    m.tick(c, rd, True, t)
+    if len(c.limits) > k:
+        break
+print("free-gap=%d" % (t - 30142.5))
+rows("pace")
+m._mem.clear()
+step("free-first", 30443.5)
+os.unlink(led)
+step("free-no-ledger", 30444.5)
 PY
 )
 check "14 watch 잡은 ctx.call 에 30초 시한을 넘긴다" "$(v limit)" "30"
@@ -916,6 +951,15 @@ check "14 원장이 짧아지면 부른다" "$(v shrunk)" "call"
 check "14 10초 넘게 걸린 판은 느린 판 줄을 남긴다" "$(v slow-line)" "True"
 check "14 끝까지 돈 느린 판 뒤 변화 없는 바퀴는 판을 부르지 않는다" "$(v after-slow)" "skip"
 check "14 직전 바퀴가 끝난 뒤 10초 넘게 바퀴가 없었으면 부른다" "$(v stalled)" "call"
+check "14 보류가 아니어도 자율 승인·pace·master 판독 행만 늘면 부르지 않는다" "$(v free-quiet)/$(v free-same)" "skip/skip"
+check "14 조용한 행과 다른 종류 행이 한 틱에 함께 붙으면 부른다" "$(v free-mixed)" "call"
+check "14 보류가 아닐 때 started-at 이 바뀌면 부른다" "$(v free-started)" "call"
+check "14 조용한 행만 늘어도 watch.next 기한에는 부른다" "$(v free-deadline)" "call"
+check "14 기한에 부른 뒤 다시 붙은 조용한 행에는 부르지 않는다" "$(v free-before-stall)" "skip"
+check "14 조용한 행만 늘어도 바퀴가 10초 넘게 멈췄으면 부른다" "$(v free-stalled)" "call"
+check "14 조용한 행만 늘면 마지막 판에서 300초가 되는 틱에 부른다" "$(v free-gap)" "300"
+check "14 조용한 행만 늘어도 첫 틱에는 부른다" "$(v free-first)" "call"
+check "14 원장을 읽을 수 없으면 부른다" "$(v free-no-ledger)" "call"
 
 CR="$S/cc-cmds/run/ctxrun"
 mkdir -p "$CR/plugin/cc-cmds/orchestrator"

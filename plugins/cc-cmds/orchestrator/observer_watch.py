@@ -7,24 +7,26 @@ on every observer pass that reaches the job, whether to call the run's pinned
 watcher would have kept fresh in between.
 
 WHEN A PASS IS CALLED. On a change of the run directory (the observer's base
-probe set plus the probe globs the last pass published in `watch.next`), on the
-first tick after adoption or after an observer restart, when the deadline on
-the first line of `watch.next` has come, when no pass ran for `MAX_GAP_S`, and
-when the gap since this job's previous tick ended exceeds `STALL_GAP_S` — the host
-slept or the observer was held, and the clocks the pass judges on moved without
-anything on disk changing. A pass that ran out of its time limit
-(`CALL_TIMEOUT_S`) holds every call for `TIMEOUT_BACKOFF_S` but one for a change
-the hold lets through, so a run whose pass is slow does not take the observer's
-child slots on every tick.
+probe set plus the probe globs the last pass published in `watch.next`) that is
+more than quiet ledger rows, on the first tick after adoption or after an
+observer restart, when the deadline on the first line of `watch.next` has come,
+when no pass ran for `MAX_GAP_S`, and when the gap since this job's previous
+tick ended exceeds `STALL_GAP_S` — the host slept or the observer was held, and
+the clocks the pass judges on moved without anything on disk changing. A pass
+that ran out of its time limit (`CALL_TIMEOUT_S`) holds every call for
+`TIMEOUT_BACKOFF_S` but one for a change the hold lets through, so a run whose
+pass is slow does not take the observer's child slots on every tick.
 
-WHAT A HOLD LETS THROUGH. A run whose stages are working changes on every gate
+WHAT COUNTS AS A CHANGE. A run whose stages are working changes on every gate
 entry: the gate rewrites `started-at` and appends an `자율 승인` row, and its
-machine reads append `pace` and `master 판독` rows. Those alone would break the
-hold every pass, so right before each call this takes a hold signature — the
-observer's own signature of the run without the ledger and `started-at`, and
-the ledger's byte size — and during a hold a change calls the pass only when
-that signature moved, or the ledger grew by a row of another kind, or shrank.
-Taken before the call, it also sees a change made while the slow pass ran.
+machine reads append `pace` and `master 판독` rows. So right before each call
+this takes a base — the observer's own signature of the run without the ledger,
+and the ledger's byte size — and a change calls the pass only when that
+signature moved, or the ledger grew by a row of another kind, or shrank, or
+cannot be read. During a hold the signature also leaves out `started-at`, which
+alone would break the hold on every gate entry. Taken before the call, a base
+also sees a change made while the pass ran. The other reasons to call are judged
+whether or not a change was quiet.
 
 WHAT IS LOGGED. A timeout line carrying the slots held, load1 and the ledger's
 size, and a line for a pass that finished but took `SLOW_PASS_S` or more.
@@ -59,9 +61,12 @@ TIMEOUT_BACKOFF_S = 60
 # The observer raises this job's call limit to this, capped by its own maximum.
 CALL_TIMEOUT_S = 30
 SLOW_PASS_S = 10
-# Ledger rows the gate appends on every entry and every machine read; a hold is
-# not broken by them alone.
+# Ledger rows the gate appends on every entry and every machine read; they alone
+# neither call a pass nor break a hold.
 HOLD_QUIET_KINDS = ("자율 승인", "pace", "master 판독")
+# What each base's signature leaves out: the ledger, judged by its rows instead,
+# and during a hold the clock every gate entry rewrites.
+CALL_EXCLUDE = ("LEDGER",)
 HOLD_EXCLUDE = ("LEDGER", "started-at")
 ROW_RE = re.compile(r"^- `([^`]*)`")
 
@@ -135,14 +140,15 @@ def _size(path):
         return None
 
 
-def _hold_base(ctx, run):
-    """The hold signature now, or None when the context cannot give one."""
+def _base(ctx, run, exclude):
+    """The run's signature without `exclude` and its ledger's size now, or None
+    when the context cannot give one."""
     sig_fn = getattr(ctx, "signature_excluding", None)
     led_fn = getattr(ctx, "ledger_path", None)
     if not callable(sig_fn) or not callable(led_fn):
         return None
     try:
-        sig = sig_fn(run, HOLD_EXCLUDE)
+        sig = sig_fn(run, exclude)
         led = led_fn(run)
     except Exception:  # noqa: BLE001 — no signature means no filtering
         return None
@@ -167,11 +173,11 @@ def _loud_rows(path, offset):
     return False
 
 
-def _hold_broken(ctx, run, base):
-    """Whether a change seen during a hold is one the hold lets through."""
+def _loud(ctx, run, base, exclude):
+    """Whether what changed since `base` is more than quiet ledger rows."""
     if base is None:
         return True
-    cur = _hold_base(ctx, run)
+    cur = _base(ctx, run, exclude)
     if cur is None or cur["sig"] != base["sig"] or cur["ledger"] != base["ledger"]:
         return True
     old, new = base["size"], cur["size"]
@@ -219,12 +225,14 @@ def tick(ctx, run, changed, now):
         first = st is None
         if first:
             st = _mem[run] = {"last_call": None, "last_tick": None, "last_end": None,
-                              "hold_until": 0.0, "hold_base": None}
+                              "hold_until": 0.0, "hold_base": None, "call_base": None}
         prev_tick = st["last_tick"]
         prev_end = st["last_end"]
         st["last_tick"] = now
 
-    due = changed or first
+    held = now < st["hold_until"]
+    due = first or (changed and not held
+                    and _loud(ctx, run, st["call_base"], CALL_EXCLUDE))
     if not due and (st["last_call"] is None or now - st["last_call"] >= MAX_GAP_S):
         due = True
     if not due:
@@ -235,8 +243,8 @@ def tick(ctx, run, changed, now):
     # end over many seconds is not itself taken for a stall.
     if not due and prev_end is not None and now - prev_end > STALL_GAP_S:
         due = True
-    if now < st["hold_until"]:
-        due = changed and _hold_broken(ctx, run, st["hold_base"])
+    if held:
+        due = changed and _loud(ctx, run, st["hold_base"], HOLD_EXCLUDE)
 
     if due:
         argv = ["watch.sh", "--once"]
@@ -247,7 +255,8 @@ def tick(ctx, run, changed, now):
             argv += ["--alive-at", str(int(prev_tick))]
         argv += ctx.args(run)
         st["last_call"] = now
-        st["hold_base"] = _hold_base(ctx, run)
+        st["call_base"] = _base(ctx, run, CALL_EXCLUDE)
+        st["hold_base"] = _base(ctx, run, HOLD_EXCLUDE)
         t0 = time.monotonic()
         rc, _ = ctx.call(run, argv, timeout=CALL_TIMEOUT_S)
         took = time.monotonic() - t0
