@@ -2790,7 +2790,25 @@ done <<'EOF'
 남은 완성도 발견|visual/SKILL.md|「완성도 판정 안 함 — 렌더 불가」
 남은 완성도 발견|visual-publish-unattended/SKILL.md|a group headed 「남은 완성도 발견 — 발행을 막지 않음」 with those screens' lines alone
 남은 완성도 발견|visual-publish-unattended/SKILL.md|「완성도 판정 안 함 — 렌더 불가」
+남은 완성도 발견|visual/SKILL.md|shown whatever `**검토 렌더**` reads
+남은 완성도 발견|visual/SKILL.md|「아래 발견은 렌더를 찍은 마지막 검토의 것이고, 그 뒤 바뀐 화면은 다시 판정하지 않았습니다」
+남은 완성도 발견|visual-publish-unattended/SKILL.md|The group, the count and the added risk stand whatever the sidecar's `**검토 렌더**` reads.
+남은 완성도 발견|visual-publish-unattended/SKILL.md|「아래 발견은 렌더를 찍은 마지막 검토의 것이고, 그 뒤 바뀐 화면은 다시 판정하지 않았습니다」
+검토 렌더 쓰기|visual/references/sidecar.md|`**검토**` 줄을 쓰는 모든 쓰기가 같은 쓰기에서 이 줄도 쓴다
+검토 렌더 쓰기|visual/references/sidecar.md|`**검토**` 줄을 쓰지 않는 쓰기는 이 줄을 바이트 그대로 옮긴다
+검토 렌더 쓰기|visual/references/contract.md|같은 쓰기에서 `**검토 렌더**` 줄도 `sidecar.md` §2 의 규칙으로 쓴다
+검토 렌더 쓰기|visual/SKILL.md|update `**검토**` and, in the same write, `**검토 렌더**` by the rule of `sidecar.md` §2
+검토 렌더 쓰기|visual/SKILL.md|write `**검토**` as that paragraph says and `**검토 렌더**` by the rule of `sidecar.md` §2 in the same write
+검토 렌더 쓰기|visual/SKILL.md|in the same sidecar write that sets `**검토**` and `**검토 렌더**` (`sidecar.md` §2)
+검토 렌더 쓰기|visual-unattended/SKILL.md|writes the `**검토 렌더**` line by the rule of `sidecar.md` §2
+검토 렌더 쓰기|visual-publish-unattended/SKILL.md|That write also sets the `**검토 렌더**` line by the rule of `sidecar.md` §2
 EOF
+# The notice that nothing was rendered is added to the findings left; a copy
+# that shows it in their place hides them from the person who approves.
+for file in visual/SKILL.md visual-publish-unattended/SKILL.md; do
+  n=$(grep -cF -- '「완성도 판정 안 함 — 렌더 불가」 instead' "$SK/$file" || true)
+  check "남은 완성도 발견 ${file} 가 렌더 불가 안내로 발견을 대신하지 않는다" "${n:-0}" "0"
+done
 # ---------------------------------------------------------------------------
 # A base resolution narrows its push check to the files both sides of the merge
 # changed, so each sentence that keeps the narrowing safe is pinned: the

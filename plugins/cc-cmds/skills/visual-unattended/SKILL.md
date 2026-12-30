@@ -209,7 +209,7 @@ The old-comment copies and markers under `<base>/docs/visual-move/` are never re
 4. Record each reviewer candidate under `### 금지 후보` with its `[표현] ` or `[결함] ` mark, its round and screen id. Candidates are never polished and never appended — the attended seat approves them.
 5. `ACCEPT` → Step 4. `REJECT` → build the fix list from the round's `치명`·`주요` findings, the ban `판단` violations and the scan findings (`주요`), giving each an id; in rounds 1 and 2 polish it per `contract.md` §7 with the model table's `polish` value after the downgrade that table fixes, the polish author taking the round's renders (`contract.md` §6) and the reference input; in round 3 do not polish it: the screen files keep the bytes that round's reviewer saw, and the `**다듬기**` line reads `건너뜀` (`contract.md` §7); write the round's `**다듬기**` line and update `**검토**`; next round, or after round 3 the paragraph below.
 
-Every write of the `**검토**` line — here and in Step 4 — writes the `**레퍼런스 입력**` line of `sidecar.md` §2 in the same write: the `사용` item numbers, then the `글로만` ones with their reasons. With a reference input of `없음` the sidecar carries no such line.
+Every write of the `**검토**` line — here and in Step 4 — writes the `**레퍼런스 입력**` line of `sidecar.md` §2 in the same write: the `사용` item numbers, then the `글로만` ones with their reasons. With a reference input of `없음` the sidecar carries no such line. The same write also writes the `**검토 렌더**` line by the rule of `sidecar.md` §2, from the renders of the last round that saw each screen.
 
 After the third failed round, a 상한 통과 (`contract.md` §3) goes to Step 4; any other halts at `review-cap`, and the sidecar stays `로컬 초안`.
 
