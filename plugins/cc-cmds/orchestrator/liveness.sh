@@ -3801,7 +3801,9 @@ cc__halt_answer_state() {
   # last such row is named by a later block's `막힌 답 줄`, `답함` when one
   # does otherwise, and `자동처리` when none does but a later attempt of the
   # record's key ran (`cc__halt_auto_next`) and the record does not put options
-  # before a person (`cc_halt_person_held`).
+  # before a person (`cc_halt_person_held`). A shift's evidence request about a
+  # parked segment's clauses reads `거둠` in place of `없음` or `되돌림` once the
+  # segment resumed (`cc_halt_withdrawn_line`).
   #
   # THE ORDER IS FIXED: the record's own answer state first, then the gate
   # record its `게이트 기록=` points at, and only when both read `없음` the
@@ -3912,6 +3914,28 @@ cc__halt_answer_state_of() {
   # record <tail> names alone, with no pointer followed. A record a `승인 이월`
   # row with `결과=들임` names is answered too: it is the copy of an earlier
   # run's record a person approved there, and nobody is asked about it here.
+  #
+  # A shift's evidence request that no answer stands on reads `거둠` once the
+  # parked segment it asks about resumed (`cc_halt_withdrawn_line`). An answered
+  # one stays `답함`: the answer row stands whatever the segment does next.
+  #
+  # Only a shift's record needs the state in a variable. The others print it
+  # straight through, because the relay's wait asks this on every turn and a
+  # capture costs one more process each time.
+  local st
+  case "$2" in
+    */halt/shift/*) ;;
+    *) cc__halt_answer_row_state "$1" "$2"; return 0 ;;
+  esac
+  st=$(cc__halt_answer_row_state "$1" "$2")
+  [ "$st" = '답함' ] || [ -z "$(cc_halt_withdrawn_line "$1" "$2")" ] || st='거둠'
+  printf '%s' "$st"
+}
+
+cc__halt_answer_row_state() {
+  # cc__halt_answer_row_state <ledger> <tail> — what the ledger's answer rows
+  # say of the record <tail> names: `답함`, `되돌림` or `없음`. A withdrawn
+  # request is not told apart here.
   [ -n "$1" ] && [ -f "$1" ] || { printf '없음'; return 0; }
   awk -v t="$2" '
     { nf = split($0, f, / \| /) }
@@ -3934,6 +3958,49 @@ cc__halt_answer_state_of() {
       if (stamped[last ""]) { printf "되돌림"; exit }
       printf "답함"
     }' "$1" 2>/dev/null || printf '없음'
+}
+
+cc_halt_withdrawn_line() {
+  # cc_halt_withdrawn_line <ledger> <tail> — the ledger line that withdrew the
+  # evidence request whose record path ends in <tail>, or nothing.
+  #
+  # A REQUEST THAT ASKS ABOUT A PARKED SEGMENT'S CLAUSES IS WITHDRAWN WHEN THE
+  # SEGMENT RESUMES. Its vouching row — the last cone `blocked` row naming the
+  # record with a `기록 다이제스트` — carries that segment as `park 세그먼트`, and
+  # the first later `segment` row of the segment whose `상태` is given and is
+  # not `park` is the line. A `segment` row with no `상태` resumes nothing, and a
+  # later park does not bring the request back. A request with no
+  # `park 세그먼트` is never withdrawn.
+  #
+  # It reads no answer: whether an answer stood before the line is the caller's
+  # to ask.
+  [ -n "$1" ] && [ -f "$1" ] || return 0
+  CC_HWL_TAIL="$2" LC_ALL=C awk '
+    function fld(name,   i, s, v) {
+      v = ""
+      for (i = 2; i <= nf; i++) {
+        s = f[i]; sub(/[ \t]+$/, "", s)
+        if (index(s, name "=") == 1) v = substr(s, length(name) + 2)
+      }
+      return v
+    }
+    BEGIN { t = ENVIRON["CC_HWL_TAIL"]; ps = ""; wd = 0 }
+    index($0, "- `blocked` | ") == 1 {
+      nf = split($0, f, / \| /)
+      rec = fld("중단 기록")
+      if (length(rec) < length(t) || substr(rec, length(rec) - length(t) + 1) != t) next
+      if (fld("스코프") != "cone" || fld("기록 다이제스트") == "") next
+      ps = fld("park 세그먼트"); wd = 0
+      next
+    }
+    ps != "" && !wd && index($0, "- `segment` | ") == 1 {
+      nf = split($0, f, / \| /)
+      if (fld("id") != ps) next
+      s = fld("상태")
+      if (s != "" && s != "park") wd = NR
+    }
+    END { if (wd) printf "%s", wd }
+  ' "$1" 2>/dev/null || true
 }
 
 cc_halt_returned() {
@@ -3982,16 +4049,17 @@ cc_halt_answered() {
   # cc_halt_answered <ledger> <tail> [<record>] — succeeds when the record no
   # longer waits for a person: a `중단 답` row names it and its answer was not
   # returned (`cc_halt_returned`), the record points at a gate record that is
-  # answered so, or a later attempt of its key ran (`자동처리`). A record that
-  # waits for the host's load never waited for one (`cc_halt_load_wait`), which
-  # only a caller that passes <record> learns.
+  # answered so, a later attempt of its key ran (`자동처리`), or the parked
+  # segment it asks about resumed and took the question back (`거둠`). A record
+  # that waits for the host's load never waited for one (`cc_halt_load_wait`),
+  # which only a caller that passes <record> learns.
   #
   # Every caller asks "is this record still waiting for a person" — the count
   # below, the waiting decisions report, rekick's carried-over list, the
   # morning report's list of shift stops and the cone display's hiding rule —
   # so the automatic handling reaches all of them through this one function.
   case "$(cc__halt_answer_state "$1" "$2" "${3:-}")" in
-    답함|자동처리) return 0 ;;
+    답함|자동처리|거둠) return 0 ;;
   esac
   cc_halt_load_wait "${3:-}"
 }
@@ -4023,7 +4091,8 @@ cc_unanswered_halts() {
   # cc_unanswered_halts <run-dir> <ledger> — count of halt records under
   # `<run-dir>/halt/` that still wait for a person: no `중단 답` row names them
   # and no later attempt of their key ran, or their answer was returned to a
-  # person (`cc_halt_returned`). The test is `cc_halt_answered`'s.
+  # person (`cc_halt_returned`), and the request was not withdrawn. The test is
+  # `cc_halt_answered`'s.
   #
   # A HALT RECORD IS A QUESTION TO A PERSON, and until a row answers it the run
   # is waiting rather than idle. The answer attachment the seat writes beside a
@@ -4070,9 +4139,12 @@ cc__shift_halt_waiting_rows() {
   # answer attachment; a cone `blocked` row names it in `중단 기록` and carries
   # a `기록 다이제스트` (the gate's own test of who wrote a shift record,
   # `gate_shift_halt_row_of`, the last such row winning); `cc_halt_answered`
-  # says no answer stands (a returned answer is waiting again); and, for a
-  # `clause-<id>` anchor, no `종료 절` row of that id follows the vouching row
-  # (the gate's `gate_clause_open_request` closes a request that way).
+  # says no answer stands (a returned answer is waiting again) and the request
+  # was not withdrawn; and, for a termination clause's request, at least one of
+  # its clauses has no `종료 절` row after the vouching row (the gate's
+  # `gate_clause_open_request` closes a request that way, clause by clause).
+  # The clauses are the row's `묶인 절`, or the id of its `clause-<id>` anchor
+  # when it carries none.
   #
   # A file with no vouching row is not waiting. The gate moves the record into
   # place before it writes the row, so a pass between the two reads nothing;
@@ -4101,7 +4173,7 @@ cc__shift_halt_waiting_rows() {
         }
         return v
       }
-      BEGIN { t = ENVIRON["CC_SHW_TAIL"]; hit = ""; closed = 0 }
+      BEGIN { t = ENVIRON["CC_SHW_TAIL"]; hit = ""; nc = 0; open = 0 }
       /^- `blocked` / {
         if (fld($0, "스코프") != "cone") next
         rec = fld($0, "중단 기록")
@@ -4109,15 +4181,17 @@ cc__shift_halt_waiting_rows() {
         if (fld($0, "기록 다이제스트") == "") next
         an = fld($0, "앵커 세그먼트")
         hit = fld($0, "자리") "\t" an "\t" fld($0, "의존 세그먼트 수") "\t" fld($0, "의존 세그먼트")
-        cid = (index(an, "clause-") == 1) ? substr(an, length("clause-") + 1) : ""
-        closed = 0
+        ids = fld($0, "묶인 절")
+        if (ids == "" && index(an, "clause-") == 1) ids = substr(an, length("clause-") + 1)
+        nc = split(ids, c, /,/); open = nc
         next
       }
       /^- `종료 절` / {
-        if (hit != "" && cid != "" && fld($0, "id") == cid) closed = 1
+        id = (hit != "" && open > 0) ? fld($0, "id") : ""
+        for (i = 1; id != "" && i <= nc; i++) if (c[i] == id) { c[i] = ""; open-- }
         next
       }
-      END { if (hit != "" && !closed) print hit }
+      END { if (hit != "" && (nc == 0 || open > 0)) print hit }
     ' "$ledger" 2>/dev/null || true)
     [ -n "$row" ] || continue
     if cc_halt_answered "$ledger" "$tail" "$f"; then

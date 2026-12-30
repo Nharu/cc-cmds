@@ -45354,6 +45354,257 @@ check "34qp: 소비 판정은 도우미가 park 로 본 답을 park 행으로, �
   "$pcq_gp|$pcq_nb"
 CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$PCQ_PREV_AR"
 
+# --- 34qb. 묶은 근거 요청 — park 된 세그먼트에 걸린 종료 절을 한 번에 묻는다 ---
+# --- section: 34qb | group: cone | covers: act, snapshot, shift-halt, halt-answer, clause, gate_clause_open_request, gate_shift_halt_group, gate_clause_request_covers, gate_clause_settle_answer_row, gate_halt_answer_consumer, gate_answered_halts_json, gate_shift_halts_json, gate_void_end_kind, cc_halt_withdrawn_line | anchors: 34qb: 묶은 요청은 기록 하나와 blocked 행 하나를 쓴다, 34qb: 대표 절은 호출 순서와 무관하게 선언 순서의 첫 절이다, 34qb: 한 절만 정산되면 답은 소비되지 않고 미정산 절에 나머지가 남는다, 34qb: 답 하나로 묶인 절 전부가 정산되면 답이 소비된다, 34qb: 재개된 세그먼트의 요청은 거둬지고 절은 미정산이다, 34qb: 거둔 요청에 온 늦은 답은 3 으로 거절되고 행이 없다, 34qb: 다시 park 해도 옛 요청은 되살아나지 않고 새 기록이 선다, 34qb: 모자란 절만 든 새 요청은 대표 키가 바뀐다, 34qb: 두 park 에 걸린 절의 중복 요청은 거절된다, 34qb: 답 뒤 정산 전에 재개되면 그 답으로 정산되지 않는다, 34qb: 상한을 넘는 묶음은 기록도 행도 남기지 않는다 ---
+#
+# ONE PARK LEAVES SEVERAL CLAUSES UNMET AND ASKS ONE QUESTION ABOUT THEM. With
+# `park 세그먼트=<id>` the shift lists the clauses that stood on that segment;
+# the gate writes one record and one row for all of them, one answer settles
+# each, and the request is taken back when the segment resumes.
+QBG_PREV_AR="${CC_CMDS_AUTOPILOT_AUTO_RESOLVE:-}"
+CC_CMDS_AUTOPILOT_AUTO_RESOLVE=1
+QBG_RID=RQBG1
+cap_fx_new "$QBG_RID"
+mkdir -p "$CAP_DIR/halt/shift"
+sed -i.bak '/^\*\*구속 다이제스트\*\*/d' "$CAP_NM" && rm -f "$CAP_NM.bak"
+sed -i.bak '/^- `종료 절` /d' "$CAP_NM" && rm -f "$CAP_NM.bak"
+for qbg_c in C1 C2 C3 C4 C5 C6 C7 C8 C9 C11 C12 C13 C14 Z1 Z10 Z11; do
+  printf -- '- `종료 절` | id=%s | 문면=%s 이 요구하는 실측을 남긴다\n' "$qbg_c" "$qbg_c" >> "$CAP_NM"
+done
+QBG_PAD=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+QBG_LONG=''; qbg_i=1
+while [ "$qbg_i" -le 25 ]; do
+  qbg_c=$(printf 'L%02d_%s' "$qbg_i" "$QBG_PAD")
+  printf -- '- `종료 절` | id=%s | 문면=긴 id 의 절\n' "$qbg_c" >> "$CAP_NM"
+  QBG_LONG="$QBG_LONG${QBG_LONG:+,}$qbg_c"
+  qbg_i=$((qbg_i + 1))
+done
+QBG_SEAT="6e6e6e6e-8888-2222-3333-444444444444"
+{ cap_usage_line 10000 5000 1000; } > "$NTX/$QBG_SEAT.jsonl"
+cap_gate "$QBG_SEAT" '' act --manifest "$CAP_NM" --kind segment --target infra --segment A \
+         --cutpoint 커밋 --surface 읽기 --snapshot-digest "$(cap_H "$QBG_SEAT" '')" \
+         --rationale x -- 워크트리="$CONE_C" 상태=실행중 선행=없음
+qbg_s0=$rc
+cap_gate "$QBG_SEAT" '' act --manifest "$CAP_NM" --kind router-shift --target infra \
+         --cutpoint 커밋 --surface 워크트리쓰기 --snapshot-digest "$(cap_H "$QBG_SEAT" '')" \
+         --rationale "픽스처 — 교대 기동" \
+         -- 상한 -p "/cc-cmds:autopilot-router-shift $CAP_NM"
+check "34qb: 픽스처의 세그먼트 행과 교대 기동이 섰다" "$qbg_s0/$rc" "0/0"
+QBG_SHIFT=$(row_field "$(cap_rows '교대 기동' | tail -1)" '세션 id')
+{ cap_usage_line 10000 5000 1000; } > "$NTX/$QBG_SHIFT.jsonl"
+qbg_seg() { hw_row segment 교대=1 "id=$1" "워크트리=$CONE_C" "상태=$2" 선행=없음; }  # qbg_seg <세그먼트> <상태>
+qbg_seg M 머지됨
+qbg_seg R 실행중
+for qbg_s in A B D E F G; do qbg_seg "$qbg_s" park; done
+qbg_seg P 실행중
+qbg_seg Q 실행중
+qbg_halt() {  # qbg_halt <세그먼트> <자리> [argv…] — the shift's stop
+  local s="$1" site="$2"; shift 2
+  cap_gate "$QBG_SHIFT" "$QBG_RID#1" act --manifest "$CAP_NM" --kind shift-halt --target infra --segment "$s" \
+           --site "$site" --cutpoint 커밋 --surface 읽기 \
+           --snapshot-digest "$(cap_H "$QBG_SHIFT" "$QBG_RID#1")" --rationale "픽스처 — 교대 정지" -- "$@"
+}
+qbg_ask() {  # qbg_ask <park 세그먼트> <절 목록> — one evidence request about those clauses
+  qbg_halt - '종료 절 근거' "절=$2" "park 세그먼트=$1" "질문=$1 없이 이 절들의 결과를 남길 수 있는가?" \
+    "관측=세그먼트 $1 이 머지되지 않은 채 park 됐다"
+}
+qbg_ans() {  # qbg_ans <키> <기록> <선택지> [첨부] — a person's answer at the seat
+  local att=()
+  [ -z "${4:-}" ] || att=("첨부=$4")
+  cap_gate "$QBG_SEAT" '' act --manifest "$CAP_NM" --kind halt-answer --target infra --segment "$1" \
+           --cutpoint 커밋 --surface 읽기 --snapshot-digest "$(cap_H "$QBG_SEAT" '')" \
+           --rationale "픽스처 — 사람의 답" \
+           -- "중단 기록=$2" "선택지=$3" '답한 주체=사람' '근거=사람이 고름' ${att[@]+"${att[@]}"}
+}
+qbg_settle() {  # qbg_settle <절> <상태> <근거> — the shift's settlement
+  cap_gate "$QBG_SHIFT" "$QBG_RID#1" act --manifest "$CAP_NM" --kind clause --target infra \
+           --cutpoint 커밋 --surface 읽기 --snapshot-digest "$(cap_H "$QBG_SHIFT" "$QBG_RID#1")" \
+           --rationale "픽스처 — 절 정산" -- "id=$1" "상태=$2" "근거=$3"
+}
+qbg_n() { { cap_rows "$1" | grep -c . || true; } | tr -d ' '; }
+qbg_line() { grep -n '^- `중단 답` ' "$CAP_LEDGER" | tail -1 | cut -d: -f1; }
+qbg_rec() { printf '%s/halt/shift/clause-%s.md' "$CAP_DIR" "$1"; }  # qbg_rec <절>#<번호>
+qbg_state() {  # qbg_state — <blocked 행 수>/<교대 기록 수>
+  printf '%s/%s' "$(qbg_n blocked)" "$(find "$CAP_DIR/halt/shift" -name '*.md' ! -name '*.answer.md' | wc -l | tr -d ' ')"
+}
+qbg_cl() {  # qbg_cl <절>… — `<상태>:<요청 기록 이름>` of each clause, space-joined
+  local s c out=''
+  s=$(cap_snap "$QBG_SEAT" '')
+  for c in "$@"; do
+    out="$out${out:+ }$(printf '%s' "$s" | jq -r --arg i "$c" '[.clauses[] | select(.id == $i) | .["상태"] + ":" + ((.["요청"] // "") | split("/") | last // "")] | first // "부재"')"
+  done
+  printf '%s' "$out"
+}
+qbg_ah() {  # qbg_ah <기록> — `<route>|<미정산 절>` of that record's answered_halts[] element
+  cap_snap "$QBG_SEAT" '' | jq -r --arg r "$1" \
+    '[.answered_halts[] | select(.record == $r) | .route + "|" + ((.["미정산 절"] // ["필드 없음"]) | join(","))] | last // "부재"'
+}
+qbg_wait() { ( . "$LIVENESS"; cc_unanswered_halts "$CAP_DIR" "$CAP_LEDGER" ) | tr -d ' '; }
+qbg_kind() { hw_in gate_void_end_kind "$1" 2>/dev/null; }  # qbg_kind <미충족 텍스트>
+
+# 1. THREE CLAUSES ON A SEGMENT THE RUN PARKED ITSELF: one record, one row, one
+# answer. The call lists them out of order; the key is the first declared.
+qbg_b0=$(qbg_n blocked)
+qbg_ask A C3,C1,C2
+check "34qb: 묶은 근거 요청의 shift-halt 가 통과한다" "$rc" "0"
+[ "$rc" = "0" ] || printf '  34qb: %s\n' "$msg"
+QBG_R1=$(qbg_rec 'C1#1')
+check "34qb: 묶은 요청은 기록 하나와 blocked 행 하나를 쓴다" "$(qbg_state)" "$((qbg_b0 + 1))/1"
+qbg_row=$(cap_rows blocked | tail -1)
+check "34qb: 대표 절은 호출 순서와 무관하게 선언 순서의 첫 절이다" \
+  "$(row_field "$qbg_row" '앵커 세그먼트')|$(row_field "$qbg_row" '중단 기록')" "clause-C1|$QBG_R1"
+check "34qb: 보증 행이 묶인 절과 park 세그먼트를 싣는다" \
+  "$(row_field "$qbg_row" '묶인 절')|$(row_field "$qbg_row" 'park 세그먼트')" "C1,C2,C3|A"
+check "34qb: 기록이 park 세그먼트와 묶인 절의 문면을 모두 싣는다" \
+  "$(LC_ALL=C awk '/^\*\*park 세그먼트\*\*: /{print; next} /^\*\*묶인 절\*\*:$/{on=1; print; next} on && /^\*\*/{on=0} on{print}' "$QBG_R1")" \
+  '**park 세그먼트**: A
+**묶인 절**:
+- C1 — C1 이 요구하는 실측을 남긴다
+- C2 — C2 이 요구하는 실측을 남긴다
+- C3 — C3 이 요구하는 실측을 남긴다'
+check "34qb: 묶은 요청의 선택지는 묶인 절 전부를 말한다" \
+  "$(grep -c '^- `.*묶인 절 전부를' "$QBG_R1")/$(grep -c '^- `.*이 절을' "$QBG_R1")" "3/0"
+check "34qb: 묶인 절 모두의 열린 요청이 그 기록이다" "$(qbg_cl C1 C2 C3 C4)" \
+  "미정산:clause-C1#1.md 미정산:clause-C1#1.md 미정산:clause-C1#1.md 미정산:"
+check "34qb: 묶은 요청은 사람을 기다리는 기록 한 건이다" "$(qbg_wait)" "1"
+qbg_st=$(qbg_state)
+qbg_halt - '종료 절 근거' 절=C2 '질문=C2 만 다시?' '관측=x'
+check "34qb: 묶인 절 하나의 따로 묻는 요청은 거절된다" "$rc/$(qbg_state)" "3/$qbg_st"
+qbg_ans clause-C1 "$QBG_R1" '불가능으로 정산하고 이어 가기'
+check "34qb: 묶은 요청에 사람의 답이 선다" "$rc/$(qbg_ah "$QBG_R1")" "0/교대-정지|C1,C2,C3"
+qbg_l1=$(qbg_line)
+qbg_settle C1 불가능 "중단 답 줄 $qbg_l1"
+check "34qb: 한 절만 정산되면 답은 소비되지 않고 미정산 절에 나머지가 남는다" "$rc/$(qbg_ah "$QBG_R1")" "0/교대-정지|C2,C3"
+qbg_settle C2 불가능 "중단 답 줄 $qbg_l1"; qbg_r2=$rc
+qbg_settle C3 불가능 "중단 답 줄 $qbg_l1"
+check "34qb: 답 하나로 묶인 절 전부가 정산되면 답이 소비된다" "$qbg_r2/$rc/$(qbg_ah "$QBG_R1")" "0/0/부재"
+QBG_U=$'10 종료 절 C1 불가능 정산\n10 종료 절 C2 불가능 정산\n10 종료 절 C3 불가능 정산'
+check "34qb: 묶인 절이 모두 이어 가기로 정산되면 종료 부류는 이어감 이다" "$(qbg_kind "$QBG_U")" "이어감"
+
+# 2. THE SEGMENT RESUMES BEFORE THE ANSWER. A row with no `상태` resumes nothing.
+qbg_ask B C4,C5
+QBG_R2=$(qbg_rec 'C4#1')
+hw_row segment 교대=1 id=B "PR=77"
+check "34qb: 상태 없는 segment 행은 요청을 거두지 않는다" "$rc/$(qbg_cl C4 C5)/$(qbg_wait)" \
+  "0/미정산:clause-C4#1.md 미정산:clause-C4#1.md/1"
+qbg_seg B 실행중
+check "34qb: 재개된 세그먼트의 요청은 거둬지고 절은 미정산이다" "$(qbg_cl C4 C5)/$(qbg_wait)" "미정산: 미정산:/0"
+check "34qb: 거둔 요청은 shift_halts[] 에 없다" \
+  "$(cap_snap "$QBG_SEAT" '' | jq -r '[.shift_halts[] | select(.["세그먼트"] == "clause-C4")] | length')" "0"
+qbg_a0=$(qbg_n '중단 답')
+qbg_ans clause-C4 "$QBG_R2" '불가능으로 정산'
+check "34qb: 거둔 요청에 온 늦은 답은 3 으로 거절되고 행이 없다" "$rc/$(qbg_n '중단 답')" "3/$qbg_a0"
+qbg_seg B park
+check "34qb: 다시 park 해도 옛 요청은 열려 있지 않다" "$(qbg_cl C4 C5)/$(qbg_wait)" "미정산: 미정산:/0"
+qbg_ask B C4,C5
+check "34qb: 다시 park 해도 옛 요청은 되살아나지 않고 새 기록이 선다" "$rc/$(qbg_cl C4 C5)/$(qbg_wait)" \
+  "0/미정산:clause-C4#2.md 미정산:clause-C4#2.md/1"
+qbg_ans clause-C4 "$(qbg_rec 'C4#2')" '불가능으로 정산'
+qbg_l2=$(qbg_line)
+qbg_settle C4 불가능 "중단 답 줄 $qbg_l2"; qbg_r2=$rc
+qbg_settle C5 불가능 "중단 답 줄 $qbg_l2"
+check "34qb: 새 요청의 답으로 두 절이 정산된다" "$qbg_r2/$rc" "0/0"
+check "34qb: 묶인 절에 불가능으로 정산 답이 섞이면 종료 부류는 포기 다" \
+  "$(qbg_kind "$QBG_U"$'\n10 종료 절 C4 불가능 정산\n10 종료 절 C5 불가능 정산')" "포기"
+
+# 3. A PARK A PERSON CHOSE. Without `귀결 절` its clauses are asked about the same
+# way; with it the answer already settles them and no request is taken.
+qbg_halt P '도달 거부' '질문=이 런이 그 행위가 닿는 곳에 닿아도 되는가?' '관측=게이트가 park 했다'
+qbg_ans P "$CAP_DIR/halt/shift/P#1.md" '세그먼트 park'
+qbg_r2=$rc
+qbg_seg P park
+qbg_ask P C6
+check "34qb: 귀결 절 없는 사람의 park 뒤에도 절 하나를 park 세그먼트와 함께 묻는다" \
+  "$qbg_r2/$rc/$(row_field "$(cap_rows blocked | tail -1)" '묶인 절')" "0/0/C6"
+qbg_halt Q '도달 거부' '귀결 절=C13' '질문=이 런이 그 행위가 닿는 곳에 닿아도 되는가?' '관측=게이트가 park 했다'
+qbg_ans Q "$CAP_DIR/halt/shift/Q#1.md" '세그먼트 park'
+qbg_l3=$(qbg_line)
+qbg_seg Q park
+qbg_st=$(qbg_state)
+qbg_ask Q C13,C14
+check "34qb: 귀결 절이 정산하는 절이 든 묶음은 거절되고 기록도 행도 없다" "$rc/$(qbg_state)" "3/$qbg_st"
+qbg_settle C13 불가능 "park 귀결 — 중단 답 줄 $qbg_l3"
+check "34qb: 귀결 절의 절은 질문 없이 정산된다" "$rc" "0"
+
+# 4. EVIDENCE THAT MEETS SOME OF THE CLAUSES. Only what it lacks is asked again:
+# once under another key, once under the key the earlier request already used.
+qbg_ask D C7,C8,C9
+QBG_R4=$(qbg_rec 'C7#1')
+QBG_ATT="${QBG_R4%.md}.answer.md"
+printf '%s\n' '절 C7 · 커밋 abc1234 · bash probe.sh → 0 · 관측 값 42 · 실행 주체 사람' > "$QBG_ATT"
+qbg_ans clause-C7 "$QBG_R4" '근거 제출' "$QBG_ATT"
+qbg_l4=$(qbg_line)
+qbg_settle C7 충족 "중단 답 줄 $qbg_l4 · 첨부 $QBG_ATT"
+check "34qb: 첨부가 채운 절만 충족으로 정산된다" "$rc/$(qbg_ah "$QBG_R4")" "0/교대-정지|C8,C9"
+qbg_ask D C8,C9
+QBG_R5=$(qbg_rec 'C8#1')
+check "34qb: 모자란 절만 든 새 요청은 대표 키가 바뀐다" "$rc/$(qbg_cl C7 C8 C9)" \
+  "0/충족: 미정산:clause-C8#1.md 미정산:clause-C8#1.md"
+check "34qb: 새 요청이 나머지를 덮으면 앞 답이 소비된다" "$(qbg_ah "$QBG_R4")" "부재"
+QBG_ATT5="${QBG_R5%.md}.answer.md"
+printf '%s\n' '절 C9 · 커밋 abc1234 · bash probe.sh → 0 · 관측 값 7 · 실행 주체 사람' > "$QBG_ATT5"
+qbg_ans clause-C8 "$QBG_R5" '근거 제출' "$QBG_ATT5"
+qbg_l5=$(qbg_line)
+qbg_ask D C8
+check "34qb: 같은 대표 키의 후속 요청에는 모자란 절만 든다" "$rc/$(qbg_cl C8 C9)" \
+  "0/미정산:clause-C8#2.md 미정산:clause-C8#1.md"
+qbg_ans clause-C8 "$(qbg_rec 'C8#2')" '불가능으로 정산'
+check "34qb: 같은 키의 뒤 답이 앞 답에 남은 절을 가리지 않는다" \
+  "$rc/$(qbg_ah "$QBG_R5")/$(qbg_ah "$(qbg_rec 'C8#2')")" "0/교대-정지|C9/교대-정지|C8"
+qbg_settle C9 충족 "중단 답 줄 $qbg_l5 · 첨부 $QBG_ATT5"
+check "34qb: 앞 답으로 남은 절을 정산하면 앞 답만 소비된다" \
+  "$rc/$(qbg_ah "$QBG_R5")/$(qbg_ah "$(qbg_rec 'C8#2')")" "0/부재/교대-정지|C8"
+
+# A clause two parked segments leave unmet is asked about in one request at a
+# time, and an answer the resume overtook settles nothing.
+qbg_ask E C11,C12
+qbg_st=$(qbg_state)
+qbg_ask F C12
+check "34qb: 두 park 에 걸린 절의 중복 요청은 거절된다" "$rc/$(qbg_state)" "3/$qbg_st"
+qbg_seg E 실행중
+qbg_ask F C12
+check "34qb: 먼저 연 요청이 거둬지면 다른 park 의 요청이 선다" "$rc/$(qbg_cl C11 C12)" "0/미정산: 미정산:clause-C12#1.md"
+qbg_ans clause-C12 "$(qbg_rec 'C12#1')" '불가능으로 정산'
+qbg_l6=$(qbg_line)
+qbg_r2=$rc
+qbg_seg F 실행중
+qbg_settle C12 불가능 "중단 답 줄 $qbg_l6"
+check "34qb: 답 뒤 정산 전에 재개되면 그 답으로 정산되지 않는다" "$qbg_r2/$rc/$(qbg_cl C12)" "0/3/미정산:"
+check "34qb: 재개가 앞지른 답은 소비된 것으로 읽히고 그 행은 남는다" \
+  "$(qbg_ah "$(qbg_rec 'C12#1')")/$(sed -n "${qbg_l6}p" "$CAP_LEDGER" | grep -c '^- `중단 답` ')" "부재/1"
+
+# 5. WHAT IS REFUSED WRITES NOTHING, and ids are compared whole.
+qbg_st=$(qbg_state)
+qbg_no() { check "34qb: $1" "$rc/$(qbg_state)" "$2/$qbg_st"; }  # qbg_no <이름> <기대 코드>
+qbg_ask G C14,C1
+qbg_no "정산된 절이 하나라도 든 묶음은 기록도 행도 남기지 않는다" 3
+check "34qb: 그 거절은 걸린 절의 id 를 말한다" \
+  "$(case "$msg" in (*'termination clause C1 is already settled'*) printf yes ;; (*) printf '%s' "$msg" ;; esac)" "yes"
+qbg_ask G C14,C99;  qbg_no "선언 밖 절이 든 묶음은 거절된다" 3
+qbg_ask G C14,,Z1;  qbg_no "빈 항목이 든 절 목록은 거절된다" 2
+qbg_ask G C14,C14;  qbg_no "같은 절을 두 번 든 절 목록은 거절된다" 2
+qbg_halt - '종료 절 근거' 절=C14,Z1 '질문=둘을 함께?' '관측=x'
+qbg_no "park 세그먼트 없는 절 목록은 거절된다" 2
+qbg_ask M C14;      qbg_no "머지된 세그먼트를 든 묶음은 거절된다" 3
+qbg_ask R C14;      qbg_no "park 되지 않은 세그먼트를 든 묶음은 거절된다" 3
+qbg_ask '' C14;     qbg_no "빈 park 세그먼트는 거절된다" 2
+qbg_halt R '도달 거부' 'park 세그먼트=G' '질문=x?' '관측=x'
+qbg_no "다른 자리의 park 세그먼트는 거절된다" 2
+qbg_ask G "$QBG_LONG"
+check "34qb: 상한을 넘는 묶음은 기록도 행도 남기지 않는다" "$rc/$(qbg_state)" "3/$qbg_st"
+for qbg_f in '묶인 절=C14' 'park 세그먼트=G'; do
+  cap_gate "$QBG_SHIFT" "$QBG_RID#1" act --manifest "$CAP_NM" --kind blocked --target infra --segment G \
+           --cutpoint 커밋 --surface 읽기 --snapshot-digest "$(cap_H "$QBG_SHIFT" "$QBG_RID#1")" \
+           --rationale "픽스처 — 손으로 쓴 필드" -- 스코프=cone 원인=막힘 '앵커 세그먼트=G' 사유=픽스처 근거=x "$qbg_f"
+  qbg_no "blocked 행에 직접 단 ${qbg_f%%=*} 은 거절된다" 2
+done
+qbg_ask G Z11,Z10
+check "34qb: Z10 을 묶은 요청은 절 Z1 의 요청이 아니다" "$rc/$(qbg_cl Z1 Z10 Z11)" \
+  "0/미정산: 미정산:clause-Z10#1.md 미정산:clause-Z10#1.md"
+hw_row '종료 절' 교대=1 id=Z1 상태=충족 근거=픽스처
+check "34qb: 절 Z1 의 정산은 Z10 의 요청을 닫지 않는다" "$(qbg_cl Z10)" "미정산:clause-Z10#1.md"
+CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$QBG_PREV_AR"
+
 # --- 34qw. 교대 정지 기록의 사람 대기 배너 — 감시자가 띄우고 걷는다 ---
 # --- section: 34qw | group: cone | covers: shift-halt, halt-answer, watch, notify, cc_waiting_shift_halts, cc_shift_halt_held, settle_stall_arm | anchors: 34qw: 종료 절 근거 기록이 런의 대기 목록에 오르고 런 칸 배너가 한 번 뜬다, 34qw: 런 전체 대기 안내가 교대 정지 기록 1건을 싣는다, 34qw: 대기 기록이 있는 동안 정산 정체 안내는 없다, 34qw: 종료 절 행으로 닫힌 기록이 목록에서 빠져 런 칸을 한 번 걷는다, 34qw: 닫힌 뒤에는 정산 정체 안내가 뜬다, 34qw: 잡힌 세그먼트만 비종단이면 대기 안내가 뜨고 일반 정체는 없다, 34qw: 잡히지 않은 비종단이 있으면 대기 안내는 없고 일반 정체가 뜬다, 34qw: 중단 답 뒤 다음 주기에 런 칸을 걷는다, 34qw: 되돌린 답은 런 칸에 다시 뜬다, 34qw: 보증 행 없는 기록 모양 파일은 목록에 오르지 않는다 ---
 #
@@ -68867,6 +69118,7 @@ graded_as '등급 미상'    '79v:스테이지 없는 visual-check.sh pin 은 �
 graded_as '등급 미상'    '79v:모르는 visual-check.sh 하위 명령은 등급 미상이다' -- "$CC_ORCH/visual-check.sh" frob docs/x.md
 graded_as '트리밖쓰기'   '79v:visual-capture.sh ref 는 트리 밖 쓰기다'          -- "$CC_ORCH/visual-capture.sh" ref docs/visual/x.home.html --out /tmp/x --size 1280x800
 graded_as '트리밖쓰기'   '79v:visual-capture.sh app 은 트리 밖 쓰기다'          -- "$CC_ORCH/visual-capture.sh" app --root dist --out /tmp/x --size 1280x800
+graded_as '등급 미상'    '79v:외부 주소를 찍는 visual-capture.sh url 은 등급 미상이다' -- "$CC_ORCH/visual-capture.sh" url https://example.com/ --out /tmp/x --size 1280x800
 graded_as '등급 미상'    '79v:하위 명령 없는 visual-capture.sh 는 등급 미상이다' -- "$CC_ORCH/visual-capture.sh"
 graded_as '등급 미상'    '79v:이름만 같은 다른 경로의 visual-capture.sh 는 등급 미상이다' -- /x/scripts/visual-capture.sh ref a.html --out /tmp/x
 graded_as '등급 미상'    '79v:맨 이름의 visual-check.sh 는 등급 미상이다'       -- visual-check.sh scan d.md

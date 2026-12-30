@@ -555,5 +555,30 @@ printf '%s\n' "$L21" > "$RD21/ledger-path"
 render "$F23p"
 check "23: park 귀결 문장은 고정 문장 뒤에 온다" "$(desc_of '수정 요청')" "요청한 곳만 고칩니다. $NOTE. $SENT21"
 
+# --- 24. 묶은 근거 요청: 묶인 절 전부의 문면을 본문에 싣는다 ----------------------------
+# 한 기록이 park 된 세그먼트에 걸린 종료 절 여럿을 묻는다. 절의 문면은 질문 칸이 아니라 본문에
+# 절마다 한 줄로 실리고, 목록이 없는 기록의 출력은 그대로다.
+BOPTS='- `불가능으로 정산하고 이어 가기` — 묶인 절 전부를 불가능으로 정산합니다
+- `근거 제출` — 첨부의 근거로 정산합니다'
+F24p=$(mk 'clause-C1#1.md' autopilot-router-shift '교대 정지 — 종료 절 근거' - "$SHORTQ" "$BOPTS" -)
+render "$F24p"
+PLAIN24=$OUT
+F24=$(mk 'clause-C1#1.md' autopilot-router-shift '교대 정지 — 종료 절 근거' - "$SHORTQ" "$BOPTS" - '**park 세그먼트**: A
+**묶인 절**:
+- C1 — 첫 화면의 실측을 남긴다
+- C2 — `make check` 가 통과한다')
+render "$F24"
+assert_shape "24" "$F24"
+check "24: 본문이 park 세그먼트와 묶인 절 전부를 한 부분으로 싣는다" \
+  "$(jqv .body | awk 'index($0, "**묶인 절**") == 1 { on = 1 } on && $0 == "" { exit } on { print }')" \
+  '**묶인 절**(park 된 세그먼트 A) — 답 하나가 모두에 적용됩니다
+- C1 — 첫 화면의 실측을 남긴다
+- C2 — `make check` 가 통과한다'
+check "24: 묶인 절은 질문 칸에 섞이지 않는다" "$(jqv .question)" "$SHORTQ"
+check "24: 본문 밖의 출력은 묶인 절이 없는 기록과 같다" \
+  "$(printf '%s' "$OUT" | jq -cS 'del(.body)')" "$(printf '%s' "$PLAIN24" | jq -cS 'del(.body)')"
+check "24: 묶인 절이 없는 기록의 본문에는 그 부분이 없다" \
+  "$(has '묶인 절**' "$(printf '%s' "$PLAIN24" | jq -r .body)")" "0"
+
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 [ "$failed" = "0" ]
