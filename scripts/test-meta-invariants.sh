@@ -2802,7 +2802,19 @@ done <<'EOF'
 검토 렌더 쓰기|visual/SKILL.md|in the same sidecar write that sets `**검토**` and `**검토 렌더**` (`sidecar.md` §2)
 검토 렌더 쓰기|visual-unattended/SKILL.md|writes the `**검토 렌더**` line by the rule of `sidecar.md` §2
 검토 렌더 쓰기|visual-publish-unattended/SKILL.md|That write also sets the `**검토 렌더**` line by the rule of `sidecar.md` §2
+이관 수정본의 발견|visual-publish-unattended/SKILL.md|`${CC_PIPELINE_RUN_DIR}/visual-migration/<s>.<the screen file's name>.review`
+이관 수정본의 발견|visual-publish-unattended/SKILL.md|Write the record first and the copy after it
+이관 수정본의 발견|visual-publish-unattended/SKILL.md|A name ending `.review` is a review record, never a copy
+이관 수정본의 발견|visual-publish-unattended/SKILL.md|When sub-step 2 published a regeneration copy, whichever invocation wrote it, the same write takes the revision's result from the review record beside that copy
+이관 수정본의 발견|visual-publish-unattended/SKILL.md|and it replaces this screen's lines of `### 남은 완성도 발견` with the record's
+이관 수정본의 발견|visual-publish-unattended/SKILL.md|When the record is missing or cannot be read, leave all of these lines as they stand and name the screen in the terminal message.
+이관 수정본의 발견|visual-publish-unattended/SKILL.md|remove every regeneration copy of that screen, of any serial, and every review record of it
+이관 수정본의 발견|visual/references/sidecar.md|수정본을 발행한 화면에서는 `**검토**`·`**검토 렌더**`·`**다듬기**`·`**레퍼런스 입력**` 줄과 그 화면의 `### 남은 완성도 발견` 줄도 같은 쓰기에서 바뀐다
 EOF
+# A copy an earlier invocation wrote is published by a later one, so a write
+# tied to the invocation that made the copy leaves the previous version's lines.
+n=$(grep -cF -- 'of this invocation wrote' "$SK/visual-publish-unattended/SKILL.md" || true)
+check "이관 수정본의 발견 visual-publish-unattended/SKILL.md 가 이번 호출이 쓴 사본으로 좁히지 않는다" "${n:-0}" "0"
 # The notice that nothing was rendered is added to the findings left; a copy
 # that shows it in their place hides them from the person who approves.
 for file in visual/SKILL.md visual-publish-unattended/SKILL.md; do
