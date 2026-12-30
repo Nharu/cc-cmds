@@ -61391,8 +61391,9 @@ cat > "$M68/manifest.md" <<'MANIFEST'
 **종료 지점**: 메모 동일성 픽스처 — 도달하지 않는다
 MANIFEST
 # grep 스텁 둘: 하나는 이름만, 하나는 argv 를 남긴다. 실제 경로는 스텁을 PATH 에
-# 올리기 전에 푼다.
-M68_REAL_GREP=$(command -v grep)
+# 올리기 전에, 게이트를 소싱한 셸에서 푼다 — 게이트는 PATH 앞머리를 스스로 정하므로
+# 이 셸의 grep 과 다를 수 있고, 기준값과 구역의 읽기는 같은 grep 이 내야 한다.
+M68_REAL_GREP=$(bash -c 'CC_GATE_SOURCE_ONLY=1 . "$1" </dev/null; command -v grep' _ "$GATE")
 mkdir -p "$M68/stub-n" "$M68/stub-a"
 printf '#!/bin/sh\nprintf "grep\\n" >> "%s"\nexec "%s" "$@"\n' "$M68/hits.log" "$M68_REAL_GREP" > "$M68/stub-n/grep"
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\nexec "%s" "$@"\n' "$M68/argv.log" "$M68_REAL_GREP" > "$M68/stub-a/grep"
@@ -61442,13 +61443,19 @@ check "68: 구간 도중 원장 경로가 바뀌면 메모가 아니라 새 경�
   "$(m68 switch "$M68_L" "$M68/ledger-b.md")" "same AB-differ"
 
 # 호출 전체 구역. 원장을 awk 한 번으로 모든 종류를 읽어 두고 그 뒤의 읽기에 답한다.
-# UTF-8 이 아닌 바이트, 줄 끝 CR, 끝 개행 없음을 한 원장에 두고, 한 번에 읽을 수 없는
-# 바이트(036)가 든 원장은 종류마다 grep 으로 읽는 길로 같은 답을 내는지 따로 본다.
+# 줄 끝 CR 과 끝 개행 없음을 한 원장에 두고, 한 번에 읽을 수 없는 바이트(036)가 든
+# 원장과 UTF-8 이 아닌 바이트가 든 원장은 종류마다 grep 으로 읽는 길로 같은 답을 내는지
+# 따로 본다. UTF-8 이 아닌 행을 GNU grep 은 빼고 macOS grep 은 내므로, 그 호스트의
+# grep 이 답해야 같다. 4 바이트 문자와 경계 값은 바른 UTF-8 이라 한 번에 읽는다.
 { cat "$M68_L"
-  printf -- '- `segment` | id=B1 | 근거=\377\376 | prev=x\n'
+  printf -- '- `segment` | id=B0 | 근거=\360\237\230\200\355\237\277\356\200\200\364\217\277\277 | prev=x\n'
   printf -- '- `segment` | id=B2 | 근거=cr\r\n'
   printf -- '- `cycle` | id=B3 | 근거=* ? [a] \\n | prev=x'; } > "$M68/ledger-bytes.md"
 { cat "$M68_L"; printf -- '- `segment` | id=B4 | 근거=\036 | prev=x\n'; } > "$M68/ledger-rs.md"
+{ cat "$M68_L"
+  printf -- '- `segment` | id=B1 | 근거=\377\376 | prev=x\n'
+  printf -- '- `segment` | id=B5 | prev=x\n'; } > "$M68/ledger-badutf.md"
+{ cat "$M68_L"; printf -- '- `cycle` | id=B6 | 근거=\352\260 | prev=x\n'; } > "$M68/ledger-cututf.md"
 m68_call() {
   # m68_call <라벨> <원장> <구역 안의 grep 수>
   local out
@@ -61462,7 +61469,11 @@ m68_call() {
 m68_call "68: 호출 전체 구역의 읽기가 원장 grep 과 바이트까지 같다" "$M68_L" 4
 m68_call "68: 끝 개행 없는 원장에서도 호출 전체 구역의 읽기가 같다" "$M68/ledger-noeol.md" 4
 m68_call "68: 빈 원장에서 호출 전체 구역의 읽기가 같다" "$M68/empty.md" 4
-m68_call "68: UTF-8 이 아닌 바이트와 CR 이 든 행도 호출 전체 구역이 그대로 답한다" "$M68/ledger-bytes.md" 4
+m68_call "68: CR 과 4 바이트 문자가 든 행도 호출 전체 구역이 그대로 답한다" "$M68/ledger-bytes.md" 4
+m68_call "68: UTF-8 이 아닌 바이트가 든 원장은 종류마다 grep 으로 읽어 같은 답을 낸다" \
+  "$M68/ledger-badutf.md" "$((2 * ${#M68_KINDS[@]}))"
+m68_call "68: 문자 중간에서 잘린 행이 든 원장은 종류마다 grep 으로 읽어 같은 답을 낸다" \
+  "$M68/ledger-cututf.md" "$((2 * ${#M68_KINDS[@]}))"
 m68_call "68: 한 번에 읽을 수 없는 원장은 종류마다 grep 으로 읽어 같은 답을 낸다" \
   "$M68/ledger-rs.md" "$((2 * ${#M68_KINDS[@]}))"
 cp "$M68_L" "$M68/ledger-z.md"
