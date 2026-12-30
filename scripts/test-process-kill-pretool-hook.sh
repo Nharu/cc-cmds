@@ -327,6 +327,46 @@ cmd 'pkill -v -f "$X"';                        denied "4 -v 와 모르는 변수
 cmd 'pkill -f "a[$X"' ST_PGREP_RC=2;           denied "4 넓힌 패턴이 해석되지 않으면 거부된다"
 cmd 'pkill -f "a["' ST_PGREP_RC=2;             quiet "4 글자 그대로인 패턴의 오류는 통과한다"
 
+# The stub `pgrep` answers whatever it is asked, so what `~` became is read from
+# the words of the lookup.
+cmd 'pkill -f ~/dev/app/server.js' HOME=/Users/x ST_PIDS=330; denied "4 따옴표 없는 ~/ 에 보호 대상이 걸리면 거부된다"
+cmd 'APP=~/dev/app; pkill -f "$APP/server.js"' HOME=/Users/x ST_PIDS=330; denied "4 ~/ 를 담은 변수에 보호 대상이 걸리면 거부된다"
+tilde() {  # tilde <command> <the pgrep words> [VAR=value...] — what the lookup reads `~` as
+  local c="$1" w="$2"; shift 2
+  cmd "$c" HOME=/Users/x "$@";                 asked "4 물결표의 조회: $c" "$w"
+}
+tilde 'pkill -f ~/dev/app/server.js'           '<-f><--></Users/x/dev/app/server.js>'
+tilde 'APP=~/dev/app; pkill -f "$APP/server.js"' '<-f><--></Users/x/dev/app/server.js>'
+tilde 'export APP=~/dev/app; pkill -f "$APP"'  '<-f><--></Users/x/dev/app>'
+tilde 'P=~/a:~/b; pkill -f "$P"'               '<-f><--></Users/x/a:/Users/x/b>'
+tilde 'P="q":~/b; pkill -f "$P"'               '<-f><--><q:/Users/x/b>'
+tilde 'HOME=/w; pkill -f ~/x'                  '<-f><--></w/x>'
+tilde "bash -c 'pkill -f ~/x'"                 '<-f><--></Users/x/x>'
+tilde 'kill $(pgrep -f ~/x)'                   '<-f><--></Users/x/x>'
+tilde 'pkill -f ~'                             '<-f><--></Users/x>'
+tilde 'pkill -f ~/"my app"'                    '<-f><--></Users/x/my app>'
+tilde 'pkill -f ~"/x"'                         '<-f><--></Users/x/x>'
+tilde 'pkill -f ~:/x'                          '<-f><--></Users/x:/x>'
+tilde "pkill -f '~/x'"                         '<-f><--><~/x>'
+tilde 'pkill -f "~/x"'                         '<-f><--><~/x>'
+tilde 'pkill -f \~/x'                          '<-f><--><~/x>'
+tilde 'pkill -f ~\ x'                          '<-f><--><~ x>'
+tilde 'pkill -f a~/x'                          '<-f><--><a~/x>'
+tilde 'pkill -f a:~/x'                         '<-f><--><a:~/x>'
+tilde 'pkill -f "a "b=~/x'                     '<-f><--><a b=~/x>'
+tilde 'pkill -f ~bob/srv'                      '<-f><--><.*/srv>'
+tilde 'pkill -f ~$WHO/srv'                     '<-f><--><.*.*/srv>'
+tilde 'pkill -f ~/srv'                         '<-f><--><.*/srv>' HOME=
+tilde 'pkill -F ~/run/x.pid'                   '<-F></Users/x/run/x.pid>'
+tilde "pkill -F '~/x'"                         '<-F><~/x>'
+fixes() {  # fixes <command> <the reordered command> — the advice reaches the same target
+  cmd "$1" HOME=/Users/x;                      says "4 물결표를 지킨 고친 꼴: $1" "$2"
+}
+fixes "pkill -f '~/x' -n"                      "pkill -n -f '~/x'"
+fixes 'pkill -f ~/"my app" -n'                 'pkill -n -f "$HOME/my app"'
+fixes 'pkill -f ~bob/x -n'                     'pkill -n -f ~bob/x'
+fixes 'pkill -f ~bob/"my app" -n'              "pkill -n -f ~bob/'my app'"
+
 # --- 5 calls that are not looked up ----------------------------------------------------------
 for c in 'kill 1234' 'pgrep -f foo' 'pgrep -f foo -u ian' 'pgrep foo; kill -9 $!' 'pgrep foo; kill $$' \
   'pgrep foo; kill "$pid"' 'kill -0 $(pgrep foo)' 'kill -s 0 $(pgrep foo)' 'pgrep foo | xargs echo' \

@@ -1472,10 +1472,11 @@ The reason names up to five of them by kind, pid and program name, and offers
 `kill <pid …>` for this session's own matches when there are any. Matches that
 are this session's own or whose owner cannot be told pass. A variable set in the
 same command, and `USER`, `LOGNAME`, `HOME`, `UID`, `PWD` and `TMPDIR`, are
-replaced by their values. Any other expansion in a pattern is looked up as `.*`,
-an unknown `-u`, `-U`, `-G` or `-t` value is left out of the lookup, and `-n` and
-`-o` are left out with either, so `pkill -u $(id -u)` is judged by every process.
-An unknown value that narrows by `-P`, `-F`, `-g` or `-s` passes.
+replaced by their values; an unquoted `~/` is read as `$HOME/`, and `~user` as an
+unknown value. Any other expansion in a pattern is looked up as `.*`, an unknown
+`-u`, `-U`, `-G` or `-t` value is left out of the lookup, and `-n` and `-o` are
+left out with either, so `pkill -u $(id -u)` is judged by every process. An
+unknown value that narrows by `-P`, `-F`, `-g` or `-s` passes.
 
 The hook never runs `pkill` or `killall`. The environment of other processes
 holds credentials: two variables are picked out of a pipe, and neither the

@@ -167,6 +167,21 @@ function expand(i,   x, y, j, d, t, nm) {
   printf "%s", MD
   return i + 1
 }
+# 1 when a `~` prefix ends before offset k.
+function ends(k) { return k > L || c[k] ~ /[\/: \t\n;&|()<>]/ }
+# Prints what the shell makes of the `~` at offset i, which stands where it may
+# be expanded, and returns the offset after it. `$HOME` is replaced later, so an
+# assignment in the command counts. A login name, `~+`, `~-` and a `~` before an
+# expansion cannot be told. zsh, unlike bash, expands it before a quoted `/` too.
+function tilde(i,   j) {
+  if (c[i + 1] == "$" || c[i + 1] == "`") { keep("~", "", ""); return i + 1 }
+  for (j = i + 1; j <= L && (c[j] == "\"" || c[j] == "\\" || c[j] == SQ); j++) ;
+  if (ends(i + 1) || c[j] == "/") { printf "$HOME"; return i + 1 }
+  for (j = i + 1; j <= L && c[j] ~ /[A-Za-z0-9_.+-]/; j++) ;
+  if (j > i + 1 && ends(j)) { keep(text(i, j - 1), "", ""); return j }
+  printf "~"
+  return i + 1
+}
 { s = s (NR > 1 ? "\n" : "") $0 }
 END {
   SQ = "\047"; MD = "\016"; MB = "\017"; MS = "\020"; RS1 = "\036"; FS1 = "\035"
@@ -180,6 +195,9 @@ END {
       else if (x == "`") x = MB
       printf "%s", x; i++; continue
     }
+    # w0 is where the word starts, as 1 inside the value of an assignment, and tp
+    # the offset in such a value where a `~` is expanded: its start and after a `:`.
+    if (q == "" && start) { w0 = i; eq = 0; as = 0 }
     if (x == "\\") {
       if (y == "$") printf "%s", MD
       else if (y == "`") printf "%s", MB
@@ -211,6 +229,12 @@ END {
     }
     if (x == "$" && y == "\"") { i++; start = 0; continue }
     if (x == "$" || x == "`") { i = expand(i); start = 0; continue }
+    if (x == "~" && (start || i == tp)) { i = tilde(i); start = 0; continue }
+    if (x == "=" && !eq) {
+      eq = 1
+      if (text(w0, i - 1) ~ /^[A-Za-z_][A-Za-z0-9_]*[+]?$/) { as = 1; tp = i + 1 }
+    }
+    if (x == ":" && as) tp = i + 1
     if (x == SQ) q = "s"
     if (x == "\"") q = "d"
     if (x == "#" && start) {
@@ -293,9 +317,27 @@ pk_unmark() {
 }
 
 # Sets PK_OUT to word $1 quoted for a command line: double quotes around what
-# the shell expands, single quotes around any other word that needs them.
+# the shell expands, single quotes around any other word that needs them. A `~`
+# prefix the shell expands stays outside them with the `/` after it.
 pk_quote() {
   local w=$1 c out=""
+  case "$w" in
+    "$PK_MS"*)
+      c=${w#"$PK_MS"}
+      out=${PK_SUBR[${c%%"$PK_MS"*}]}
+      case "$out" in
+        '~'*)
+          w=${c#*"$PK_MS"}
+          case "$w" in [/:]*) out=$out${w:0:1}; w=${w:1} ;; esac
+          PK_OUT=""
+          [ -z "$w" ] || pk_quote "$w"
+          PK_OUT=$out$PK_OUT
+          return 0
+          ;;
+      esac
+      out=""
+      ;;
+  esac
   case "$w" in
     *'$'*|*"$PK_MS"*)
       while [ -n "$w" ]; do
@@ -315,7 +357,7 @@ pk_quote() {
   esac
   pk_unmark "$w"
   case "$PK_OUT" in
-    ''|*[!A-Za-z0-9_./:=@%+,~-]*)
+    ''|*[!A-Za-z0-9_./:=@%+,-]*)
       w=$PK_OUT
       while [ -n "$w" ]; do
         c=${w:0:1}
@@ -968,7 +1010,6 @@ pk_query() {
       -P|-F|-g|-s|--parent|--pidfile|--pgroup|--session|--ns|--cgroup|--env)
         case "$v" in
           *"$PK_UNK"*) [ "$inverse" = 1 ] || { PK_STOP=narrow; continue; } ;;
-          '~/'*) v=${HOME:-}/${v#'~/'} ;;
         esac
         q+=("$l")
         case "$l:$PK_VALS" in --*) q+=("$v") ;; -s:*s*|-[PFg]:*) q+=("$v") ;; esac
