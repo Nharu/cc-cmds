@@ -17016,14 +17016,17 @@ driver_workflow_on_push() {
   # driver_workflow_on_push <branch> — whether a push to a pull request's branch
   # may start the workflow file on stdin: `안함` only when its `on` proves it
   # does not, `가능` otherwise, any shape this reader does not know included. A
-  # push starts `pull_request` and `pull_request_target` unless their `types`
-  # leave out `synchronize`, and `push` unless it names tags alone or literal
-  # `branches` without this one. The top-level `on` is found the way the gate's
-  # `gate_label_ack_types` finds it.
+  # push starts `pull_request` unless its `types` leave out `synchronize`, and
+  # `push` unless it names tags alone or literal `branches` without this one.
+  # `pull_request_target` is never proved: GitHub reads it from the base side and
+  # not from the pushed tree. Nor are `deployment` and `deployment_status`: a
+  # service that deploys the push reports them on the same commit later. The
+  # top-level `on` is found the way the gate's `gate_label_ack_types` finds it.
   LC_ALL=C awk -v q="'" -v br="$1" '
     function unq(s) { gsub(/"/, "", s); gsub(q, "", s); return s }
     function trimc(s) { sub(/[ \t]+#.*$/, "", s); sub(/^#.*$/, "", s); sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
-    function event(s) { return s == "push" || s == "pull_request" || s == "pull_request_target" }
+    function open(s) { return s == "pull_request_target" || s == "deployment" || s == "deployment_status" }
+    function event(s) { return s == "push" || s == "pull_request" || open(s) }
     function say(s) { print s; exit }
     # the list under the key on line i, into V; its length, 0 when not readable
     function list(i,   s, m, w, j, c) {
@@ -17083,6 +17086,7 @@ driver_workflow_on_push() {
         k = s; sub(/[ \t]*:.*$/, "", k); k = unq(k)
         if (k !~ /^[A-Za-z_]+$/) say("가능")
         if (!event(k)) continue
+        if (open(k)) say("가능")
         sub(/^[^:]*:/, "", s)
         if (trimc(s) != "") say("가능")
         cmin = ""; ti = 0; bi = 0; tag = 0
