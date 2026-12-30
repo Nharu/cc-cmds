@@ -2807,7 +2807,11 @@ done <<'EOF'
 이관 수정본의 발견|visual-publish-unattended/SKILL.md|A name ending `.review` is a review record, never a copy
 이관 수정본의 발견|visual-publish-unattended/SKILL.md|When sub-step 2 published a regeneration copy, whichever invocation wrote it, the same write takes the revision's result from the review record beside that copy
 이관 수정본의 발견|visual-publish-unattended/SKILL.md|and it replaces this screen's lines of `### 남은 완성도 발견` with the record's
-이관 수정본의 발견|visual-publish-unattended/SKILL.md|When the record is missing or cannot be read, leave all of these lines as they stand and name the screen in the terminal message.
+이관 수정본의 발견|visual-publish-unattended/SKILL.md|「화면 <id> 의 남은 완성도 발견을 갱신하지 못했습니다 — 보이는 발견은 앞선 버전의 것입니다」
+이관 수정본의 발견|visual-publish-unattended/SKILL.md|a record with no copy of its name beside it, or whose `**사본 sha256**` is not that copy's, was cut off between the two writes and is not read
+이관 수정본의 발견|visual-publish-unattended/SKILL.md|or the one line `그대로` when there is no such record
+이관 수정본의 발견|visual-publish-unattended/SKILL.md|in the latest record of every other screen whose copy is not published yet, and leaves the rest of that record byte for byte
+검토 렌더 쓰기|visual/references/sidecar.md|국면이 시작할 때 값이 `불가(환경)` 이었고 그 국면이 사이드카의 화면을 모두 검토하지는 않았으면 `불가(환경)` 으로 둔다
 이관 수정본의 발견|visual-publish-unattended/SKILL.md|remove every regeneration copy of that screen, of any serial, and every review record of it
 이관 수정본의 발견|visual/references/sidecar.md|수정본을 발행한 화면에서는 `**검토**`·`**검토 렌더**`·`**다듬기**`·`**레퍼런스 입력**` 줄과 그 화면의 `### 남은 완성도 발견` 줄도 같은 쓰기에서 바뀐다
 EOF
