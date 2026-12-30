@@ -981,6 +981,19 @@ hq_sig_free() {
   [ -z "$HQ_KEPT" ] || hq_on_wait_signal "$HQ_KEPT"
 }
 
+# Pauses for HQ_POLL seconds on the pipe of hq_pipe_open. A trap that runs inside
+# `read -t` is cut short when the time runs out, and its `exit` is lost, so a
+# signal is only kept here, as between hq_sig_hold and hq_sig_free. It also writes
+# a line to the pipe: the read ends at once, and so does the wait.
+hq_pause() {
+  HQ_KEPT=""
+  trap 'HQ_KEPT=${HQ_KEPT:-2}; echo >&"$HQ_PIPE_FD"' INT
+  trap 'HQ_KEPT=${HQ_KEPT:-15}; echo >&"$HQ_PIPE_FD"' TERM
+  trap 'HQ_KEPT=${HQ_KEPT:-1}; echo >&"$HQ_PIPE_FD"' HUP
+  read -r -t "$HQ_POLL" -u "$HQ_PIPE_FD" _ || true
+  hq_sig_free
+}
+
 # Removes the spot records, tickets and leases whose owners are gone, judged and
 # written down at time $1, each with a `거둔 표` line in bypass.log, and a ticket
 # or a spot record with its start record too: one line for both when a request
@@ -2194,7 +2207,7 @@ hq_wait() {
     fi
     hq_poll
     case "$HQ_PIPE_FD:$HQ_POLL" in
-      [3-9]:[1-9]|[3-9]:[1-9][0-9]) read -r -t "$HQ_POLL" -u "$HQ_PIPE_FD" _ || true ;;
+      [3-9]:[1-9]|[3-9]:[1-9][0-9]) hq_pause ;;
       *) sleep "$HQ_POLL" ;;
     esac
   done

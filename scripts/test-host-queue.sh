@@ -3549,11 +3549,51 @@ for how in TERM KILL; do
   set_now 1000201
   ev w8 --weight 2 -- echo in
   t0=$(ms)
-  if [[ "$how" == KILL ]]; then kill9 "$x1"; else kill -TERM "$x1"; wait "$x1" 2>/dev/null; fi
+  if [[ "$how" == KILL ]]; then kill9 "$x1"; else kill -TERM "$x1"; fi
   ev_in "an earlier waiter that ends by $how lets the next one in" "$bg" w8
   drop "$h1"
   drop "$h2"
 done
+
+# The ticket takes longer to remove than the pause lasts, so the time of the pause
+# runs out while the engine is ending. /bin/bash, which on macOS is the 3.2 that
+# cuts a trap short then, runs the engine.
+evslow="$work/evslow"
+mkdir -p "$evslow"
+ln -s /bin/bash "$evslow/bash"
+printf '#!/bin/bash\ncase "$1" in */tickets/*) /bin/sleep 2 ;; esac\nexec %s "$@"\n' "$(type -P mv)" > "$evslow/mv"
+chmod +x "$evslow/mv"
+# ev_end <signal> <ceiling>: sends it to the waiting engine; sets rc to the exit
+# code, `-` when the engine is still there at the ceiling.
+ev_end() {
+  kill "-$1" "$bg"
+  if CC_TEST_WAIT_CEILING=$2 wait_until gone "$bg"; then
+    wait "$bg" 2>/dev/null
+    rc=$?
+  else
+    rc=-
+    kill -KILL "$bg" 2>/dev/null
+  fi
+}
+for how in TERM:143 HUP:129; do
+  two_held 4 2 2
+  EV_BIN="$evslow:$evbin" ev w19 --weight 1 -- echo in
+  sleep 0.5
+  ev_end "${how%:*}" 120
+  same "wait: ${how%:*} in a pause ends the engine for good" "$rc/$(tickets)/$(cat "$work/w19.out")" "${how#*:}/0/"
+  drop "$h1"
+  drop "$h2"
+done
+
+# A caller may send KILL soon after TERM, so the end does not wait for the pause to
+# run out: this one lasts 99 seconds.
+two_held 4 2 2
+EV_POLL=99 EV_BIN="$evslow:$evbin" ev w20 --weight 1 -- echo in
+sleep 0.5
+ev_end TERM 40
+same "wait: TERM ends a long pause at once" "$rc/$(tickets)/$(cat "$work/w20.out")" "143/0/"
+drop "$h1"
+drop "$h2"
 
 two_held 8 4 2
 ev w9 --weight 4 -- sh -c "echo 1 >> '$work/ev-order'; echo in"
