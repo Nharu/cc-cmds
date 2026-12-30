@@ -2365,10 +2365,16 @@ sfleet u1 >/dev/null 2>"$WORK/idle-seat-1.err"
 check "이른 종료: 좌석이 기동해 아직 도는 후속의 표시는 다른 레이블이 고치지 않는다" \
   "$(s_rec SI3 기동):$(grep -c '할 일이 없다' "$WORK/idle-seat-1.err" || true)" "대기:0"
 : > "$WORK/xdg/cc-cmds/run/SIN3/done"
-: > "$PACE/successor.off"
-sfleet u1 >/dev/null 2>&1
-check "이른 종료: successor.off 면 끝난 후속의 표시도 고치지 않는다" "$(s_rec SI3 기동)" "대기"
-rm -f "$PACE/successor.off"
+# The switch alone would leave nothing to do, so a repair record waits beside it
+# and the tick goes on past the first look, on the lane that is never eligible.
+inv_write; : > "$PACE/successor.off"
+set_backlog "$(backlog_record mr-s '.kind = "master-repair" | .event_id = "abcdef012345" | .slug = "o/n" | .base = "master"')"
+check "이른 종료: successor.off 면 끝난 후속의 표시도 고치지 않는다" "$(idle_got idle-seat-off):$(s_rec SI3 기동)" "0/1:대기"
+rm -f "$PACE/successor.off"; : > "$PACE/backlog.jsonl"
+inv_write '.accounts[0].interactive_lending = "auto"'
+# The source's base may be gone by then; the mark needs nothing of it.
+jq --arg b "$WORK/gone-base" '.["베이스"] = $b' "$PACE/successor/SI3/record.json" > "$WORK/si3.json" \
+  && mv "$WORK/si3.json" "$PACE/successor/SI3/record.json"
 sfleet u1 >/dev/null 2>"$WORK/idle-seat-2.err"
 check "이른 종료: 좌석이 기동해 끝난 후속은 다른 레이블의 한 틱이 기동으로 표시하고 그 틱이 일찍 끝난다" \
   "$(s_rec SI3 기동):$(grep -c '할 일이 없다' "$WORK/idle-seat-2.err" || true):$(q_shifts):$(ls "$PACE/reentry" | count_lines /dev/stdin)" "예:1::0"

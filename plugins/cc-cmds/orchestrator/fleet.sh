@@ -202,7 +202,8 @@
 #   successor/<id>/        the follow-up judgment records; `successor.sh` is
 #                          their only writer, and the dispatch tick reads them
 #   successor.off          present: the tick neither scans for nor judges nor
-#                          starts follow-up runs
+#                          starts follow-up runs, nor marks one a seat started
+#                          as started
 #   successor-scan.log     the follow-up helper's log lines from the tick
 #   close.off              present, even empty: the closing job does nothing;
 #                          remove it to switch the job on again
@@ -2928,12 +2929,13 @@ fleet_successor_settle() {
   # and the label that owns the source may never be eligible. A follow-up with an
   # open queue record is the queue's. The mark is made under the follow-up run's
   # re-entry lock, as every start is, and `successor.sh started` reads the
-  # record again under the claim. rc 0 when a record was moved.
+  # record again under the claim. It runs from the home directory: the mark needs
+  # nothing of the source's base, which may be gone. rc 0 when a record was moved.
   local lane="$1" rows src st first up who sess tries succ base rd lk rc did=1
   ! fleet_successor_off || return 1
   rows=$(fleet_successor_rows start) || return 1
   while IFS=$'\037' read -r src st first up who sess tries succ base; do
-    [ "$up" = "대기" ] && [ -n "$succ" ] && [ -n "$base" ] || continue
+    [ "$up" = "대기" ] && [ -n "$succ" ] || continue
     rd="${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/run/$succ"
     [ -e "$rd/done" ] && [ -f "$rd/seat-call" ] && [ ! -e "$rd/host-started" ] || continue
     fleet_successor_current "$src" "$succ" || continue
@@ -2942,7 +2944,7 @@ fleet_successor_settle() {
     lk="$(fleet_reentry_dir)/$succ.lock"
     fleet_reentry_lock "$lk" || continue
     rc=0
-    fleet_successor_cmd "$base" started --source "$src" --successor "$succ" --actor 호스트 >/dev/null 2>&1 || rc=$?
+    fleet_successor_cmd "${HOME:-/tmp}" started --source "$src" --successor "$succ" --actor 호스트 >/dev/null 2>&1 || rc=$?
     fleet_reentry_unlock "$lk"
     fleet_log "후속 $lane: $src 의 후속 $succ 는 좌석이 기동해 이미 끝났다 — 기동 표시만 한다 (rc=$rc)"
     [ "$rc" != 0 ] || did=0
