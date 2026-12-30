@@ -22,6 +22,10 @@
 #   app        a loopback server is started, the browser fetches index.html
 #              from it under the same closed proxy and no bypass list, and the
 #              port is closed afterwards (lsof)
+#   narrow width  below 500 wide, `ref` and `app` open a wrapper page whose one
+#              iframe holds the original URL at the requested width and height,
+#              and the wrapper is gone afterwards, a timeout included; at 500
+#              both open the original URL directly
 #   url        a public address is opened without the closed proxy; an address
 #              that is not http(s), carries user information, has no host or
 #              holds a character a URL may not hold is a usage error that does
@@ -40,6 +44,11 @@
 #              first and white for the second; and a screen that paints itself
 #              green only at a viewport width of 390 comes out green at 390x300
 #              through `ref` and, served from the loopback, through `app`
+#   real narrow render  with the real Chrome: a page taller than the capture,
+#              with a bar on its right edge, a band that a `max-width: 450px`
+#              query recolours and a bar fixed to the viewport's bottom, is laid
+#              out at 390 wide by `ref` (900 and 2400 high) and by `app`; at 500
+#              wide the right edge and the bottom are in the image too
 #   font render  a repository font whose `가` is a full square, carried by
 #              `visual-fonts.py fetch` and `place`: the screen is clean for
 #              `scan --tokens` and the letter paints every pixel looked at; the
@@ -97,6 +106,13 @@ for a in "$@"; do
   case "$a" in --screenshot=*) png=${a#--screenshot=} ;; esac
   url=$a
 done
+# The helper removes its wrapper page when it ends, so keep a copy of it.
+case "$url" in
+  file://*/visual-capture-frame.*)
+    python3 -I -c 'import shutil, sys, urllib.parse as p
+shutil.copyfile(p.unquote(sys.argv[1][len("file://"):]), sys.argv[2])' "$url" "$log.frame"
+    ;;
+esac
 case "${FAKE_CHROME_MODE:-ok}" in
   # Never ends by itself before this suite's shell is gone: only the helper's
   # time limit can end it.
@@ -202,6 +218,59 @@ else
   [ -n "$port" ] && pass "app: 끝나면 서버를 내린다 (포트 ${port} 닫힘)" || fail "app 출력에 포트가 없다"
 fi
 
+# --- narrow width -------------------------------------------------------------
+# The helper's temporary directory is one of this suite's own, so a wrapper left
+# behind is seen, and its name needs encoding like a screen's path does.
+NTMP="$T/tmp #한"
+mkdir -p "$NTMP"
+ncap() { # <mode> <args...> — cap with TMPDIR at $NTMP and no earlier wrapper copy
+  rm -f "$LOG.frame"
+  local TMPDIR="$NTMP"
+  export TMPDIR
+  cap "$@"
+}
+frame() { # the kept wrapper's iframes, one `<src> <width> <height>` line each
+  [ -f "$LOG.frame" ] || { echo '감싸는 HTML 을 열지 않았다'; return 0; }
+  python3 -I -c 'import html.parser, sys
+class P(html.parser.HTMLParser):
+    def handle_starttag(self, tag, attrs):
+        if tag == "iframe":
+            d = dict(attrs)
+            print(d.get("src"), d.get("width"), d.get("height"))
+P().feed(open(sys.argv[1], encoding="utf-8").read())' "$LOG.frame"
+}
+no_frame_left() { # <label>
+  local left
+  left=$(find "$NTMP" -name 'visual-capture-frame.*')
+  [ -z "$left" ] && pass "$1: 감싸는 HTML 이 남지 않는다" || fail "$1: 감싸는 HTML 이 남았다: ${left}"
+}
+opened() { sed -nE 's/^arg=((file|http):.*)$/\1/p' "$LOG"; }
+
+screen_url=$(file_url "$T/site/screen.html")
+ncap ok ref "$T/site/screen.html" --out "$T/out" --size 499x700
+[ "$RC" = 0 ] && [ "$(cat "$T/cap.out")" = "찍음 $T/out/ref.png" ] && pass "narrow ref: 출력 문면은 넓은 폭과 같다" || fail "narrow ref = ${RC} $(cat "$T/cap.out")"
+[ "$(frame)" = "${screen_url} 499 700" ] && pass "narrow ref: iframe 하나가 원래 주소를 요청한 폭과 높이로 연다" || fail "narrow ref iframe = $(frame)"
+# Without it the real Chrome leaves the image's bottom white in some runs only,
+# so the real narrow render below cannot be relied on to catch its loss.
+grep -qE 'iframe \{[^}]*will-change: transform' "$LOG.frame" && pass "narrow ref: iframe 을 뷰포트 밖까지 미리 그리게 한다" || fail "narrow ref: 감싸는 HTML 의 iframe 에 will-change:transform 이 없다"
+grep -qxF 'arg=--window-size=499,700' "$LOG" && pass "narrow ref: --window-size 는 요청한 크기 그대로" || fail "narrow ref --window-size = $(grep -- '--window-size' "$LOG")"
+no_frame_left "narrow ref"
+
+ncap ok app --root "$T/site" --out "$T/out" --size 499x700 --timeout 20
+port=$(sed -nE 's/^서버 127\.0\.0\.1:([0-9]+)$/\1/p' "$T/cap.out")
+[ "$RC" = 0 ] && [ -n "$port" ] && [ "$(frame)" = "http://127.0.0.1:${port}/index.html 499 700" ] \
+  && pass "narrow app: iframe 하나가 루프백 주소를 요청한 폭과 높이로 연다" || fail "narrow app = ${RC} $(cat "$T/cap.out") iframe = $(frame)"
+no_frame_left "narrow app"
+
+ncap hang ref "$T/site/screen.html" --out "$T/out" --size 499x700 --timeout 1
+[ "$RC" = 1 ] && [ "$(frame)" = "${screen_url} 499 700" ] && pass "narrow timeout: 감싸는 HTML 을 연 채 제한 시간에 멈춘다" || fail "narrow timeout = ${RC} iframe = $(frame)"
+no_frame_left "narrow timeout"
+
+ncap ok ref "$T/site/screen.html" --out "$T/out" --size 500x700
+[ "$RC" = 0 ] && [ "$(opened)" = "$screen_url" ] && pass "폭 500 ref: 원래 주소를 바로 연다" || fail "폭 500 ref = ${RC} URL = $(opened)"
+ncap ok app --root "$T/site" --out "$T/out" --size 500x700 --timeout 20
+port=$(sed -nE 's/^서버 127\.0\.0\.1:([0-9]+)$/\1/p' "$T/cap.out")
+[ "$RC" = 0 ] && [ -n "$port" ] && [ "$(opened)" = "http://127.0.0.1:${port}/index.html" ] && pass "폭 500 app: 원래 주소를 바로 연다" || fail "폭 500 app = ${RC} URL = $(opened)"
 # --- url ----------------------------------------------------------------------
 # The browser is always the fake one: no case here reaches outside. A run's
 # CC_PIPELINE_RUN_ID may be inherited, so the cases that expect a capture drop it.
@@ -399,6 +468,45 @@ cp "$T/real/narrow.html" "$T/real/app/index.html"
 real_pixel "$T/real/app" narrow-app.png 390x300
 [ "$PX" = '#00ff00' ] && pass "real render: app 도 폭 390 은 390 으로 배치된다" || fail "real render: app 폭 390 화면 화소 = ${PX} (기대 #00ff00)"
 
+# --- real narrow render -------------------------------------------------------
+# Chrome lays a window narrower than 500 out at 500 and crops the image, so a
+# page captured that way loses its right edge and reads the wrong media query.
+# The page is taller than every capture: a scrollbar would move the right edge.
+mkdir -p "$T/narrow"
+cat > "$T/narrow/index.html" <<'HTML'
+<!doctype html><meta charset="utf-8"><style>
+html, body { margin: 0; }
+body { position: relative; height: 3000px; }
+#edge { position: absolute; top: 0; right: 0; width: 20px; height: 40px; background: #ff0000; }
+#band { position: absolute; top: 50px; left: 0; width: 100px; height: 40px; background: #00ff00; }
+@media (max-width: 450px) { #band { background: #ff00ff; } }
+#foot { position: fixed; bottom: 0; left: 0; width: 100px; height: 20px; background: #0000ff; }
+</style><div id="edge"></div><div id="band"></div><div id="foot"></div>
+HTML
+# narrow_pixels <label> <x of the last column> <y of the last row> <band colour> <capture args...>
+narrow_pixels() {
+  local label=$1 last=$2 bottom=$3 band=$4 png rc=0 got
+  shift 4
+  png="$T/real-out/$1.png"
+  rm -f "$png"
+  bash "$CAPTURE" "$@" --out "$T/real-out" --timeout 60 > "$T/real/cap.out" 2>&1 || rc=$?
+  if [ "$rc" != 0 ]; then
+    fail "${label}: 캡처 실패 ${rc}: $(cat "$T/real/cap.out")"
+    return 0
+  fi
+  got=$(python3 -I "$T/pixel.py" "$png" "$last" 10 2>&1 || true)
+  [ "$got" = '#ff0000' ] && pass "${label}: 오른쪽 끝 요소가 이미지의 오른쪽 끝에 있다" || fail "${label}: 오른쪽 끝 화소 = ${got} (기대 #ff0000)"
+  got=$(python3 -I "$T/pixel.py" "$png" 0 60 2>&1 || true)
+  [ "$got" = "$band" ] && pass "${label}: 미디어 쿼리가 요청한 폭으로 갈린다 (${band})" || fail "${label}: 띠 화소 = ${got} (기대 ${band})"
+  got=$(python3 -I "$T/pixel.py" "$png" 0 "$bottom" 2>&1 || true)
+  [ "$got" = '#0000ff' ] && pass "${label}: 아래에 고정한 요소가 이미지의 마지막 행에 있다" || fail "${label}: 마지막 행 화소 = ${got} (기대 #0000ff)"
+}
+narrow_pixels "real narrow ref 390x900" 389 899 '#ff00ff' ref "$T/narrow/index.html" --size 390x900
+narrow_pixels "real narrow ref 390x2400" 389 2399 '#ff00ff' ref "$T/narrow/index.html" --size 390x2400
+narrow_pixels "real narrow app 390x900" 389 899 '#ff00ff' app --root "$T/narrow" --size 390x900
+narrow_pixels "real ref 500x900" 499 899 '#00ff00' ref "$T/narrow/index.html" --size 500x900
+
+# --- font render --------------------------------------------------------------
 # A carried font. The fixture is a woff2 whose only letter, `가`, is a square
 # that fills the whole em. The subsetting tools fail here, so the repository
 # font is carried as it is; the placed screen must pass the scan, and at 300px
