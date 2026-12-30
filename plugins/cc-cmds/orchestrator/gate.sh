@@ -8305,7 +8305,7 @@ surface_of_argv0() {
   case "$cmd" in
     clickup-create.py|clickup-relate.py|base-split.py|similar-items.py|doc-tidy.py|lead-read-set.sh|external-state.py)
       gate_own_helper "$1" || { printf '등급 미상'; return 0; } ;;
-    visual-config.sh|visual-check.sh|visual-capture.sh|visual-tokens.py)
+    visual-config.sh|visual-check.sh|visual-capture.sh|visual-tokens.py|visual-asset.sh|visual-fonts.py)
       gate_own_helper "$1" || { printf '등급 미상'; return 0; } ;;
     # The stage rules helper is reached by its path only. A bare name is
     # whatever the act's PATH puts first, and nothing tells the person who runs
@@ -8510,7 +8510,7 @@ surface_of_argv0() {
         status) printf '읽기' ;;
         *)      printf '등급 미상' ;;
       esac ;;
-    # The four visual helpers, graded by their subcommand. `visual-config.sh
+    # The six visual helpers, graded by their subcommand. `visual-config.sh
     # snapshot` reads the run's copy of the visual settings, `lane` reads the
     # pinned lane from the host file and `allowed` the allow list. `account`
     # logs the publishing account in the host file and `record` writes the
@@ -8544,9 +8544,17 @@ surface_of_argv0() {
     # the tree, and `app` serves the build on a loopback port it takes down itself.
     # `visual-tokens.py` `build`, `report` and `verify` read the two token files
     # (and the read-back file) and print; `takeback` writes its candidate
-    # `tokens.css` and `tokens.md` into the `--out` directory the publish stage
-    # keeps under the run directory, so it is declared `런로컬`, whose cell
-    # opens `트리밖쓰기`. It never writes a repository file.
+    # `tokens.css` and `tokens.md`, with the font files beside them, into the
+    # `--out` directory the publish stage keeps under the run directory, so it
+    # is declared `런로컬`, whose cell opens `트리밖쓰기`. It never writes a
+    # repository file.
+    # `visual-fonts.py` `css`, `choices` and `report` read the design system
+    # directory and print. `fetch` downloads from its own fixed list of font
+    # addresses into that directory, `place` fills the font block of one
+    # screen, and `original` writes the unsubset fonts into an output
+    # directory; all three are declared `런로컬`. `visual-asset.sh collapse`
+    # writes the copy of a screen a model reads, without its asset and font
+    # bytes. The other subcommands of `visual-asset.sh` have no grade.
     visual-config.sh)
       case "${1:-}" in
         snapshot|lane|allowed) printf '읽기' ;;
@@ -8603,6 +8611,17 @@ surface_of_argv0() {
         build|report|verify) printf '읽기' ;;
         takeback)            printf '트리밖쓰기' ;;
         *)                   printf '등급 미상' ;;
+      esac ;;
+    visual-fonts.py)
+      case "${1:-}" in
+        css|choices|report)   printf '읽기' ;;
+        fetch|place|original) printf '트리밖쓰기' ;;
+        *)                    printf '등급 미상' ;;
+      esac ;;
+    visual-asset.sh)
+      case "${1:-}" in
+        collapse) printf '트리밖쓰기' ;;
+        *)        printf '등급 미상' ;;
       esac ;;
     # A HEADLESS CHROME SCREENSHOT, AND NOTHING ELSE CHROME DOES. Rendering a
     # local page to an image file is how an unattended review compares a screen,
@@ -45648,10 +45667,19 @@ gate_physical_path() {
 }
 
 gate_own_visual_helper() {
-  # gate_own_visual_helper <argv0> — 0 when argv0 is one of the four visual
+  # gate_own_visual_helper <argv0> — 0 when argv0 is one of the six visual
   # helpers beside this gate (`gate_own_helper`).
   case "${1##*/}" in
-    visual-config.sh|visual-check.sh|visual-capture.sh|visual-tokens.py) gate_own_helper "$1" ;;
+    visual-config.sh|visual-check.sh|visual-capture.sh|visual-tokens.py|visual-asset.sh|visual-fonts.py) gate_own_helper "$1" ;;
+    *) return 1 ;;
+  esac
+}
+
+gate_own_visual_asset_act() {
+  # gate_own_visual_asset_act <argv...> — 0 when argv is `fetch`, `render` or
+  # `place` of the `visual-asset.sh` beside this gate, called directly.
+  case "${1##*/}:${2:-}" in
+    visual-asset.sh:fetch|visual-asset.sh:render|visual-asset.sh:place) gate_own_helper "$1" ;;
     *) return 1 ;;
   esac
 }
@@ -45669,7 +45697,7 @@ gate_argv_visual_helper() {
   [ -n "$w" ] || return 0
   shift
   case "${w##*/}" in
-    visual-config.sh|visual-check.sh|visual-capture.sh|visual-tokens.py) printf '%s' "$w" ;;
+    visual-config.sh|visual-check.sh|visual-capture.sh|visual-tokens.py|visual-asset.sh|visual-fonts.py) printf '%s' "$w" ;;
     env) gate_unwrap_env gate_argv_visual_helper '' '' "$@" ;;
     timeout|nice|nohup|stdbuf) gate_unwrap_wrapper "${w##*/}" gate_argv_visual_helper '' '' "$@" ;;
     time) gate_unwrap_time gate_argv_visual_helper '' '' "$@" ;;
@@ -66442,8 +66470,17 @@ gate_act_cell_front() {
     # `append` no person approved. A launcher the table has no row for
     # (`xargs`, `sudo`) or one it delegates past its own operands (`find -exec`)
     # names the helper further in, which the word scan reads.
-    { [ -n "$(gate_argv_visual_helper "$@")" ] || gate_argv_visual_helper_write "$@"; } \
-      || GATE_UNKNOWN_DECLARED=1
+    #
+    # THE ONE EXCEPTION is `fetch`, `render` and `place` of the gate's own
+    # `visual-asset.sh`. The table has no grade for them, and the lead of the
+    # unattended visual stage has to run them to fetch and place the assets it
+    # generated, so its declaration goes to the disposition evaluator like any
+    # ungraded tool's. Another copy, a launcher in front of it and an unknown
+    # subcommand are refused as above.
+    if gate_own_visual_asset_act "$@" \
+      || ! { [ -n "$(gate_argv_visual_helper "$@")" ] || gate_argv_visual_helper_write "$@"; }; then
+      GATE_UNKNOWN_DECLARED=1
+    fi
   fi
   if [ "${GATE_OPAQUE:-0}" = "1" ] && [ "$graded" != "등급 미상" ] && gate_argv_visual_helper_write "$@"; then
     # AN INTERPRETER RUNNING A VISUAL HELPER'S WRITING SUBCOMMAND. `bash <copy>
