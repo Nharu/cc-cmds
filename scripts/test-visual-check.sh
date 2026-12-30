@@ -563,7 +563,7 @@ token-undefined $T/fb.html:9 .c { color: var(--nope); }
 serif-display $T/fb.html:11 </head><body><p style="font-family: serif">가</p></body></html>
 EOF
 [ "$rc" = 1 ] && cmp -s "$T/fb.out" "$T/fb.want" && pass "fonts: 글꼴이 없는 화면의 출력은 정해 둔 바이트 그대로다" \
-  || fail "fonts: 글꼴 없는 화면 = ${rc} $(diff "$T/fb.want" "$T/fb.out" | head -n 5)"
+  || fail "fonts: 글꼴 없는 화면 = ${rc} $(diff "$T/fb.want" "$T/fb.out" | sed -n '1,5p')"
 
 # A design system that carries one font file and chose a serif and a mono family.
 mkdir -p "$T/fs/fonts"
