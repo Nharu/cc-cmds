@@ -35,8 +35,10 @@
 #                 sha256 differ is exit 1 and unwritten, and a missing asset
 #                 file is exit 1
 #   collapse      every region folds back into its marker line, the collapse
-#                 of a placed screen equals the screen before place, and an
-#                 unpaired region is exit 1
+#                 of a placed screen equals the screen before place, an
+#                 unpaired region is exit 1, a font block keeps its opening and
+#                 closing line and loses what is between, and an opening line
+#                 with no closing line loses nothing
 #
 # Usage:
 #   bash scripts/test-visual-asset.sh
@@ -313,6 +315,27 @@ if [ "$rc" = 1 ] && [[ "$out" == "접기 실패 — "* ]] && [ ! -e "$T/open.out
 else
   fail "collapse 짝 없음 — 종료 ${rc}, 출력 「${out}」"
 fi
+# with_fonts <screen> <body line>... — the screen with a font block after line 1
+with_fonts() {
+  local src=$1
+  shift
+  sed -n 1p "$src"
+  echo '  <style data-cc-fonts>'
+  [ $# -eq 0 ] || printf '%s\n' "$@"
+  echo '</style>'
+  sed '1d' "$src"
+}
+with_fonts "$T/placed.html" '@font-face{src:url(data:font/woff2;base64,d09GMgFONT)}' '@font-face{src:url(data:font/woff2;base64,d09GMgTWO)}' > "$T/font.html"
+with_fonts "$T/before.html" > "$T/font.want"
+rc=0; bash "$ASSET" collapse "$T/font.html" "$T/font.out" > "$T/collapse.out" 2>&1 || rc=$?
+if [ "$rc" = 0 ] && cmp -s "$T/font.out" "$T/font.want"; then
+  pass "collapse 글꼴 블록은 여는 줄과 닫는 줄만 남기고 자산 영역도 접는다"
+else
+  fail "collapse 글꼴 블록 — 종료 ${rc}: $(cat "$T/collapse.out")"
+fi
+printf '%s\n' '<html><head>' '<style data-cc-fonts>' '@font-face{}</style>' '<p>x</p>' > "$T/font-open.html"
+rc=0; bash "$ASSET" collapse "$T/font-open.html" "$T/font-open.out" > "$T/collapse.out" 2>&1 || rc=$?
+[ "$rc" = 0 ] && cmp -s "$T/font-open.out" "$T/font-open.html" && pass "collapse 닫는 줄이 없는 여는 줄은 건드리지 않는다" || fail "collapse 닫히지 않은 글꼴 블록 — 종료 ${rc}"
 
 # --- usage --------------------------------------------------------------------
 rc=0; bash "$ASSET" nope > /dev/null 2>&1 || rc=$?
