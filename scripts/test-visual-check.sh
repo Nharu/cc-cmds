@@ -811,8 +811,10 @@ esac
 got=$(halt_question '')
 case "$got" in
   *'https://example.com/canvas'*) fail "halt-question.sh: 필드 줄 꼴 뒤가 남아 위 사례가 잘림을 가리지 못한다: $got" ;;
-  *) pass "halt-question.sh: 필드 줄 꼴은 질문을 끝낸다" ;;
+  '화면을 승인할지 고르세요.'*) pass "halt-question.sh: 필드 줄 꼴은 질문을 끝낸다" ;;
+  *) fail "halt-question.sh: 필드 줄 꼴 앞의 질문이 남지 않았다: $got" ;;
 esac
+has_text "$SKP" "visual-publish-unattended: 바뀐 줄의 전후 문면도 목록 항목" 'as list items (`- 전: …`, `- 후: …`), never at a line head in the bare `**…**:` field form'
 has_text "$SKP" "visual-publish-unattended: 같은 값 판정은 토큰과 제안을 함께 본다" '**The same value returned** is judged on the tokens and the accepted proposal together'
 has_text "$SKP" "visual-publish-unattended: 토큰이 같고 제안만 바뀌면 그 줄만 쓴다" 'publish nothing, write those system.md lines alone in one same-directory atomic replace'
 n=$(grep -E '^\| 8 \| ' "$SKP" | grep -cF '받아들인 `특징 제안` 이 system.md 의 줄을 바꿀 때는 발행 없이 그 줄만 쓰고 정지' || true)
