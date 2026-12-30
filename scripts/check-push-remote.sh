@@ -59,7 +59,8 @@
 #
 # THE MACOS SECTIONS ARE KEPT BACK. The sections CHECK_PUSH_SECTIONS names out of
 # `make -s print-darwin-gate-sections` need macOS, so the remote gets the
-# others; when there are no others it gets the value as it is, because a run
+# others, and hears which ones were kept back in CC_CHECK_PUSH_KEPT_SECTIONS;
+# when there are no others it gets the value as it is, because a run
 # that names none may be refused. A list that cannot be read keeps nothing back.
 # The moment the remote run starts, and not before, `check-push.sh mac` starts
 # beside it with the sections kept back and the commit that was sent: it leaves
@@ -68,7 +69,9 @@
 #   - both passed: the stamp waits in a temporary file for the macOS part, then
 #     takes the sections CI runs into `CI몫절=`, or the ones run here into
 #     `맥몫=` with `맥몫베이스=`, `맥몫트리=` and `맥몫합침=`, and that part's
-#     doubles into `대역=`. The two parts may have tested different bases
+#     doubles into `대역=`. The ones that passed here after failures under load
+#     alone join `부하실패=` and get their own `부하 실패 뒤 통과` line. The two
+#     parts may have tested different bases
 #   - the remote failed: the macOS part is stopped and the remote's code is the
 #     run's
 #   - the macOS part failed: the remote run still goes to its end, then the
@@ -165,7 +168,8 @@ cpr_pipe() {
 # part ended with, CPR_RES its result file and CPR_TMPS every temporary file a
 # signal has to remove. CPR_HEAD is the commit both parts are for, CPR_PASSED is
 # 1 from the remote's pass until the run's own end is settled, and CPR_NOTED 1
-# once the macOS part's end is recorded.
+# once the macOS part's end is recorded. CPR_LOAD is what cpr_merge found.
+CPR_LOAD=""
 CPR_HEAD=""
 CPR_PASSED=""
 CPR_NOTED=""
@@ -280,13 +284,17 @@ cpr_mac_end() {
 }
 
 # Writes what became of the macOS sections into the remote stamp $1: the ones
-# left to CI join CI몫절, the ones run here go into the 맥몫 fields.
+# left to CI join CI몫절, the ones run here go into the 맥몫 fields, and those of
+# them that passed after failures under load alone join 부하실패. CPR_LOAD gets
+# the last ones the remote run did not name itself.
 cpr_merge() {
-  local f="$1" ln body="" share d ci="" dbl=""
+  local f="$1" ln body="" share d ci="" dbl="" lp="" it
+  CPR_LOAD=""
   share=$(cpr_conf "$CPR_RES" 몫)
   d=$(cpr_conf "$CPR_RES" 대역)
   while IFS= read -r ln || [ -n "$ln" ]; do
     case "$ln" in
+      부하실패=*) lp="${ln#*=}"; continue ;;
       CI몫절=*) ci="${ln#*=}"; continue ;;
       대역=*) dbl="${ln#*=}"; continue ;;
       맥몫=*|맥몫베이스=*|맥몫트리=*|맥몫합침=*) continue ;;
@@ -299,7 +307,11 @@ cpr_merge() {
   if [ "$share" != CI ]; then
     body="$body$(printf '맥몫=%s\n맥몫베이스=%s\n맥몫트리=%s\n맥몫합침=%s' "$CPR_MAC" \
       "$(cpr_conf "$CPR_RES" 베이스)" "$(cpr_conf "$CPR_RES" 트리)" "$(cpr_conf "$CPR_RES" 합침)")"$'\n'
+    for it in $(cpr_conf "$CPR_RES" 부하실패 | tr ',' ' '); do
+      case ",$lp," in *",$it,"*) ;; *) CPR_LOAD="${CPR_LOAD:+$CPR_LOAD,}$it" ;; esac
+    done
   fi
+  [ -z "$lp$CPR_LOAD" ] || body="${body}부하실패=$(cpr_union "$lp" "$CPR_LOAD")"$'\n'
   printf '%s' "$body" > "$f"
 }
 
@@ -381,6 +393,11 @@ cpr_run_parts() {
     if [ "$n" = CHECK_PUSH_SECTIONS ] && [ -n "$CPR_MAC" ] && [ -n "$CPR_REST" ]; then v="$CPR_REST"; fi
     [ -z "$v" ] || envs="$envs $n=$(printf '%q' "$v")"
   done
+  # The records sent may name a section kept back; without this the run there
+  # would take it for one nothing covers.
+  if [ -n "$CPR_MAC" ] && [ -n "$CPR_REST" ]; then
+    envs="$envs CC_CHECK_PUSH_KEPT_SECTIONS=$(printf '%q' "$CPR_MAC")"
+  fi
   if [ -n "${CC_PIPELINE_RUN_DIR:-}" ] && [ -n "${CC_PIPELINE_SEGMENT:-}" ]; then
     seg="$CC_PIPELINE_SEGMENT"
     vdir="check-push-remote-run/$id"
@@ -505,6 +522,8 @@ cpr_run_parts() {
     if [ -n "$got" ]; then
       CPR_PASSED=""
       [ -z "$settle" ] || rm -f "$gdir/$CPR_RESUME_DIR/$head"
+      # The remote run said its own; this is the line for what passed here.
+      [ -z "$CPR_LOAD" ] || printf 'check-push: 부하 실패 뒤 통과 — %s\n' "$CPR_LOAD"
     else
       rm -f "$tmp"
       cpr_mac_stop
@@ -631,6 +650,7 @@ case "${1:-}" in
       ci) put CI "" mt 없음 ;;
       local) put 로컬 "" mt 없음 ;;
       double) put 로컬 "" mt D1 ;;
+      loadpass) put 로컬 "" mt 없음; printf '부하실패=84\n' >> "$CC_CHECK_PUSH_MAC_RESULT" ;;
       fail) put 로컬 "$s" mt 없음; : > "$MAC_T/mac.done"; exit 1 ;;
       move)
         git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m moved
@@ -643,7 +663,8 @@ case "${1:-}" in
       empty) ;;
       unfinished) put 로컬 "" "" ""; exit 5 ;;
       nobase) put 로컬 "" "" ""; exit 4 ;;
-      hang)
+      hang|failhang)
+        [ "$MAC_MODE" = hang ] || put 로컬 "$s" mt 없음
         bash -c '. "$1"; wait_holder' _ "$MAC_T/wait-fixture.sh" > /dev/null 2>&1 &
         trap 'kill "$!"; exit 143' TERM
         printf '%s\n%s\n' "$$" "$!" > "$MAC_T/mac.tmp" && mv "$MAC_T/mac.tmp" "$MAC_T/mac.pid"
@@ -683,6 +704,7 @@ ver=2; [ ! -f badv.txt ] || ver=1
 m=안함; [ -z "${CC_PIPELINE_RUN_ID:-}" ] || m=합침
 [ -f nostamp.txt ] || printf 'v=%s\ncommit=%s\n합침=%s\n대역=없음\n' "$ver" "$c" "$m" > "$g/cc-cmds-check-push/$t"
 [ -f nostamp.txt ] || [ "$m" = 안함 ] || printf 'CI몫절=%s\n' "$([ -f nocishare.txt ] && echo 없음 || echo 9)" >> "$g/cc-cmds-check-push/$t"
+[ ! -f load.txt ] || printf '부하실패=%s\n' "$(cat load.txt)" >> "$g/cc-cmds-check-push/$t"
 EOF
   printf 'print-darwin-gate-sections:\n\t@echo 18,84\n' > "$W/Makefile"
   (cd "$W" && sgit init -q . && sgit add -A && sgit commit -q -m one) || { bad "준비" "레포"; return 1; }
@@ -855,6 +877,7 @@ EOF
 
   out=$(mrun ci CC_PIPELINE_RUN_ID=m1); rc=$?
   check "나누기: 원격은 나머지 절만 받고 이 호스트 몫은 macOS 절만 받는다" "$rc $(printf '%s\n' "$out" | grep -c '^ran: id=m1 sec=5 ') $(maclog)" "0 1 mac 84|"
+  check "나누기: 원격은 남겨 둔 절의 이름을 받는다" "$(printf '%s\n' "$out" | grep 'KEPT_SECTIONS')" "got: CC_CHECK_PUSH_KEPT_SECTIONS=84"
   check "합치기: CI 몫은 CI몫절 에 더하고 맥몫은 없다" "$(sfield CI몫절) $(sfield 맥몫) $(sfield 대역) $(sfield 원격)" "9,84  없음 있음"
   (cd "$W" && : > nocishare.txt); commit nocishare
   out=$(mrun ci CC_PIPELINE_RUN_ID=m1); rc=$?
@@ -868,8 +891,20 @@ EOF
   check "합치기: 필드가 겹치지 않는다" "$(sed 's/=.*//' "$(stamp_of)" | sort | uniq -d | wc -l | tr -d ' ')" "0"
   out=$(mrun double CC_PIPELINE_RUN_ID=m1); rc=$?
   check "합치기: 이 호스트 몫의 대역을 더한다" "$rc $(sfield 대역)" "0 D1"
+  # <what the remote stamp names>:<what the stamp here names>:<lines said here>
+  for v in :84:1 g1:g1,84:1 g1,84:g1,84:0; do
+    if [ -n "${v%%:*}" ]; then
+      printf '%s\n' "${v%%:*}" > "$W/load.txt"; commit "load-$v"
+    fi
+    out=$(mrun loadpass CC_PIPELINE_RUN_ID=m1); rc=$?
+    f="${v#*:}"
+    check "합치기: 부하 실패 뒤 통과한 macOS 절은 부하실패 한 줄에 들고, 원격이 말하지 않았을 때만 말한다 (원격: ${v%%:*})" \
+      "$rc $(sfield 부하실패) $(printf '%s\n' "$out" | grep -c -x 'check-push: 부하 실패 뒤 통과 — 84')" "0 ${f%:*} ${f##*:}"
+  done
+  (cd "$W" && sgit rm -q load.txt); commit no-load
   out=$(mrun local CC_PIPELINE_RUN_ID=m1 CHECK_PUSH_SECTIONS='84 18,84'); rc=$?
   check "나누기: macOS 절뿐이면 원격은 지명한 값 그대로 받는다" "$rc $(printf '%s\n' "$out" | grep -c '^ran: id=m1 sec=84 18,84 ') $(maclog) $(sfield 맥몫)" "0 1 mac 84,18| 84,18"
+  check "나누기: 지명한 값을 그대로 받는 원격에는 남겨 둔 절이 없다" "$(printf '%s\n' "$out" | grep -c 'KEPT_SECTIONS')" "0"
   out=$(mrun ci CHECK_PUSH_SECTIONS=5,7); rc=$?
   check "나누기: macOS 절이 없으면 이 호스트 몫이 없다" "$rc $(printf '%s\n' "$out" | grep -c ' sec=5,7 ') $(maclog)" "0 1 "
   printf '#!/usr/bin/env bash\nexit 1\n' > "$T/bin/make"; chmod +x "$T/bin/make"
@@ -931,6 +966,10 @@ EOF
   pids=$(cat "$T/mac.pid" 2>/dev/null)
   # shellcheck disable=SC2086
   check "원격이 끊기면 이 호스트 몫을 멈추고 75" "$rc $(printf '%s\n' "$pids" | grep -c .) $(wait_until gone $pids && echo 없음) $(tmps_of)" "75 2 없음 0"
+  out=$(mrun failhang CC_PIPELINE_RUN_ID=m3); rc=$?
+  pids=$(cat "$T/mac.pid" 2>/dev/null)
+  # shellcheck disable=SC2086
+  check "원격이 끊길 때 한 절이 실패한 채 돌던 이 호스트 몫: 그 실패를 적고 75" "$rc $(wait_until gone $pids && echo 없음) $(maclog) $(tmps_of)" "75 없음 mac 84|mac-failed 84 원인= 재개=| 0"
   (cd "$W" && sgit rm -q drop.txt && : > nostamp.txt); commit remote-nostamp
   out=$(mrun hang CC_PIPELINE_RUN_ID=m3); rc=$?
   pids=$(cat "$T/mac.pid" 2>/dev/null)
@@ -974,6 +1013,15 @@ EOF
   pids=$(cat "$T/remote.pid" 2>/dev/null)
   # shellcheck disable=SC2086
   check "원격이 도는 동안 TERM: 이미 난 이 호스트 몫의 실패를 적는다" "$rc $(maclog) $(wait_until gone $pids && echo 없음) $(tmps_of)" "143 mac 84|mac-failed 84 원인= 재개=| 없음 0"
+  brun failhang CC_PIPELINE_RUN_ID=m4
+  wait_until test -e "$T/mac.pid"
+  wait_until test -e "$T/remote.pid"
+  kill -TERM "$pid"
+  wait "$pid"; rc=$?
+  pids=$(cat "$T/mac.pid" "$T/remote.pid" 2>/dev/null)
+  # shellcheck disable=SC2086
+  check "두 몫이 도는 동안 TERM: 한 절이 실패한 채 돌던 이 호스트 몫의 실패를 적는다" \
+    "$rc $(printf '%s\n' "$pids" | grep -c .) $(maclog) $(wait_until gone $pids && echo 없음) $(tmps_of)" "143 4 mac 84|mac-failed 84 원인= 재개=| 없음 0"
   for f in TERM:143 HUP:129; do
     brun hang
     wait_until test -e "$T/mac.pid"
