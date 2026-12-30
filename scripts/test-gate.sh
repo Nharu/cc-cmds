@@ -21427,7 +21427,7 @@ rm -f "$SC15VQ" "$vq15_base/docs/visual"/docs-fixture-design-15vq.*.html "$WT/$D
 
 # ---------------------------------------------------------------------------
 # 15vs. A re-kicked run rests a visual dispatch on the approval of the run before it
-# --- section: 15vs | group: base | covers: act, plan, snapshot, gate_chain_approval_import, gate_chain_approval_source, gate_chain_answer_outdated, gate_chain_approval_lost_name, gate_chain_approval_screen_records, gate_chain_approval_lost_verdict, gate_chain_approval_reopened, gate_chain_approval_verdicts, gate_chain_approval_lineage, gate_chain_approval_walk, gate_chain_approval_settled, gate_chain_approval_carried_next, gate_chain_approval_via, gate_chain_approval_link, gate_chain_approval_link_row, gate_chain_approval_screens_less, gate_carry_already_imported, visual_ds_carried_row, visual_row_via_names, gate_latest_screen_record, gate_approval_reflection_entry, gate_approval_reflection_answer, gate_approval_reflection_carried, gate_approval_reflection_carried_rows, gate_approval_reflection_count_ok, gate_approval_reflection_others, gate_approval_reflection_screens, visual_person_answer_rows, visual_ds_confirm_provenance, visual_publish_redispatch_holds, visual_record_has_name, visual_publish_carried_record, visual_publish_person_answer, visual_row_screen_verdicts, visual_publish_screen_last_verdicts, visual_publish_refused_screens, visual_publish_screen_refusals, visual_publish_standing_refusal, cc__halt_answer_state_of | anchors: 15vs: 이월한 화면별 답은 승인한 화면만 이 런의 판정이다, 15vs: 승인한 화면이 없는 이월 행은 이 런의 거부를 거두지 않는다, 15vs: 이월한 승인 하나로 반영 재수렴 plan 이 통과한다, 15vs: 첫 반영 파견의 plan 은 승인 근거 경고로 거절되고 아무것도 쓰지 않는다, 15vs: 이월한 승인으로 S2V 를 다시 띄우는 plan 이 통과한다, 15vs: 이월한 승인으로 입력 묶음 재파견의 조건이 선다, 15vs: 운반한 시도의 행이 선 뒤에는 같은 반영 plan 이 통과한다, 15vs: 원본 파일이 없는 승인은 기록 파일 없음 으로 남는다, 15vs: 행 없는 사본만 남은 런의 다음 파견이 모자란 행을 쓴다, 15vs: 이월한 승인 사본은 답 없는 정지 기록이 아니다, 15vs: 이월한 화면별 승인도 그 화면의 반영을 연다, 15vs: 답 행이 이름 대지 않은 첨부 파일은 이월하지 않는다, 15vs: 이 런에서 거부한 뒤에 들어온 이월 승인은 그 화면의 거부를 거두지 않는다, 15vs: 여러 번 나눠 물은 화면의 승인은 기록마다 한 행으로 옛것부터 들인다, 15vs: 뒤 배치에서 거부한 화면의 옛 승인은 되살아나지 않는다, 15vs: 최신 기록의 반영이 끝난 뒤 옛 기록의 화면도 반영을 연다, 15vs: 옛 기록의 반영도 한 번 끝나면 다시 열리지 않는다, 15vs: 한 행만 쓰고 끊긴 이월은 다음 파견이 모자란 행만 쓴다, 15vs: 디자인 시스템을 다시 열기로 한 뒤에는 그 전의 두 승인을 들이지 않는다, 15vs: 다시 연 디자인 시스템을 다시 승인해도 그 전의 화면 승인은 되살아나지 않는다, 15vs: 중간 런이 들이기만 한 승인은 처음 준 런에서 들이고 중간 런의 사본을 경유 기록에 적는다, 15vs: 다시 이월될 답의 원본은 승인 이월로 한 번 더 들이지 않는다, 15vs: 중간 런에 거부가 서 있으면 어느 부류의 거부든 두 승인을 모두 들이지 않는다, 15vs: 끊긴 계보는 못 들임 행과 경고로 남고 바로 앞 런의 승인은 들인다, 15vs: 아홉 고리 앞은 계보 상한 초과 로 멈춘다, 15vs: 화면마다 준 런이 다르면 먼 런의 행을 먼저 쓰고 가까운 런의 기록이 -v.md 를 쥔다 ---
+# --- section: 15vs | group: base | covers: act, plan, snapshot, gate_chain_approval_import, gate_chain_approval_source, gate_chain_answer_outdated, gate_chain_approval_lost_name, gate_chain_approval_screen_records, gate_chain_approval_lost_verdict, gate_chain_approval_reopened, gate_chain_approval_verdicts, gate_chain_approval_lineage, gate_chain_approval_walk, gate_chain_approval_settled, gate_chain_approval_answered, gate_chain_approval_carried_next, gate_chain_approval_via, gate_chain_approval_link, gate_chain_approval_link_row, gate_chain_approval_screens_less, gate_carry_already_imported, visual_ds_carried_row, visual_row_via_names, gate_latest_screen_record, gate_approval_reflection_entry, gate_approval_reflection_answer, gate_approval_reflection_carried, gate_approval_reflection_carried_rows, gate_approval_reflection_count_ok, gate_approval_reflection_others, gate_approval_reflection_screens, visual_person_answer_rows, visual_ds_confirm_provenance, visual_publish_redispatch_holds, visual_record_has_name, visual_publish_carried_record, visual_publish_person_answer, visual_row_screen_verdicts, visual_publish_screen_last_verdicts, visual_publish_refused_screens, visual_publish_screen_refusals, visual_publish_standing_refusal, cc__halt_answer_state_of | anchors: 15vs: 이월한 화면별 답은 승인한 화면만 이 런의 판정이다, 15vs: 승인한 화면이 없는 이월 행은 이 런의 거부를 거두지 않는다, 15vs: 이월한 승인 하나로 반영 재수렴 plan 이 통과한다, 15vs: 첫 반영 파견의 plan 은 승인 근거 경고로 거절되고 아무것도 쓰지 않는다, 15vs: 이월한 승인으로 S2V 를 다시 띄우는 plan 이 통과한다, 15vs: 이월한 승인으로 입력 묶음 재파견의 조건이 선다, 15vs: 운반한 시도의 행이 선 뒤에는 같은 반영 plan 이 통과한다, 15vs: 원본 파일이 없는 승인은 기록 파일 없음 으로 남는다, 15vs: 행 없는 사본만 남은 런의 다음 파견이 모자란 행을 쓴다, 15vs: 이월한 승인 사본은 답 없는 정지 기록이 아니다, 15vs: 이월한 화면별 승인도 그 화면의 반영을 연다, 15vs: 답 행이 이름 대지 않은 첨부 파일은 이월하지 않는다, 15vs: 이 런에서 거부한 뒤에 들어온 이월 승인은 그 화면의 거부를 거두지 않는다, 15vs: 여러 번 나눠 물은 화면의 승인은 기록마다 한 행으로 옛것부터 들인다, 15vs: 뒤 배치에서 거부한 화면의 옛 승인은 되살아나지 않는다, 15vs: 최신 기록의 반영이 끝난 뒤 옛 기록의 화면도 반영을 연다, 15vs: 옛 기록의 반영도 한 번 끝나면 다시 열리지 않는다, 15vs: 한 행만 쓰고 끊긴 이월은 다음 파견이 모자란 행만 쓴다, 15vs: 디자인 시스템을 다시 열기로 한 뒤에는 그 전의 두 승인을 들이지 않는다, 15vs: 다시 연 디자인 시스템을 다시 승인해도 그 전의 화면 승인은 되살아나지 않는다, 15vs: 중간 런이 들이기만 한 승인은 처음 준 런에서 들이고 중간 런의 사본을 경유 기록에 적는다, 15vs: 다시 이월될 답의 원본은 승인 이월로 한 번 더 들이지 않는다, 15vs: 중간 런에 거부가 서 있으면 어느 부류의 거부든 두 승인을 모두 들이지 않는다, 15vs: 끊긴 계보는 못 들임 행과 경고로 남고 바로 앞 런의 승인은 들인다, 15vs: 아홉 고리 앞은 계보 상한 초과 로 멈춘다, 15vs: 화면마다 준 런이 다르면 먼 런의 행을 먼저 쓰고 가까운 런의 기록이 -v.md 를 쥔다, 15vs: 들여온 화면 승인의 사본을 고쳐 달라고 했으면 화면 승인만 들이지 않는다, 15vs: 다른 화면을 물은 기록의 답에 실린 수정 요청도 그 화면의 앞 런 승인을 막는다 ---
 #
 # The earlier run asked a person about the design system (S2P#1.md) and the
 # screens (S2P#2.md), and both were approved and spent by the stage that went
@@ -22203,6 +22203,41 @@ check "15vs: 중간 런에서 디자인 시스템을 다시 열기로 했으면 
 vs15_near 20260401-1b000015 '금지-후보 — 화면 home 의 그림자' 승인
 check "15vs: 중간 런의 금지-후보 답은 앞 런의 승인을 막지 않는다" "$(vs15_lin 20260401-1b000015)" "$vs15_av$vs15_ad"
 
+# A copy B brought in settles nothing until a person answers it in B, and then
+# the last answer does. The refusal cases are followed by another answer, so
+# that no standing refusal closes the classes in their place.
+vs15_brought() {  # vs15_brought <B> <earlier run> — a B that brought that run's approvals in through the gate
+  vs15_next "$1" "$2"
+  cp "$WORK/plan-$1.md" "$WT/docs/pipeline-run/$1.plan.md"
+  vs15_refl act "$1" "$2"
+}
+vs15_b='20260401-1b000040'
+vs15_brought "$vs15_b" "$vs15_a"
+check "15vs 픽스처: 들이기만 한 중간 런을 지나 두 승인이 온다 (아래가 공허하지 않다)" "$(vs15_lin "$vs15_b")" "$vs15_av$vs15_ad"
+vs15_ans "$vs15_b" "approved-$vs15_a-v" '수정 요청'
+check "15vs: 들여온 화면 승인의 사본을 고쳐 달라고 했으면 화면 승인만 들이지 않는다" "$(vs15_lin "$vs15_b")" "$vs15_ad"
+vs15_ans "$vs15_b" "approved-$vs15_a-v" 승인
+check "15vs: 그 사본을 다시 승인하면 앞 런의 화면 승인을 들인다" "$(vs15_lin "$vs15_b")" "$vs15_av$vs15_ad"
+vs15_ans "$vs15_b" "approved-$vs15_a-ds" '수정 요청'
+check "15vs: 들여온 디자인 시스템 승인의 사본을 고쳐 달라고 했으면 그 승인만 들이지 않는다" "$(vs15_lin "$vs15_b")" "$vs15_av"
+vs15_ans "$vs15_b" "approved-$vs15_a-ds" 거부
+vs15_ans "$vs15_b" "approved-$vs15_a-v" 승인
+check "15vs: 들여온 디자인 시스템 승인의 사본을 거부했으면 뒤에 화면을 승인해도 그 승인은 들이지 않는다" \
+  "$(vs15_lin "$vs15_b")" "$vs15_av"
+rm -f "$(vs15_rd "$vs15_b")/halt/S2P#approved-$vs15_a-ds.md"
+check "15vs: 거부한 사본의 파일이 없어져도 이름의 부류만 들이지 않는다" "$(vs15_lin "$vs15_b")" "$vs15_av"
+
+# The same of an answer the chain carry brought in: its row is A's answer until
+# B's person gives the copy one of its own.
+vs15_b='20260401-1b000041'
+vs15_mid "$vs15_b" "$vs15_a"
+cp "$(vs15_rd "$vs15_a")/halt/S2P#2.md" "$(vs15_rd "$vs15_b")/halt/S2P#chained-$vs15_a.md"
+printf -- '- `중단 답` | 세그먼트=S2P | 중단 기록=%s/halt/S2P#chained-%s.md | 스킬=visual-publish-unattended | 선택지=수정 요청 | 답한 주체=사람 | 근거=픽스처 | 기록 다이제스트=x | 레인=좌석 | 출처 런=%s | 출처 기록=%s/halt/S2P#2.md | 기록 시각=2026-11-04T09:00:00Z\n' \
+  "$(vs15_rd "$vs15_b")" "$vs15_a" "$vs15_a" "$vs15_a" >> "$(vs15_led "$vs15_b")"
+check "15vs: 답으로 들여온 사본은 중간 런에서 답하지 않았으면 아무 부류도 막지 않는다" "$(vs15_lin "$vs15_b")" "$vs15_av$vs15_ad"
+vs15_ans "$vs15_b" "chained-$vs15_a" '수정 요청'
+check "15vs: 답으로 들여온 사본을 중간 런에서 고쳐 달라고 했으면 화면 승인만 들이지 않는다" "$(vs15_lin "$vs15_b")" "$vs15_ad"
+
 # An answer whose record file is gone is read from its row.
 vs15_gone() { vs15_near "$@"; rm -f "$(vs15_rd "$1")/halt/S2P#3.md"; }  # vs15_gone <the arguments of vs15_near> — the same with the record file gone
 vs15_gone 20260401-1b000016 '시각-판정 — 화면 하나' '수정 요청'
@@ -22341,6 +22376,36 @@ vs15_ans "$vs15_b" 3 '화면별 판정' detail:거부
 check "15vs: 중간 런이 화면 하나를 거부했으면 나머지 화면만 앞 런에서 들인다" \
   "$(vs15_lin "$vs15_b")" "들임:시각-판정:$vs15_a6:home,"
 
+# What a person answered in B is B's judgment, whichever record it was given
+# to: a copy B had brought in, or a record that asked about another screen. The
+# same runs without that answer bring the approvals in.
+vs15_sv="들임:시각-판정:$vs15_a6"
+vs15_b='20260401-1b000035'
+vs15_brought "$vs15_b" "$vs15_a6"
+check "15vs 픽스처: 들이기만 한 중간 런을 지나 두 화면의 승인이 온다 (아래가 공허하지 않다)" \
+  "$(vs15_lin "$vs15_b")" "$vs15_sv:detail,home,$vs15_sd"
+vs15_ans "$vs15_b" "approved-$vs15_a6-v" '화면별 판정' 'home:승인,detail:수정 요청'
+check "15vs: 들여온 사본에 화면 하나를 고쳐 달라고 답했으면 그 화면만 들이지 않는다" \
+  "$(vs15_lin "$vs15_b")" "$vs15_sv:home,$vs15_sd"
+vs15_ans "$vs15_b" "approved-$vs15_a6-v" '화면별 판정' 'home:승인,detail:거부'
+check "15vs: 들여온 사본에 화면 하나를 거부했으면 그 화면만 들이지 않는다" \
+  "$(vs15_lin "$vs15_b" | grep -oF "$vs15_sv:home," || true)" "$vs15_sv:home,"
+vs15_ans "$vs15_b" "approved-$vs15_a6-v" '화면별 판정' 'home:승인,detail:승인'
+check "15vs: 들여온 사본의 화면을 거부한 뒤 다시 승인하면 앞 런의 승인을 들인다" \
+  "$(vs15_lin "$vs15_b")" "$vs15_sv:detail,home,$vs15_sd"
+vs15_b='20260401-1b000036'
+vs15_mid "$vs15_b" "$vs15_a6"
+vs15_rec "$vs15_b" 3 '시각-판정 — 화면 하나' '**대상 화면**: home'
+check "15vs 픽스처: home 만 물은 중간 런은 detail 의 승인을 막지 않는다 (아래가 공허하지 않다)" \
+  "$(vs15_lin "$vs15_b")" "$vs15_sv:detail,$vs15_sd"
+vs15_ans "$vs15_b" 3 승인 'home:승인,detail:수정 요청'
+check "15vs: 다른 화면을 물은 기록의 답에 실린 수정 요청도 그 화면의 앞 런 승인을 막는다" \
+  "$(vs15_lin "$vs15_b")" "들임:시각-판정:$vs15_b:home,$vs15_sd"
+rm -f "$(vs15_rd "$vs15_b")/halt/S2P#3.md"
+vs15_lines S2P#3.md "$vs15_wait" S2P#2.md "$vs15_wait"
+check "15vs: 승인 줄이 이름 댄 기록의 파일이 없어져도 답에 실린 수정 요청은 그 화면의 앞 런 승인을 막는다" \
+  "$(vs15_lin "$vs15_b")" "못 들임:시각-판정:기록 파일 없음:$vs15_b:home,$vs15_sd"
+
 # Two runs each hold one screen's approval: the farther one's row stands first.
 vs15_b='20260401-1b000033'
 vs15_mid "$vs15_b" "$vs15_a6"
@@ -22385,7 +22450,7 @@ rm -rf "$WORK/vs15"
 unset -f vs15_rd vs15_led vs15_srow vs15_rec vs15_ans vs15_open vs15_src vs15_next vs15_files vs15_go vs15_copy \
   vs15_refl vs15_rows vs15_field vs15_in vs15_unans vs15_why vs15_two vs15_batches vs15_lines vs15_col vs15_again \
   vs15_defer vs15_shown vs15_reopened vs15_ro vs15_verd vs15_mid vs15_lin vs15_said vs15_chain vs15_near vs15_gone \
-  vs15_own vs15_brk vs15_took
+  vs15_own vs15_brk vs15_took vs15_brought
 
 # ---------------------------------------------------------------------------
 # 15w. A screen slice is not dispatched before its screens are approved

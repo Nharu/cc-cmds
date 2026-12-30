@@ -18467,6 +18467,74 @@ gate_chain_approval_carried_next() {
     || printf '%s\n' "$(gate_carry_abs "$(gate_row_field "$GATE_CARRY_ROW" '출처 기록')")"
 }
 
+gate_chain_approval_answered() {
+  # gate_chain_approval_answered <earlier run's dir> <its ledger> <its publish
+  # step id> <design document> <the screens still open, comma-joined, or `-`>
+  # — what a person's own answers in that run settle beyond the records it
+  # asked: a refusal or a request for changes given to a copy it had brought
+  # in, or on a screen the answered record did not ask about. A class name or
+  # `화면 <id>` per line. Writes nothing.
+  #
+  # THE ROW SAYS WHOSE ANSWER IT IS. A `중단 답` row with `출처 기록` is an
+  # answer of the run it came from and is passed over; one without it was given
+  # here, to a copy as much as to a numbered record.
+  #
+  # THE LAST ANSWER COUNTS, AND AN APPROVAL SETTLES NOTHING. Over a sidecar of
+  # per-screen lines each screen keeps the last verdict any of these rows gave
+  # it, and one other than `승인` settles the screen. Otherwise each copy keeps
+  # its last answer, and one that is no approval settles the class of the copy:
+  # its step's, or for a copy whose file is gone the one its name or the option
+  # tells, both when neither does. An answer to a copy of another class settles
+  # nothing. An approval given again to a copy leaves the approval it was made
+  # of to be found where it was given.
+  local sdir="$1" sledger="$2" skey="$3" doc="$4" open="$5" row f n rec sv opt step got cls verdicts='' copies=''
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    f=$(gate_row_field "$row" '중단 기록'); f=${f##*/}
+    case "$f" in "$skey#"*.md) ;; *) continue ;; esac
+    [ "$(gate_halt_answered_by "$row")" = '사람' ] || continue
+    [ -z "$(gate_row_field "$row" '출처 기록')" ] || continue
+    n=${f#"$skey#"}; n=${n%.md}
+    rec="$sdir/halt/$f"
+    step=''
+    if halt_step_has_prefix "$rec" '시각-판정'; then step='시각-판정'
+    elif halt_step_has_prefix "$rec" '디자인-시스템-판정'; then step='디자인-시스템-판정'
+    elif [ -f "$rec" ]; then continue
+    else
+      case "$n" in
+        approved-*-ds) step='디자인-시스템-판정' ;;
+        approved-*) step='시각-판정' ;;
+      esac
+    fi
+    sv=$(gate_row_field "$row" '화면 판정' | tr -d ' \t')
+    got=''
+    if [ "$open" != "-" ] && { [ -n "$sv" ] || [ "$step" = '시각-판정' ]; }; then
+      got=$(DOC="$doc" visual_row_screen_verdicts "$row" "$rec")
+      [ -z "$got" ] || verdicts="$verdicts$got"$'\n'
+    fi
+    case "$n" in ''|*[!0-9]*) ;; *) continue ;; esac
+    opt=$(gate_row_field "$row" '선택지')
+    cls=''
+    if [ -n "$got" ]; then :
+    elif [ -n "$sv" ]; then
+      if tr ',' '\n' <<< "$sv" | grep -v ':승인$' >/dev/null; then cls='시각-판정'; fi
+    else
+      case "$opt" in
+        승인|'화면별 판정'|거절|나중에|'다시 발행'|'발행하지 않음'|'다른 계정으로 이동') ;;
+        '옛 코멘트 없이 수정') cls='시각-판정' ;;
+        *) cls=${step:-'시각-판정 디자인-시스템-판정'} ;;
+      esac
+    fi
+    copies="$copies$f"$'\t'"$cls"$'\n'
+  done <<EOF
+$( { grep '^- `중단 답` ' "$sledger" 2>/dev/null || true; })
+EOF
+  awk 'NF { id = $1; sub(/^[^ ]+ /, ""); v[id] = $0 }
+       END { for (id in v) if (v[id] != "승인") print "화면 " id }' <<< "$verdicts"
+  awk -F '\t' 'NF { c[$1] = $2 }
+       END { for (f in c) { n = split(c[f], a, " "); for (i = 1; i <= n; i++) print a[i] } }' <<< "$copies"
+}
+
 gate_chain_approval_settled() {
   # gate_chain_approval_settled <earlier run id> <design document> <the screens
   # still open, comma-joined, or `-`> <names of the records that run's lines
@@ -18479,7 +18547,10 @@ gate_chain_approval_settled() {
   # is one a person was to judge anew, so a record of the class settles it, by
   # screen over a sidecar of per-screen lines. A copy brought in from a run
   # before it and a `승인 이월` row are that run's judgment and settle nothing,
-  # and neither does an answer of another class (`금지-후보`, `발행-실패`).
+  # and neither does an answer to a record of another class (`금지-후보`,
+  # `발행-실패`), save a standing `발행하지 않음` below. What a person answered
+  # in this run is its own judgment whichever record it was given to, a copy
+  # included (`gate_chain_approval_answered`).
   #
   # AN ANSWER WHOSE RECORD FILE IS GONE STILL SETTLES, read from its row: one
   # with `화면 판정`, or an option only a `시각-판정` record offers, settles that
@@ -18545,6 +18616,7 @@ gate_chain_approval_settled() {
   done <<EOF
 $( { grep '^- `중단 답` ' "$sledger" 2>/dev/null || true; })
 EOF
+  gate_chain_approval_answered "$sdir" "$sledger" "$skey" "$doc" "$open"
   if gate_chain_approval_reopened "$sledger" "$skey" 0; then
     printf '시각-판정\n디자인-시스템-판정\n'
   fi
