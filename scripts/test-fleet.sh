@@ -2694,9 +2694,10 @@ gh_running() { printf '%s\t%s\t%s\t%s\t%s\t%s\n' 31 'build (1)' in_progress '' g
 gh_calls() { grep -c -- "$1" "$TEST_GH/calls" 2>/dev/null || true; }
 m_fresh() {
   # m_fresh <name> — an admitting scenario whose one pending record's manifest
-  # names o/n master, a clean remote at TIP1, and no repair manifests or runs.
+  # names o/n master, a clean remote at TIP1, and no repair manifests or runs. An
+  # M1 or M2 directory of an earlier case would tie that run to its account.
   d_fresh "$1" m1; set_backlog "$(backlog_record m1 ".manifest_path = \"$MMAN\"")"
-  rm -rf "$TEST_GH" "$TEST_REPAIR_DIR" "$WORK/xdg/cc-cmds/run"/rr-*; mkdir -p "$TEST_GH"; : > "$TEST_GH/pulls"
+  rm -rf "$TEST_GH" "$TEST_REPAIR_DIR" "$WORK/xdg/cc-cmds/run"/rr-* "$WORK/xdg/cc-cmds/run"/M[12]; mkdir -p "$TEST_GH"; : > "$TEST_GH/pulls"
   : > "$WORK/master.err"
   gh_tip "$TIP1"
 }
