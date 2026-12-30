@@ -20,7 +20,8 @@
 # this script, like FAIL-26, because it needs a source file of 16 KB, and so
 # is FAIL-34 (the solo lead's body over its ceiling), because it needs a body
 # as long as the fixture's ceiling. FAIL-35 to FAIL-39 are built here as well,
-# each a passing tree with one sentence swapped or one row added.
+# each a passing tree with one sentence swapped or one row added, and so are
+# OK-40 and FAIL-41, the member spans at their ceiling and one byte over it.
 
 set -euo pipefail
 
@@ -269,7 +270,8 @@ done
 # passing OK-12 tree and matched on the line it must print: the report template
 # Read whole, its own SKILL.md named by a row outside `구성원공용`, and a
 # `구성원공용` phase over one piece. The generated file of the last case has
-# short lines, so no other rule refuses it.
+# short lines, so the only other rule that refuses it is the smaller ceiling on
+# the member spans, and that case prints two lines.
 for spec in \
   '37|review-template-whole|| 합성 | 드라이버 | `review/references/02-review-report-template.md` | — | 전체 ||:[0-9]+ 금지 파일을 전체로 읽는 행: review/references/02-review-report-template.md' \
   '38|review-own-file-row|| 합성 | 드라이버 | `review-unattended/SKILL.md` | `**CFI-U0 — ` | 항목 ||:[0-9]+ 행이 선언하는 갈래 자신의 파일을 이름한다: review-unattended/SKILL.md' \
@@ -293,12 +295,51 @@ for spec in \
   set -e
   r_re=$'\n'"FAIL: review-unattended — $rline"
   nfail=$(grep -c '^FAIL: ' <<< "$out" || true)
-  if [[ "$ec" == 1 && "$nfail" == 1 && $'\n'"$out" =~ $r_re ]]; then
+  wfail=1
+  [[ "$num" == 39 ]] && wfail=2
+  if [[ "$ec" == 1 && "$nfail" == "$wfail" && $'\n'"$out" =~ $r_re ]]; then
     passed=$((passed + 1))
     echo "PASS: $rname (exit=$ec, expected=1)"
   else
     failures=$((failures + 1))
-    echo "FAIL: $rname (exit=$ec, $nfail FAIL line(s); expected exit 1 with the one line '$rline')" >&2
+    echo "FAIL: $rname (exit=$ec, $nfail FAIL line(s); expected exit 1 with $wfail line(s), one of them '$rline')" >&2
+    printf '%s\n' "$out" >&2
+  fi
+done
+
+# Rule 16 caps the review lead's `구성원공용` spans at 15230 bytes together. Both
+# sides of that ceiling are built here on the OK-12 tree, its member rows
+# replaced by one row that reads a generated file whole, so the sum is that
+# file's size: 152 lines of 100 bytes and one of 30, then one byte more.
+for spec in 'OK-40-review-member-at-ceiling|29|0' 'FAIL-41-review-member-over-ceiling|30|1'; do
+  IFS='|' read -r mname mlast mwant <<< "$spec"
+  mt="$scratch/$mname"
+  mkdir -p "$mt"
+  cp -R "$base/." "$mt/"
+  cp -R "$fixtures/OK-12-review-lead/." "$mt/"
+  mt_skill="$mt/plugins/cc-cmds/skills/review-unattended/SKILL.md"
+  awk -v n="$mlast" 'BEGIN { l = sprintf("%099d", 0); for (i = 0; i < 152; i++) print l; print substr(l, 1, n) }' \
+    > "$mt/plugins/cc-cmds/skills/review/references/pad.md"
+  awk '/^\| 구성원공용 \|/ { if (!done) print "| 구성원공용 | 드라이버 | `review/references/pad.md` | — | 전체 |"; done = 1; next } { print }' \
+    "$mt_skill" > "$mt_skill.new"
+  mv "$mt_skill.new" "$mt_skill"
+  set +e
+  out=$(LEAD_READ_SET_CEILING="$(tr -d ' \n' < "$mt/ceiling")" LEAD_READ_PIECE_BYTES=40000 \
+    SKILLS_ROOT="$mt/plugins/cc-cmds/skills" bash "$script_dir/lint-lead-read-set.sh" 2>&1)
+  ec=$?
+  set -e
+  if [[ "$mwant" == 0 ]]; then
+    m_re=$'\n''OK:   review-unattended — '
+  else
+    m_re=$'\n''FAIL: review-unattended — 구성원공용 구간 합 15231 바이트가 상한 15230 을 넘는다'
+  fi
+  nfail=$(grep -c '^FAIL: ' <<< "$out" || true)
+  if [[ "$ec" == "$mwant" && "$nfail" == "$mwant" && $'\n'"$out" =~ $m_re ]]; then
+    passed=$((passed + 1))
+    echo "PASS: $mname (exit=$ec, expected=$mwant)"
+  else
+    failures=$((failures + 1))
+    echo "FAIL: $mname (exit=$ec, $nfail FAIL line(s); expected exit $mwant with $mwant FAIL line(s))" >&2
     printf '%s\n' "$out" >&2
   fi
 done
