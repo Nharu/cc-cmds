@@ -313,7 +313,7 @@ same() {
       if [ -z "$diffs" ]; then ok "$1=$2 $c: $label (rc $(cat "$f.rc"))"
       else
         bad "$1=$2 $c: $label" "다른 것:$diffs"
-        for k in $diffs; do diff "$f.$k" "$g.$k" | head -n 12 | cut -c1-400 | sed 's/^/    /' >&2; done
+        for k in $diffs; do diff "$f.$k" "$g.$k" | sed -n '1,12p' | cut -c1-400 | sed 's/^/    /' >&2; done
       fi
     done
     [ "$n" -gt 0 ] || bad "$1=$2 $c" "호출이 하나도 돌지 않았습니다"
@@ -321,7 +321,7 @@ same() {
       if cmp -s "$WORK/say/$1/$c/$f" "$WORK/say/$2/$c/$f"; then ok "$1=$2 $c: $f 가 같다"
       else
         bad "$1=$2 $c: $f 가 같다" "다르다"
-        diff "$WORK/say/$1/$c/$f" "$WORK/say/$2/$c/$f" | head -n 12 | cut -c1-400 | sed 's/^/    /' >&2
+        diff "$WORK/say/$1/$c/$f" "$WORK/say/$2/$c/$f" | sed -n '1,12p' | cut -c1-400 | sed 's/^/    /' >&2
       fi
     done
   done
@@ -360,7 +360,7 @@ places() {
 record -; places > "$WORK/places.whole"
 record "$SET_ID"; places > "$WORK/places.set"
 if cmp -s "$WORK/places.whole" "$WORK/places.set"; then ok "자기 자리를 찾는 함수와 변수가 같은 답을 낸다"
-else bad "자기 자리를 찾는 함수와 변수가 같은 답을 낸다" "$(diff "$WORK/places.whole" "$WORK/places.set" | head -n 10)"; fi
+else bad "자기 자리를 찾는 함수와 변수가 같은 답을 낸다" "$(diff "$WORK/places.whole" "$WORK/places.set" | sed -n '1,10p')"; fi
 check "그 답은 사본의 자리다" "$(sed -n 3p "$WORK/places.set")" "$ORCH"
 
 # ---------------------------------------------------------------------------
