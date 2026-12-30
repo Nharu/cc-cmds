@@ -3231,6 +3231,12 @@ REMOTE="$WORK/remote.git"
 ( git init -q --bare "$REMOTE" \
   && cd "$REPO" && git remote add origin "$REMOTE" \
   && git branch -M main && git push -q origin main ) >/dev/null 2>&1
+# 머지 신선도 가드는 대상 행의 원격 슬러그를 https URL 로 읽어 베이스 끝을 잰다.
+# 기본 픽스처의 두 대상(t/front, t/infra)을 이 베어 원격으로 돌리지 않으면 머지
+# 등급 행위마다 기기 밖의 없는 저장소를 60초 기다린 뒤 판정 미상 으로 거절된다.
+( cd "$REPO" \
+  && git config --add "url.$REMOTE.insteadOf" https://github.com/t/front.git \
+  && git config --add "url.$REMOTE.insteadOf" https://github.com/t/infra.git ) >/dev/null 2>&1
 
 WT=$(cd "$REPO" && git rev-parse --show-toplevel)
 CG=$(cd "$REPO" && git rev-parse --path-format=absolute --git-common-dir)
@@ -89510,7 +89516,7 @@ o110h=$(CC_GATE_LOADAVG="$a110h/low" CC_GATE_LOAD_WAIT_SAMPLE_TEST_SECONDS=1 CC_
   GATE_RELAY_FP=fp; GATE_RELAY_STARTED=""; GATE_RELAY_SEAT_START=$(date -u +%s)
   r=0; gate_relay_wait 2>&1 || r=$?; printf "rc=%s\n" "$r"')
 check "110h: 교대 대기가 재검사 세그먼트를 적고 낮은 부하에서 끝난다" \
-  "$(printf '%s\n' "$o110h" | { grep -c '교대 대기 — .* · 재검사 RF$' || true; })|$(printf '%s\n' "$o110h" | { grep -cF '교대 대기 끝 — 낮은 부하가 3번 이어졌다 (RF)' || true; })|$(printf '%s\n' "$o110h" | tail -1)|$(next110h)" \
+  "$(printf '%s\n' "$o110h" | { grep -cE '교대 대기 — .* · 재검사 RF( · |$)' || true; })|$(printf '%s\n' "$o110h" | { grep -cF '교대 대기 끝 — 낮은 부하가 3번 이어졌다 (RF)' || true; })|$(printf '%s\n' "$o110h" | tail -1)|$(next110h)" \
   "1|1|rc=0|재검사"
 
 # 사람 대기로 세지 않는다 — 고정 그래프 런과 상한 기록은 사람을 기다린다.
