@@ -29,7 +29,9 @@ done
 
 passed=0
 failures=0
-work=$(mktemp -d "${TMPDIR:-/tmp}/test-host-queue.XXXXXX")
+# Without a directory the suite stops here: `cd ""` stays where it is, and the
+# trap below would then remove the directory the suite was started from.
+work=$(mktemp -d "${TMPDIR:-/tmp}/test-host-queue.XXXXXX") || exit 1
 work=$(cd "$work" && pwd -P)
 holders=()
 

@@ -2731,24 +2731,23 @@ fleet_successor_startable() {
   # has not ended and is in no account-failover wait. A FOLLOW-UP WITH AN OPEN
   # QUEUE RECORD IS THE QUEUE'S: waiting, started or parked there, it is not
   # started from here beside it.
-  [ -z "$(fleet_backlog_v2_of "$2")" ] || return 1
-  fleet_successor_startable_core "$@"
+  fleet_successor_startable_core "$@" && [ -z "$(fleet_backlog_v2_of "$2")" ]
 }
 
 fleet_successor_startable_core() {
   # The same without the queue's records: what the source's record and the
-  # follow-up's own files say.
+  # follow-up's own files say. A follow-up that ended is told first and without
+  # a process: its record stays for good, and every tick meets it again.
   local n
+  case "$3" in
+    대기) ;;
+    예) [ ! -e "${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/run/$2/done" ] || return 1 ;;
+    *) return 1 ;;
+  esac
   fleet_successor_current "$1" "$2" || return 1
   n=$(fleet_successor_launches "$1" "$2")
   [ "${n:-0}" -lt 2 ] || return 1
-  case "$3" in
-    대기) return 0 ;;
-    예) ;;
-    *) return 1 ;;
-  esac
-  [ ! -e "${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/run/$2/done" ] || return 1
-  ! fleet_successor_stands "$4" "$2"
+  [ "$3" = "대기" ] || ! fleet_successor_stands "$4" "$2"
 }
 
 fleet_successor_held() {
@@ -2757,35 +2756,54 @@ fleet_successor_held() {
   ( SUCCESSOR_SOURCE_ONLY=1 . "$FLEET_DIR/successor.sh" && sc_claim_held "$SC_ROOT/$1" ) >/dev/null 2>&1
 }
 
-fleet_successor_due() {
-  # fleet_successor_due <session|start> — `<처음 시각>\t<source id>`, one a line,
-  # of the records of any account that wait for a headless session (`세션 판단`,
-  # due by fleet_successor_session_due), or for their follow-up to start
-  # (`열었음`, fleet_successor_startable, opened by the host or by a session that
-  # is gone, and claimed by nobody).
-  local want="$1" f src row st wk first up who sess tries succ base
+fleet_successor_rows() {
+  # fleet_successor_rows <session|start|any> — the source id and the fields
+  # fleet_successor_due judges, one line a record that waits for a headless
+  # session (`대기 중`, `세션 판단`), names a follow-up it opened (`열었음`), or
+  # either. ONE `jq` READS EVERY RECORD: a host keeps one per ended run for
+  # good, and a process each would make a tick dearer with every run. The shell
+  # reads the files and hands each over as one line, so a record that cannot be
+  # parsed is passed over alone.
+  # The separator is not white space: `read` folds a run of tabs into one, and
+  # an empty field would shift every field after it.
+  local f src body
   for f in "$PACE_ROOT/successor"/*/record.json; do
     [ -f "$f" ] || continue
-    src=$(basename "$(dirname "$f")")
-    # A separator that is not white space: `read` folds a run of tabs into one,
-    # and an empty field would shift every field after it.
-    row=$(jq -r '[.["상태"] // "", .["대기 종류"] // "", .["처음 시각"] // "", .["기동"] // "", .["담당"] // "", .["세션"] // "", (.["시도"] // 0 | tostring), .["후속"] // "", .["베이스"] // ""] | join("\u001f")' "$f" 2>/dev/null || true)
-    [ -n "$row" ] || continue
-    IFS=$'\037' read -r st wk first up who sess tries succ base <<EOF
-$row
-EOF
-    case "$want" in
-      session)
-        [ "$st" = "대기 중" ] && [ "$wk" = "세션 판단" ] || continue
+    src=${f%/record.json}; src=${src##*/}
+    body=""
+    { IFS= read -r -d '' body < "$f"; } 2>/dev/null || true
+    printf '%s\t%s\n' "$src" "${body//$'\n'/ }"
+  done | jq -rR --arg want "$1" '
+    index("\t") as $i | .[:$i] as $src
+    | (.[$i + 1:] | fromjson? // empty) | objects
+    | (.["상태"] // "") as $st
+    | select(($want != "start" and $st == "대기 중" and .["대기 종류"] == "세션 판단")
+             or ($want != "session" and $st == "열었음"))
+    | [$src, $st, .["처음 시각"] // "", .["기동"] // "", .["담당"] // "", .["세션"] // "",
+       (.["시도"] // 0 | tostring), .["후속"] // "", .["베이스"] // ""] | join("\u001f")' 2>/dev/null || true
+}
+
+fleet_successor_due() {
+  # fleet_successor_due <session|start|any> — `<처음 시각>\t<source id>`, one a
+  # line, of the records of any account that wait for a headless session (`세션
+  # 판단`, due by fleet_successor_session_due), or for their follow-up to start
+  # (`열었음`, fleet_successor_startable, opened by the host or by a session that
+  # is gone, and claimed by nobody), or for either.
+  local src st first up who sess tries succ base
+  while IFS=$'\037' read -r src st first up who sess tries succ base; do
+    case "$st" in
+      "대기 중")
         fleet_successor_session_due "$src" "$tries" || continue ;;
-      start)
-        [ "$st" = "열었음" ] || continue
+      "열었음")
         fleet_successor_startable "$src" "$succ" "$up" "$base" || continue
         [ "$who" = "호스트" ] || fleet_successor_opener_gone "$sess" || continue
         ! fleet_successor_held "$src" || continue ;;
+      *) continue ;;
     esac
     printf '%s\t%s\n' "$first" "$src"
-  done
+  done <<EOF
+$(fleet_successor_rows "$1")
+EOF
 }
 
 fleet_successor_pick() {
@@ -4584,7 +4602,7 @@ fleet_dispatch_idle() {
   done <<EOF
 $ids
 EOF
-  fleet_successor_off || [ -z "$(fleet_successor_due session)$(fleet_successor_due start)" ]
+  fleet_successor_off || [ -z "$(fleet_successor_due any)" ]
 }
 
 fleet_dispatch() {

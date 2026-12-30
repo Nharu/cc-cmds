@@ -90,7 +90,9 @@ ORCH="$repo_root/plugins/cc-cmds/orchestrator"
 TEST_WAIT_FIXTURE="$repo_root/scripts/wait-fixture.sh"
 export TEST_WAIT_FIXTURE
 
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/cc-fleet-test.XXXXXX")
+# Without a directory the suite stops here: `cd ""` stays where it is, and the
+# trap below would then remove the directory the suite was started from.
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/cc-fleet-test.XXXXXX") || exit 1
 # Spelled as fleet.sh spells its own directory: a TMPDIR that ends in `/` leaves
 # a double one, and no process would then be found by this path.
 WORK=$(cd "$WORK" && pwd)
@@ -2349,6 +2351,37 @@ a_fresh a-idle-succ; s_opened SI1 SNI "$H2"
 check "이른 종료: 다른 레이블 계정의 후속이 기동을 기다려도 이어 간다" "$(idle_got idle-succ)" "0/1"
 : > "$PACE/successor.off"
 check "이른 종료: successor.off 면 그 후속은 할 일이 아니다" "$(idle_got idle-off)" "1/0"
+a_fresh a-idle-sess; s_session SI2 "$H2"
+check "이른 종료: 세션 판단을 기다리는 기록만 있어도 이어 간다" "$(idle_got idle-sess)" "0/1"
+printf 'a\tx\nb\tx\n' > "$PACE/successor/SI2/session.launches"
+check "이른 종료: 두 번 띄운 판정 세션은 할 일이 아니다" "$(idle_got idle-sess2)" "1/0"
+
+# The records of ended follow-ups stay for good, so what a tick spends on them
+# does not grow with their number, and a broken one hides none after it.
+JQN="$WORK/bin-jqn"; mkdir -p "$JQN"
+cat > "$JQN/jq" <<EOF
+#!/usr/bin/env bash
+printf 'jq\n' >> "$WORK/jq.log"
+exec "$(command -v jq)" "\$@"
+EOF
+chmod +x "$JQN/jq"
+idle_jq() { : > "$WORK/jq.log"; PATH="$JQN:$PATH" fleet_cc >/dev/null 2>"$WORK/$1.err"; count_lines "$WORK/jq.log"; }
+s_done() {
+  # s_done <source> <follow-up> — a record whose follow-up was started and ended.
+  s_opened "$1" "$2" "$H2"
+  jq '.["기동"] = "예"' "$PACE/successor/$1/record.json" > "$WORK/rec.tmp" && cp "$WORK/rec.tmp" "$PACE/successor/$1/record.json"
+  mkdir -p "$WORK/xdg/cc-cmds/run/$2"; : > "$WORK/xdg/cc-cmds/run/$2/done"
+}
+a_fresh a-idle-many; s_done SM0 SMN0
+n_one=$(idle_jq idle-one)
+for s_i in 1 2 3 4 5 6 7 8; do s_done "SM$s_i" "SMN$s_i"; done
+n_many=$(idle_jq idle-many)
+check "이른 종료: 끝난 후속의 기록이 늘어도 틱이 띄우는 jq 수는 같다" \
+  "$n_many:$( [ "$n_one" -gt 0 ] && printf counted):$(grep -c '할 일이 없다' "$WORK/idle-many.err" || true)" "$n_one:counted:1"
+mkdir -p "$PACE/successor/SA0"; printf '{"schema":"cc-succ' > "$PACE/successor/SA0/record.json"
+s_opened SZ1 SZN1 "$H2"
+check "이른 종료: 깨진 기록이 앞에 있어도 뒤의 후속을 읽어 이어 간다" "$(idle_got idle-broken)" "0/1"
+rm -rf "$WORK"/xdg/cc-cmds/run/S[IMZ]*
 
 # --- throughput ------------------------------------------------------------------------------------------------------
 t_run() {

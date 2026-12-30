@@ -40,7 +40,9 @@ if ! command -v python3 >/dev/null 2>&1; then
   exit 0
 fi
 
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/cc-observer-test.XXXXXX")
+# Without a directory the suite stops here: `cd ""` stays where it is, and the
+# trap below would then remove the directory the suite was started from.
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/cc-observer-test.XXXXXX") || exit 1
 WORK=$(cd "$WORK" && pwd -P)
 S="$WORK/state"
 export XDG_STATE_HOME="$S"

@@ -57,7 +57,9 @@ script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 ORCH="$repo_root/plugins/cc-cmds/orchestrator"
 
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/cc-successor-test.XXXXXX")
+# Without a directory the suite stops here: `cd ""` stays where it is, and the
+# trap below would then remove the directory the suite was started from.
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/cc-successor-test.XXXXXX") || exit 1
 WORK=$(cd "$WORK" && pwd -P)
 trap 'rm -rf "$WORK"' EXIT
 # shellcheck source=wait-fixture.sh
