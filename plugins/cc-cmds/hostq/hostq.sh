@@ -984,7 +984,9 @@ hq_sig_free() {
 # Pauses for HQ_POLL seconds on the pipe of hq_pipe_open. A trap that runs inside
 # `read -t` is cut short when the time runs out, and its `exit` is lost, so a
 # signal is only kept here, as between hq_sig_hold and hq_sig_free. It also writes
-# a line to the pipe: the read ends at once, and so does the wait.
+# a line to the pipe: the read ends at once, and so does the wait. In bash 3.2 a
+# signal in the very instant the time runs out can still be lost, rarely; the next
+# one ends the wait.
 hq_pause() {
   HQ_KEPT=""
   trap 'HQ_KEPT=${HQ_KEPT:-2}; echo >&"$HQ_PIPE_FD"' INT

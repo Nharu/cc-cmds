@@ -3084,7 +3084,8 @@ fleet_master_cred_read() {
 # A trap that runs inside `read -t` is cut short when the time runs out, and its
 # `exit` is lost. So from fleet_master_sig_hold to fleet_master_sig_free, around
 # such a read, a signal is only kept, and fleet_master_sig_free ends the shell
-# for it. Both belong to a shell whose trap for TERM and INT is `exit 143`.
+# for it. Both belong to a shell whose trap for TERM and INT is `exit 143`. In
+# bash 3.2 a signal in the very instant the time runs out can still be lost, rarely.
 FLEET_MASTER_KEPT=""
 fleet_master_sig_hold() {
   FLEET_MASTER_KEPT=""
