@@ -34,7 +34,8 @@
 # phase listing its piece paths in `part` order (phases in `LC_ALL=C` byte
 # order, `근거.md` and the sibling `<stage key>.boundary/` left out), one line
 # giving the line range of every `### Step` section of that lead's SKILL.md
-# (for the review lead also its fix record, lead-fix and re-check sections),
+# (for the review lead also its fix record, lead-fix and re-check sections, and
+# the `#### ` part of Step 4 by itself, which Step 4's own range stops before),
 # and the recovery rule the lead's compaction sentence follows (for the review
 # lead also what a dispatch that spawns no review team reads). A stage has one
 # lead; should pieces of both be there, the lead of the first piece in name
@@ -132,13 +133,15 @@ lead_read_block() {
   ranges=$(LC_ALL=C awk -v lead="$lead" '
     /^(```|~~~)/ { fence = !fence; next }
     fence { next }
-    /^(## |### )/ { if (open) { out = out sep head "=" start "-" (NR - 1); sep = "; "; open = 0 } }
-    /^### Step/ || (lead == "review-unattended" && /^## (The fix record and its path|Lead-fix mode|Re-check of the cap cycle)/) { head = $0; start = NR; open = 1 }
+    { sub4 = (lead == "review-unattended" && instep4 && /^#### /) }
+    /^(## |### )/ || sub4 { if (open) { out = out sep head "=" start "-" (NR - 1); sep = "; "; open = 0 } }
+    /^(## |### )/ { instep4 = /^### Step 4: / }
+    /^### Step/ || sub4 || (lead == "review-unattended" && /^## (The fix record and its path|Lead-fix mode|Re-check of the cap cycle)/) { head = $0; start = NR; open = 1 }
     END { if (open) out = out sep head "=" start "-" NR; if (out == "") exit 1; print out }' "$skill") || return 1
   case "$lead" in
     review-unattended)
       who="리뷰"
-      rule="After any compaction, Read in one response what the last \`[cc-lead-read]\` block lists for where you are: before round 1 is dispatched, the \`파견전\` pieces; from then until synthesis, the \`재진입\` pieces, and the \`라운드2+\` pieces as well when a later round is about to be dispatched or is out; in synthesis, the \`합성\` pieces, and the \`재진입\` pieces as well while a member you spawned has not returned its witness; at any point, the pieces of a trigger that has fired and is still in use. Read with them the review-unattended SKILL.md's section for the step you are in, by the line range that block gives, and no other part of this skill's own files; the \`구성원공용\` piece is for members and you do not Read it. **A dispatch that spawns no review team has no round 1, so it never Reads the \`파견전\` pieces, on entry or after a compaction.** Under \`--lead-fix\`, after a compaction Read the \`트리거:리드수정\` pieces with the sections \`## Lead-fix mode\` and \`## The fix record and its path\`. Under \`--recover\`, Read the \`재진입\` pieces on entry; after a compaction Read the \`트리거:복구\` pieces, the \`재진입\` pieces until every role is resolved, the \`합성\` pieces once synthesis has begun, and the part of \`references/recovery-arm.md\` you are following. In every dispatch, the section of the mode you are in, and the parts of this skill's own files that your section names, count as the section for the step you are in." ;;
+      rule="After any compaction, Read in one response what the last \`[cc-lead-read]\` block lists for where you are: before round 1 is dispatched, the \`파견전\` pieces; while the witnesses of a dispatched round are still coming in, the \`재진입\` pieces; when you judge witness bodies, dispatch a later round or judge convergence, the \`라운드2+\` pieces, and then the parts Step 4's **After a compaction, Read the round rules again** bullet lists; in synthesis, the \`합성\` pieces, and the \`재진입\` pieces as well while a member you spawned has not returned its witness; once the report is saved, the \`트리거:정리\` pieces; at any point, the pieces of a trigger that has fired and is still in use. Read with them the review-unattended SKILL.md's section for the step you are in, by the line range that block gives — the range of Step 4's \`#### \` heading only when there is a P0 candidate — and no other part of this skill's own files; the \`구성원공용\` piece is for members and you do not Read it. **A dispatch that spawns no review team has no round 1, so it never Reads the \`파견전\` pieces, on entry or after a compaction.** Under \`--lead-fix\`, after a compaction Read the \`트리거:리드수정\` pieces with the sections \`## Lead-fix mode\` and \`## The fix record and its path\`. Under \`--recover\`, Read the \`재진입\` and \`트리거:무응답\` pieces on entry; after a compaction Read the \`트리거:복구\` pieces, the \`재진입\` and \`트리거:무응답\` pieces until every role is resolved, the \`합성\` pieces once synthesis has begun, and the part of \`references/recovery-arm.md\` you are following. In every dispatch, the section of the mode you are in, and the parts of this skill's own files that your section names, count as the section for the step you are in." ;;
     *)
       who="토론"
       rule="After any compaction, Read in one response every piece of the phase you are in as the last \`[cc-lead-read]\` block lists them, together with the design-discuss-unattended SKILL.md's section for the step you are in, read by the line range that block gives for that step's heading, and the \`재진입\` pieces as well while a member you spawned has not returned its witness." ;;

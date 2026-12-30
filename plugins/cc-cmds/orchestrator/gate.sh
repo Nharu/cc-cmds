@@ -30193,7 +30193,8 @@ gate_shift_halts_json() {
   # and each cone row a shift wrote when the gate could not write the record
   # (`사유=교대 정지 기록 불가 — <자리>`), which no answer can reach and which
   # therefore holds for the rest of the run. `보류` is the cone's members now,
-  # the anchor left out. A segment that has ended is left out.
+  # the anchor left out. A segment that has ended is left out, and so is an
+  # evidence request withdrawn because its parked segment resumed.
   #
   # THIS IS THE HOLD A LATER SHIFT READS. The gate does not refuse acts on such
   # a cone, and the shift that wrote it hands over with no memory its successor
@@ -30217,6 +30218,10 @@ gate_shift_halts_json() {
       LC_ALL=C awk -v r="| 중단 기록=$rec |" '
         index($0, "- `중단 답` ") == 1 && index($0, r) { f = 1 }
         END { exit !f }' "$LEDGER" 2>/dev/null && continue
+      if [ -n "$(gate_row_field "$row" 'park 세그먼트')" ] \
+         && [ -n "$(cc_halt_withdrawn_line "$LEDGER" "$(gate_halt_record_tail "$rec")")" ]; then
+        continue
+      fi
     else
       why=$(gate_row_field "$row" '사유')
       case "$why" in
@@ -30293,7 +30298,26 @@ gate_answer_tracks() {
   # The answer to a stop the reflection itself reached comes before it: that one
   # is carried only while the reflection's attempt is the key's last halt, which
   # a publish attempt's row ends.
+  #
+  # A TERMINATION CLAUSE'S KEY HOLDS ONE LAST ANSWER PER RECORD. One request can
+  # ask about several clauses, and a later request on the same key may ask again
+  # about some of them only: its answer does not carry out what the earlier
+  # answer still owes the others. So on a `clause-<id>` key, asked with no second
+  # argument, the last row of every record is printed, in ledger order.
   local want="${2:-}" l ban='' oth='' step
+  if [ -z "$want" ] && gate_clause_key_id "$1" >/dev/null; then
+    GATE_ATR_KEY="$1" LC_ALL=C awk '
+      { n = split($0, a, "|"); k = ""; r = ""
+        for (i = 2; i <= n; i++) {
+          s = a[i]; sub(/^ +/, "", s); sub(/[ \t]+$/, "", s)
+          if (index(s, "세그먼트=") == 1) k = substr(s, length("세그먼트=") + 1)
+          if (index(s, "중단 기록=") == 1) r = substr(s, length("중단 기록=") + 1)
+        }
+        if (k != ENVIRON["GATE_ATR_KEY"]) next
+        row[NR] = $0; rec[NR] = r; last[r] = NR }
+      END { for (i = 1; i <= NR; i++) if ((i in row) && last[rec[i]] == i) print row[i] }'
+    return 0
+  fi
   while IFS= read -r l; do
     case "$l" in *"| 세그먼트=$1 |"*) ;; *) continue ;; esac
     if halt_step_has_prefix "$(gate_row_field "${l#*:}" '중단 기록')" '금지-후보'; then
@@ -30338,7 +30362,9 @@ gate_answered_halts_json() {
   # has changed their mind, and the later answer is the one to hand on. The
   # visual publish key can hold two: its last `금지-후보` answer is an element
   # of its own beside its last answer to any other record, in the order the
-  # shift routes them (`gate_answer_tracks`).
+  # shift routes them (`gate_answer_tracks`). A termination clause's key holds
+  # one per record, and an answer to a request about several clauses also
+  # carries `미정산 절`: the clauses the shift has not settled on it yet.
   local LC_CTYPE=C; export LC_CTYPE
   # Every reader below consumes its whole input — no `exit` in awk, no `head` —
   # because an early-exiting reader kills the writer with SIGPIPE and, under
@@ -30404,7 +30430,15 @@ gate_answered_halts_json() {
         rwhy=$GATE_HALT_ROUTE_REASON
       fi
     fi
-    printf '    {"segment": "%s", "record": "%s", "skill": "%s", "option": "%s", "answered_by": "%s", "draft_adopted": "%s", "attachment": "%s", "origin_run": "%s", "route": "%s", "route_refusal": "%s", "carry_prompt": "%s", "line": %s, "state": "%s"}' \
+    local rgrp rid ropen=''
+    rgrp=$(gate_shift_halt_group "$rrec")
+    if [ -n "$rgrp" ]; then
+      for rid in $(gate_shift_halt_group_open <<<"$rgrp"); do
+        ropen="$ropen${ropen:+, }\"$(gate_json_escape "$rid")\""
+      done
+      ropen=", \"미정산 절\": [$ropen]"
+    fi
+    printf '    {"segment": "%s", "record": "%s", "skill": "%s", "option": "%s", "answered_by": "%s", "draft_adopted": "%s", "attachment": "%s", "origin_run": "%s", "route": "%s", "route_refusal": "%s", "carry_prompt": "%s", "line": %s, "state": "%s"%s}' \
       "$(gate_json_escape "$key")" \
       "$(gate_json_escape "$rrec")" \
       "$(gate_json_escape "$(gate_row_field "$row" '스킬')")" \
@@ -30417,7 +30451,8 @@ gate_answered_halts_json() {
       "$(gate_json_escape "$rwhy")" \
       "$(gate_json_escape "$(gate_carry_prompt_of "$ln" 2>/dev/null)")" \
       "$ln" \
-      "$(if gate_halt_answer_deferred "$LEDGER" "$ln"; then printf '이월'; else printf '열림'; fi)"
+      "$(if gate_halt_answer_deferred "$LEDGER" "$ln"; then printf '이월'; else printf '열림'; fi)" \
+      "$ropen"
   done
   [ "$first" = "1" ] || printf '\n'
 }
@@ -30504,8 +30539,11 @@ gate_halt_answer_consumer() {
   # on the key, or a resolution of a block anchored on it. Whichever comes
   # first is the consumer. A termination clause's evidence request
   # (`clause-<id>`) has no segment to act on: the shift carries its answer out
-  # by writing that clause's `종료 절` row, or by asking again on the same key
-  # when the attachment falls short, so either of those spends it too. A base
+  # by writing that clause's `종료 절` row, or by asking again about the clause
+  # when the attachment falls short, so either of those spends it too. An answer
+  # to a request about several clauses is spent by nothing less than the last
+  # of them being closed that way, or by the withdrawal of the request when its
+  # parked segment resumes (`gate_shift_halt_group_spent_line`). A base
   # move's record is carried out by the gate itself: the `원인=해소` block it
   # writes on the record's anchor (a segment or `베이스-<별칭>`) when it lifts
   # the latch is the resolution that spends the answer.
@@ -30633,9 +30671,19 @@ EOF
       sr=$acc
     fi
   fi
-  if [ "$1" = "${LEDGER:-}" ] \
-     && [ -n "$(gate_shift_halt_row_of "$(gate_row_field "$(sed -n "${3}p" "$1" 2>/dev/null)" '중단 기록')")" ]; then
+  local shrec shgrp=''
+  shrec=$(gate_row_field "$arow" '중단 기록')
+  if [ "$1" = "${LEDGER:-}" ]; then shgrp=$(gate_shift_halt_group "$shrec"); fi
+  if [ -n "$shgrp" ]; then
+    st=$(gate_shift_halt_group_spent_line <<<"$shgrp")
+    [ -z "$st" ] || sr="$st:$(sed -n "${st}p" "$1" 2>/dev/null)"
+  elif [ "$1" = "${LEDGER:-}" ] && [ -n "$(gate_shift_halt_row_of "$shrec")" ]; then
     st=$(LC_ALL=C awk -v l="$3" -v k="$2" '
+      function covers(s,   i) {
+        if (!(i = index(s, "| 묶인 절="))) return 0
+        s = substr(s, i + length("| 묶인 절=")); sub(/ \|.*$/, "", s)
+        return index("," s ",", "," cid ",") > 0
+      }
       NR > l && !p {
         if ((index($0, "- `segment` ") == 1 && index($0, "| id=" k " |")) \
             || ((index($0, "- `자율 승인` ") == 1 || index($0, "- `승인` ") == 1) \
@@ -30644,8 +30692,8 @@ EOF
             || (index($0, "- `blocked` ") == 1 && index($0, "| 앵커 세그먼트=" k " |") \
                 && index($0, "| 원인=해소 |")) \
             || (cid != "" && index($0, "- `종료 절` ") == 1 && index($0, "| id=" cid " |")) \
-            || (cid != "" && index($0, "- `blocked` ") == 1 && index($0, "| 앵커 세그먼트=" k " |") \
-                && index($0, "| 중단 기록="))) { print NR ":" $0; p = 1 }
+            || (cid != "" && index($0, "- `blocked` ") == 1 && index($0, "| 중단 기록=") \
+                && (index($0, "| 앵커 세그먼트=" k " |") || covers($0)))) { print NR ":" $0; p = 1 }
       }' cid="$(gate_clause_key_id "$2" 2>/dev/null || true)" "$1" 2>/dev/null)
     if [ -n "$st" ] && { [ -z "$sr" ] || [ "${st%%:*}" -lt "${sr%%:*}" ]; }; then
       sr=$st
@@ -35546,7 +35594,22 @@ gate_halt_answer_route() {
     # No terminal condition: two of the shift's stop sites arise on a segment
     # that already has its `머지됨` row, and their `재시도` writes a second one.
     id=교대-정지
-    if cl=$(gate_clause_key_id "$key"); then
+    local grp gopen gid
+    grp=$(gate_shift_halt_group "$rec")
+    if [ -n "$grp" ]; then
+      # One answer settles every clause the request asks about, so the shift has
+      # something to carry out while one of them is unsettled and the parked
+      # segment has not resumed.
+      gopen=''
+      for gid in $(awk -F '\t' 'NR > 1 { print $1 }' <<<"$grp"); do
+        case "$(gate_clause_last_state "$gid")" in 충족|불가능|이관) ;; *) gopen=1 ;; esac
+      done
+      if [ "$(awk -F '\t' 'NR == 1 { print $2 }' <<<"$grp")" != "0" ]; then
+        why="이 요청이 물은 park 세그먼트가 재개돼 요청이 거둬졌습니다 — 교대가 이 답을 실행할 갈래가 없습니다"
+      elif [ -z "$gopen" ]; then
+        why="이 요청에 묶인 종료 절이 모두 이미 정산돼 교대가 이 답을 실행할 갈래가 없습니다"
+      fi
+    elif cl=$(gate_clause_key_id "$key"); then
       # A clause's evidence request has no segment row; the shift carries the
       # answer out by settling that clause, which it can do only while the
       # clause is still unsettled.
@@ -36337,10 +36400,11 @@ gate_shift_halt_site_row() {
 }
 
 gate_shift_halt_options() {
-  # gate_shift_halt_options <자리> [<앵커>] [<다음>] — the option lines of that
-  # site's record, each `- \`<라벨>\` — <설명>`, the form the seat's answer is
-  # matched against. The site's extra options from the fifth field follow the
-  # two fixed ones, in the same form.
+  # gate_shift_halt_options <자리> [<앵커>] [<다음>] [<묶인 절>] — the option lines
+  # of that site's record, each `- \`<라벨>\` — <설명>`, the form the seat's
+  # answer is matched against. The site's extra options from the fifth field
+  # follow the two fixed ones, in the same form. With <묶인 절>, an evidence
+  # request's descriptions speak of every clause the request asks about.
   #
   # A MERGE REFUSAL ON A CI VALUE OFFERS A THIRD OPTION. When the segment's
   # `다음` is `CI 기존 실패` or `CI 수정 한도`, the head is red and a retry
@@ -36358,9 +36422,11 @@ gate_shift_halt_options() {
   # A clause's evidence request settles a termination clause, not a segment,
   # so neither `재시도` nor `세그먼트 park` names anything a shift could do.
   if [ "$1" = "종료 절 근거" ]; then
-    printf '%s\n' "- \`근거 제출\` — 좌석이나 사람이 질문이 요구하는 실행·확인을 하고 그 결과를 첨부로 남기면, 다음 교대가 첨부를 읽어 이 절을 충족으로 정산하거나, 모자라면 다시 요청한다"
-    printf '%s\n' "- \`불가능으로 정산\` — 다음 교대가 이 답을 근거로 이 절을 불가능으로 정산한다. 런은 무효화로 끝나고 이 런의 목표를 닫는다 — 좌석은 후속 런을 열지 않는다"
-    printf '%s\n' "- \`불가능으로 정산하고 이어 가기\` — 다음 교대가 이 답을 근거로 이 절을 불가능으로 정산한다. 런은 무효화로 끝나고, 멈춘 원인이 풀렸다는 근거가 있을 때 좌석이 후속 런을 연다"
+    local which='이 절을'
+    [ -z "${4:-}" ] || which='묶인 절 전부를'
+    printf '%s\n' "- \`근거 제출\` — 좌석이나 사람이 질문이 요구하는 실행·확인을 하고 그 결과를 첨부로 남기면, 다음 교대가 첨부를 읽어 $which 충족으로 정산하거나, 모자라면 다시 요청한다"
+    printf '%s\n' "- \`불가능으로 정산\` — 다음 교대가 이 답을 근거로 $which 불가능으로 정산한다. 런은 무효화로 끝나고 이 런의 목표를 닫는다 — 좌석은 후속 런을 열지 않는다"
+    printf '%s\n' "- \`불가능으로 정산하고 이어 가기\` — 다음 교대가 이 답을 근거로 $which 불가능으로 정산한다. 런은 무효화로 끝나고, 멈춘 원인이 풀렸다는 근거가 있을 때 좌석이 후속 런을 연다"
     return 0
   fi
   retry=$(printf '%s' "$row" | cut -d'|' -f4)
@@ -36438,20 +36504,21 @@ EOF
 }
 
 gate_shift_halt_risks() {
-  # gate_shift_halt_risks <자리> [<앵커>] [<다음>] [<귀결 절>] — the
+  # gate_shift_halt_risks <자리> [<앵커>] [<다음>] [<귀결 절>] [<묶인 절>] — the
   # `**선택지 리스크**` value of that site's record: one part per option, in the
   # order `gate_shift_halt_options` prints them for the same anchor and `다음`,
   # each `` `<라벨>` — <리스크> ``, joined with ` / `. Nothing (exit 1) when the
   # site is not in the table; a label the risk table lacks is written `미기재`,
   # which the morning report counts. With <귀결 절>, the `세그먼트 park` risk
-  # also says that those clauses are settled `불가능` on the answer.
+  # also says that those clauses are settled `불가능` on the answer. With
+  # <묶인 절>, the table's sentence about one clause is said of all of them.
   #
   # A `적용 정산` record over a park the pre-apply check wrote speaks of a
   # command that never ran: its `재실행` and `사람 확인 정산` take the two
   # sentences below in place of the table's double-apply ones, which belong to
   # `park 적용=불명` alone.
   local site="$1" pcl="${4:-}" opts line label risk out='' ckp=''
-  opts=$(gate_shift_halt_options "$site" "${2:-}" "${3:-}") || return 1
+  opts=$(gate_shift_halt_options "$site" "${2:-}" "${3:-}" "${5:-}") || return 1
   [ "$site" = "적용 정산" ] && [ -n "${2:-}" ] && gate_apply_check_park "$2" && ckp=1
   while IFS= read -r line; do
     case "$line" in
@@ -36464,6 +36531,10 @@ gate_shift_halt_risks() {
         재실행) risk='적용 직전 점검을 다시 지나면 동결된 적용 명령이 이 세그먼트에서 처음 실행됩니다' ;;
         '사람 확인 정산') risk='런이 적용 명령을 한 번도 돌리지 않은 채 사람의 확인으로 완료 정산합니다 — 사람이 대상에 직접 적용했을 때만 고릅니다' ;;
       esac
+    fi
+    if [ -n "${5:-}" ]; then
+      case "$risk" in '이 절이 '*) risk="묶인 절 전부가 ${risk#이 절이 }" ;; esac
+      case "$risk" in *'그 절이 요구한'*) risk="${risk%%그 절이 요구한*}그 절들이 요구한${risk#*그 절이 요구한}" ;; esac
     fi
     if [ -n "$pcl" ] && [ -n "$risk" ] && [ "$label" = "$GATE_HALT_FIXED_PARK" ]; then
       risk="$risk. 이 답으로 종료 절 ${pcl//,/·} 도 불가능으로 정산되어 런이 무효화로 끝납니다"
@@ -36681,6 +36752,30 @@ gate_clause_answer_cited() {
   row=$(sed -n "${n}p" "${LEDGER:-/dev/null}" 2>/dev/null)
   case "$row" in '- `중단 답`'*) ;; *) return 1 ;; esac
   [ "$(gate_row_field "$row" '중단 기록')" = "$req" ] && [ "$(gate_row_field "$row" '선택지')" = "$3" ]
+}
+
+gate_clause_answer_withdrawn() {
+  # gate_clause_answer_withdrawn <id> <근거> — exit 0, printing `<n>`, when the
+  # grounds cite a `중단 답 줄 <n>` whose row answers an evidence request that
+  # asked about this clause and that its parked segment's resume withdrew.
+  local n row grp
+  while IFS= read -r n; do
+    n=${n##* }
+    case "$n" in ''|0*) continue ;; esac
+    [ "${#n}" -le 9 ] || continue
+    row=$(sed -n "${n}p" "${LEDGER:-/dev/null}" 2>/dev/null)
+    case "$row" in '- `중단 답`'*) ;; *) continue ;; esac
+    grp=$(gate_shift_halt_group "$(gate_row_field "$row" '중단 기록')")
+    [ -n "$grp" ] || continue
+    if GATE_CAW_ID="$1" LC_ALL=C awk -F '\t' '
+         NR == 1 { wd = $2 + 0; next }
+         $1 == ENVIRON["GATE_CAW_ID"] { hit = 1 }
+         END { exit !(hit && wd) }' <<<"$grp"; then
+      printf '%s' "$n"
+      return 0
+    fi
+  done < <(grep -oE '중단 답 줄 [0-9]+' <<<"$2" || true)
+  return 1
 }
 
 gate_clause_ci_checks_state() {
@@ -36966,22 +37061,97 @@ gate_handover_relaunch_due() {
 gate_clause_open_request() {
   # gate_clause_open_request <id> — the record of that clause's evidence
   # request whose answer no shift has carried out yet, or nothing. A request
-  # is closed by a later `종료 절` row of the same id; a later request on the
-  # same key takes its place.
-  local key="clause-$1" r rec=''
-  while IFS= read -r r; do
-    [ -n "$r" ] || continue
-    case "$r" in
-      '- `blocked`'*)
-        [ "$(gate_row_field "$r" '앵커 세그먼트')" = "$key" ] || continue
-        [ -n "$(gate_row_field "$r" '중단 기록')" ] && rec=$(gate_row_field "$r" '중단 기록') ;;
-      '- `종료 절`'*)
-        [ "$(gate_row_field "$r" 'id')" = "$1" ] && rec='' ;;
-    esac
-  done <<EOF
-$( { grep -E '^- `(blocked|종료 절)`' "${LEDGER:-/dev/null}" 2>/dev/null || true; } )
-EOF
+  # covers the clause when its row stands on the clause's own key or lists the
+  # clause in `묶인 절`. It is closed for the clause by a later `종료 절` row of
+  # the same id — the other clauses it covers stay open — and a later request
+  # that covers the clause takes its place. A request about a parked segment's
+  # clauses is closed for all of them when that segment resumes
+  # (`cc_halt_withdrawn_line`).
+  local rec
+  rec=$(GATE_COR_ID="$1" LC_ALL=C awk '
+    function fld(name,   n, i, a, s, v) {
+      n = split($0, a, "|"); v = ""
+      for (i = 2; i <= n; i++) {
+        s = a[i]; sub(/^ +/, "", s); sub(/[ \t]+$/, "", s)
+        if (index(s, name "=") == 1) v = substr(s, length(name) + 2)
+      }
+      return v
+    }
+    BEGIN { id = ENVIRON["GATE_COR_ID"]; rec = "" }
+    index($0, "- `blocked`") == 1 {
+      if (fld("앵커 세그먼트") != "clause-" id && !index("," fld("묶인 절") ",", "," id ",")) next
+      r = fld("중단 기록"); if (r != "") rec = r
+      next
+    }
+    index($0, "- `종료 절`") == 1 && rec != "" { if (fld("id") == id) rec = "" }
+    END { printf "%s", rec }' "${LEDGER:-/dev/null}" 2>/dev/null || true)
+  [ -n "$rec" ] || return 0
+  [ -z "$(cc_halt_withdrawn_line "$LEDGER" "$(gate_halt_record_tail "$rec")")" ] || return 0
   printf '%s' "$rec"
+}
+
+gate_shift_halt_group() {
+  # gate_shift_halt_group <record> — how far the clauses one evidence request
+  # asks about together have come, or nothing when the record's vouching row
+  # carries no `묶인 절`. The first line is `withdrawn<TAB><줄>`, the ledger line
+  # that withdrew the request (`cc_halt_withdrawn_line`) or 0; then one
+  # `<id><TAB><줄>` line per clause in the row's order, the line that closed
+  # the request for that clause or 0 — the clause's first later `종료 절` row,
+  # or the row of a later request that covers it.
+  #
+  # The answer's consumer, the snapshot's open clause list, the route's
+  # condition and the settling answer of a clause all read this one listing.
+  local v ids wd
+  v=$(gate_shift_halt_row_of "$1")
+  [ -n "$v" ] || return 0
+  ids=$(gate_row_field "${v#*:}" '묶인 절')
+  [ -n "$ids" ] || return 0
+  wd=$(cc_halt_withdrawn_line "$LEDGER" "$(gate_halt_record_tail "$1")")
+  printf 'withdrawn\t%s\n' "${wd:-0}"
+  GATE_SHG_IDS="$ids" GATE_SHG_REC="$1" LC_ALL=C awk -v l="${v%%:*}" '
+    function fld(name,   n, i, a, s, v) {
+      n = split($0, a, "|"); v = ""
+      for (i = 2; i <= n; i++) {
+        s = a[i]; sub(/^ +/, "", s); sub(/[ \t]+$/, "", s)
+        if (index(s, name "=") == 1) v = substr(s, length(name) + 2)
+      }
+      return v
+    }
+    BEGIN { nc = split(ENVIRON["GATE_SHG_IDS"], c, ","); rec = ENVIRON["GATE_SHG_REC"] }
+    NR <= l { next }
+    index($0, "- `종료 절`") == 1 {
+      id = fld("id")
+      for (i = 1; i <= nc; i++) if (c[i] == id && !at[i]) at[i] = NR
+      next
+    }
+    index($0, "- `blocked`") == 1 {
+      r = fld("중단 기록"); if (r == "" || r == rec) next
+      an = fld("앵커 세그먼트"); g = "," fld("묶인 절") ","
+      for (i = 1; i <= nc; i++) if (!at[i] && (an == "clause-" c[i] || index(g, "," c[i] ","))) at[i] = NR
+    }
+    END { for (i = 1; i <= nc; i++) printf "%s\t%d\n", c[i], at[i] }' "$LEDGER" 2>/dev/null || true
+}
+
+gate_shift_halt_group_open() {
+  # gate_shift_halt_group_open — reads `gate_shift_halt_group`'s lines and
+  # prints the ids no line has closed, one per line in the same order.
+  LC_ALL=C awk -F '\t' 'NR > 1 && $2 == 0 { print $1 }'
+}
+
+gate_shift_halt_group_spent_line() {
+  # gate_shift_halt_group_spent_line — reads `gate_shift_halt_group`'s lines and
+  # prints the ledger line at which nothing of the request is left to carry
+  # out: the withdrawing line, or the line that closed the last of its clauses,
+  # whichever comes first. Nothing while one clause is open and the request
+  # was not withdrawn.
+  LC_ALL=C awk -F '\t' '
+    NR == 1 { wd = $2 + 0; next }
+    { n++; if ($2 == 0) open = 1; else if ($2 + 0 > m) m = $2 + 0 }
+    END {
+      if (!n || open) m = 0
+      if (wd && (!m || wd < m)) m = wd
+      if (m) print m
+    }'
 }
 
 # ---------------------------------------------------------------------------
@@ -37026,19 +37196,20 @@ gate_list_has() {
 }
 
 gate_park_consequence_form() {
-  # gate_park_consequence_form <절 목록> — 0 when the list is one or more clause
-  # ids joined with `,` and nothing else, each named once; otherwise warns and
+  # gate_park_consequence_form <절 목록> [<필드>] — 0 when the list is one or more
+  # clause ids joined with `,` and nothing else, each named once; otherwise
+  # warns, naming the field the list came in (`귀결 절` when not given), and
   # returns the vocabulary exit code.
-  local id seen=' '
+  local id seen=' ' fname="${2:-귀결 절}"
   case "$1" in
     ''|,*|*,|*,,*|*[!A-Za-z0-9_.,-]*)
-      warn "\`귀결 절\` is one or more termination clause ids joined with \`,\` and nothing else: ${1:-(empty)}"
+      warn "\`$fname\` is one or more termination clause ids joined with \`,\` and nothing else: ${1:-(empty)}"
       return "$GATE_EXIT_VOCAB" ;;
   esac
   for id in ${1//,/ }; do
     case "$seen" in
       *" $id "*)
-        warn "\`귀결 절\` names termination clause $id twice: $1"
+        warn "\`$fname\` names termination clause $id twice: $1"
         return "$GATE_EXIT_VOCAB" ;;
     esac
     seen="$seen$id "
@@ -37341,9 +37512,18 @@ gate_shift_halt_write() {
   # `추천 근거` (already checked by the caller), `정산` (a line copied to the end
   # of the question and the observation and to the front of `근거`), `실행 결과`,
   # `명령 초안`, `기대 결과`, `승인 대상` (one target per line), `교대` (the
-  # writing shift's ordinal; a caller that is not a shift leaves it off) and
+  # writing shift's ordinal; a caller that is not a shift leaves it off),
   # `귀결 절` (the termination clauses a `세그먼트 park` answer settles, already
-  # checked by the caller). The record's path is left in GATE_SHW_DST.
+  # checked by the caller) and, for one evidence request about the clauses a
+  # parked segment left unmet, `묶인 절` (those clauses in the manifest's order)
+  # with `park 세그먼트` (that segment), both already checked by the caller. The
+  # record's path is left in GATE_SHW_DST.
+  #
+  # WITH `묶인 절` the record names the segment and lists every clause with its
+  # manifest wording under the question, and the cone row carries both fields —
+  # the row, not the body, is what readers take the clauses from. The list is
+  # never clipped: a row that would pass the cap at its narrowest `근거` is
+  # refused before the record is put in place.
   #
   # WITH `귀결 절` the record carries a `**park 귀결 절**` line, the fixed
   # sentence at the end of the `세그먼트 park` option and the consequence in
@@ -37393,6 +37573,15 @@ gate_shift_halt_write() {
   local sgobs spc
   sgobs=$(gate_field_of '게이트 관측' "$@")
   spc=$(gate_field_of '귀결 절' "$@")
+  local sgc sps sgcl='' sgid sgf=()
+  sgc=$(gate_field_of '묶인 절' "$@")
+  sps=$(gate_field_of 'park 세그먼트' "$@")
+  if [ -n "$sgc" ]; then
+    sgf=("묶인 절=$sgc" "park 세그먼트=$sps")
+    for sgid in ${sgc//,/ }; do
+      sgcl="$sgcl- $sgid — $(gate_row_field "$(gate_clause_row "$sgid")" '문면')"$'\n'
+    done
+  fi
   # A MERGE REFUSAL AFTER THE ONE GITHUB-GROUNDED REJOIN IS A FACT, NOT A
   # QUESTION. When the segment's rejoin is spent and GitHub still reads the
   # pull request at the worktree HEAD as `DIRTY`, the record says so at the end
@@ -37460,7 +37649,17 @@ EOF
     [ -n "$scih" ] || snx=''
     sacc=$(gate_ci_accept_answer_open "$seg")
   fi
-  sopts=$(gate_shift_halt_options "$ssite" "$seg" "$snx")
+  if [ -n "$sgc" ]; then
+    slen=$(gate_row_projected_bytes 'blocked' "대상=$alias" '스코프=cone' '원인=막힘' \
+      "앵커 세그먼트=$seg" "사유=교대 정지 — $ssite" "근거=$(gate_row_safe "$sobs" 60)" "중단 기록=$sdst" \
+      "기록 다이제스트=$(printf '%064d' 0)" "자리=$ssite" ${sord:+"교대=$sord"} "${sgf[@]}" \
+      '의존 세그먼트 수=1' "의존 세그먼트=$seg")
+    if [ "$slen" -gt "$GATE_ROW_MAX" ]; then
+      warn "the row of this evidence request would be ${slen} bytes, over the row cap ${GATE_ROW_MAX} — nothing is written; ask about fewer clauses in one request"
+      return "$GATE_EXIT_RULE"
+    fi
+  fi
+  sopts=$(gate_shift_halt_options "$ssite" "$seg" "$snx" "$sgc")
   if [ -n "$spc" ]; then
     slen=$(gate_row_projected_bytes 'park 귀결' "세그먼트=$seg" "중단 기록=$sdst" \
       "기록 다이제스트=$(printf '%064d' 0)" "절=$spc")
@@ -37492,6 +37691,7 @@ EOF
     printf '**분류**: gate-unanswerable\n'
     [ -z "$scih" ] || printf '**CI 수정 head**: %s\n' "$scih"
     printf '**질문 문면**: %s%s\n' "$(printf '%s' "$sq" | tr '\n\r' '  ')" "${sverd:+ $sverd}"
+    [ -z "$sgc" ] || printf '**park 세그먼트**: %s\n**묶인 절**:\n%s' "$sps" "$sgcl"
     [ -z "$sresult" ] || printf '**실행 결과**: %s\n' "$sresult"
     [ -z "$sdraft" ] || printf '**명령 초안**: %s\n' "$(printf '%s' "$sdraft" | tr '\n\r' '  ')"
     [ -z "$sexpect" ] || printf '**기대 결과**: %s\n' "$(printf '%s' "$sexpect" | tr '\n\r' '  ')"
@@ -37504,7 +37704,7 @@ EOF
       printf '**추천**: (없음) — %s\n' "$sinfo"
       printf '**추천 근거**: (없음)\n'
     fi
-    printf '**선택지 리스크**: %s\n' "$(gate_shift_halt_risks "$ssite" "$seg" "$snx" "$spc")"
+    printf '**선택지 리스크**: %s\n' "$(gate_shift_halt_risks "$ssite" "$seg" "$snx" "$spc" "$sgc")"
     [ -z "$spc" ] || printf '**park 귀결 절**: %s\n' "${spc//,/, }"
     printf '**하네스 오류**: (없음)\n'
     printf '**관측 상세**: %s%s%s%s\n' "$(printf '%s' "$sobs" | tr '\n\r' '  ')" "${sverd:+ $sverd}" "${sghobs:+ $sghobs}" "${sgobs:+ $sgobs}"
@@ -37541,7 +37741,7 @@ EOF
     sline="${sacc:+중단 답 줄 $sacc · }${sverd:+$sverd · }$(gate_row_safe "$sobs" "$sw")"
     slen=$(gate_row_projected_bytes 'blocked' "대상=$alias" '스코프=cone' '원인=막힘' \
       "앵커 세그먼트=$seg" "사유=교대 정지 — $ssite" "근거=$sline" "중단 기록=$sdst" \
-      "기록 다이제스트=$sdig" "자리=$ssite" ${sord:+"교대=$sord"} \
+      "기록 다이제스트=$sdig" "자리=$ssite" ${sord:+"교대=$sord"} ${sgf[@]+"${sgf[@]}"} \
       '의존 세그먼트 수=999' "의존 세그먼트=$sexp")
     [ "$slen" -le "$GATE_ROW_MAX" ] && break
     sw=$((sw - 40))
@@ -37558,6 +37758,7 @@ EOF
   r=0
   GATE_SHIFT_HALT_WRITING=1 gate_record_cone "$alias" '스코프=cone' '원인=막힘' \
     "앵커 세그먼트=$seg" "사유=교대 정지 — $ssite" "근거=$sline" "중단 기록=$sdst" \
+    ${sgf[@]+"${sgf[@]}"} \
     "기록 다이제스트=$sdig" "자리=$ssite" ${sord:+"교대=$sord"} ${sfx[@]+"${sfx[@]}"} || r=$?
   if [ "$r" != "0" ]; then
     # A record with no row is one nothing vouches for and every halt scan
@@ -38209,8 +38410,10 @@ gate_shift_halt_record_intact() {
 
 gate_shift_halt_fields_refused() {
   # gate_shift_halt_fields_refused <키=값>... — true (and warned) when a caller
-  # of `act --kind blocked` passed one of the four fields only `shift-halt`
-  # writes. A `blocked` row carrying `중단 기록` and `기록 다이제스트` is what
+  # of `act --kind blocked` passed one of the fields only `shift-halt` writes:
+  # `중단 기록`, `기록 다이제스트`, `자리`, `교대`, `묶인 절` and `park 세그먼트`,
+  # the last two deciding which clauses a request covers and when it is
+  # withdrawn. A `blocked` row carrying `중단 기록` and `기록 다이제스트` is what
   # makes a file a shift's halt record, so a router able to write them by hand
   # could vouch for a record the gate never wrote.
   #
@@ -38228,7 +38431,7 @@ gate_shift_halt_fields_refused() {
   [ -z "${GATE_SHIFT_HALT_WRITING:-}" ] || return 1
   for f in "$@"; do
     case "${f%%=*}" in
-      '중단 기록'|'기록 다이제스트'|'자리'|'교대')
+      '중단 기록'|'기록 다이제스트'|'자리'|'교대'|'묶인 절'|'park 세그먼트')
         warn "\`${f%%=*}\` on a \`blocked\` row is written by \`act --kind shift-halt\` only — the gate writes the halt record and its digest itself"
         return 0 ;;
     esac
@@ -44064,7 +44267,7 @@ gate_record_cone() {
   # on trust.
   local alias="$1"; shift
   local anchor declared derived d missing="" cause dstep
-  # The four fields of a shift's halt record ride only when `shift-halt` is the
+  # The fields of a shift's halt record ride only when `shift-halt` is the
   # caller, which sets GATE_SHIFT_HALT_WRITING around this one call.
   gate_shift_halt_fields_refused "$@" && return "$GATE_EXIT_VOCAB"
   cause=$(gate_field_of '원인' "$@")
@@ -51243,6 +51446,16 @@ EOF
         *" $cid "*) : ;;
         *) warn "this termination clause is not in the manifest: ${cid}"; return "$GATE_EXIT_VOCAB" ;;
       esac
+      # AN ANSWER THE SEGMENT'S RESUME OVERTOOK SETTLES NOTHING. The request
+      # asked what to do without the parked segment; once that segment runs
+      # again its own result decides the clause, whatever the answer said.
+      local _wdn
+      case "$cst" in 충족|불가능)
+        if _wdn=$(gate_clause_answer_withdrawn "$cid" "$(gate_field_of '근거' "$@")"); then
+          warn "termination clause $cid is not settled on 중단 답 줄 ${_wdn}: the parked segment that request asked about resumed, so the request was withdrawn — leave the clause \`미정산\`, and ask again if the segment is parked again"
+          return "$GATE_EXIT_RULE"
+        fi ;;
+      esac
       case "$cst" in
         충족)
           # A CLAUSE WHOSE EVIDENCE EXISTS ONLY AFTER THE RUN ENDS IS NEVER
@@ -52421,6 +52634,18 @@ EOF
             warn "no \`shift-halt\` row of this run wrote this record, so it is not a question this run asked: $hrec"
             return "$GATE_EXIT_VOCAB"; } ;;
       esac
+      # A REQUEST ABOUT A PARKED SEGMENT'S CLAUSES IS TAKEN BACK WHEN THE SEGMENT
+      # RESUMES. The clauses are unsettled again and the segment may meet them,
+      # so an answer that arrives late settles nothing: no row and no
+      # attachment is written.
+      if [ -n "$hsrow" ] && [ -n "$(gate_row_field "${hsrow#*:}" 'park 세그먼트')" ]; then
+        local hswd
+        hswd=$(cc_halt_withdrawn_line "$LEDGER" "$(gate_halt_record_tail "$hrec")")
+        if [ -n "$hswd" ]; then
+          warn "세그먼트 $(gate_row_field "${hsrow#*:}" 'park 세그먼트') 가 원장 ${hswd} 번째 줄에서 재개돼 이 요청은 거둬졌습니다 — 묶인 절 $(gate_row_field "${hsrow#*:}" '묶인 절') 은 미정산으로 돌아갔고 이 답은 기록하지 않습니다: $hrec"
+          return "$GATE_EXIT_RULE"
+        fi
+      fi
       # THE KEY NAMES A STAGE THIS RUN DISPATCHED. The shift re-attaches or
       # re-dispatches that stage with the answer, so a key with no
       # `stage-result` row is an answer nobody can hand on. A shift's record
@@ -53176,12 +53401,13 @@ EOF
         warn "\`shift-halt\` is written by the routing shift only — a stage halts with its own record, and the seat asks a person directly"
         return "$GATE_EXIT_RULE"
       fi
-      local sf sk ssite sq sobs srec sgr srow sline spc='' spch=''
+      local sf sk ssite sq sobs srec sgr srow sline spc='' spch='' spsh='' spseg='' sbound=''
       for sf in "$@"; do
         sk="${sf%%=*}"
         case "$sk" in 자리|질문|관측|추천|추천\ 근거|절|실행|명령\ 초안|기대\ 결과) continue ;; esac
         if [ "$sk" = '귀결 절' ]; then spch=1; continue; fi
-        warn "\`shift-halt\` takes \`자리\`, \`질문\`, \`관측\`, an optional \`추천\`, an optional \`추천 근거\`, an optional \`귀결 절\` where the record offers \`세그먼트 park\` on a segment not merged yet and, at \`종료 절 근거\` only, \`절\`, \`실행\`, \`명령 초안\` and \`기대 결과\` from argv and nothing else: ${sk} — the rest is the gate's"
+        if [ "$sk" = 'park 세그먼트' ]; then spsh=1; continue; fi
+        warn "\`shift-halt\` takes \`자리\`, \`질문\`, \`관측\`, an optional \`추천\`, an optional \`추천 근거\`, an optional \`귀결 절\` where the record offers \`세그먼트 park\` on a segment not merged yet and, at \`종료 절 근거\` only, \`절\`, \`park 세그먼트\`, \`실행\`, \`명령 초안\` and \`기대 결과\` from argv and nothing else: ${sk} — the rest is the gate's"
         return "$GATE_EXIT_VOCAB"
       done
       spc=$(gate_field_of '귀결 절' "$@")
@@ -53254,22 +53480,57 @@ EOF
         [ -n "$sclause" ] || {
           warn "\`종료 절 근거\` needs \`절=<id>\` — the termination clause whose evidence is asked for"
           return "$GATE_EXIT_VOCAB"; }
-        gate_clause_key_id "clause-$sclause" >/dev/null || {
-          warn "the manifest declares no termination clause $sclause"
-          return "$GATE_EXIT_RULE"; }
-        case "$(gate_clause_last_state "$sclause")" in
-          충족|불가능|이관)
-            warn "termination clause $sclause is already settled as $(gate_clause_last_state "$sclause") — no evidence is asked for it"
-            return "$GATE_EXIT_RULE" ;;
-        esac
-        # A CLAUSE WHOSE EVIDENCE EXISTS ONLY AFTER THE RUN ENDS IS NOT ASKED
-        # ABOUT. Its evidence cannot be produced during the night, and the answer
-        # a person gave to such a request was the morning report written early;
-        # the run hands its material over instead.
-        if gate_clause_postrun "$sclause"; then
-          warn "termination clause $sclause takes its evidence only after the run ends ($(gate_clause_postrun_basis "$sclause")) — no evidence is asked for it; settle it with \`act --kind clause -- id=$sclause 상태=이관\`"
-          return "$GATE_EXIT_RULE"
+        # ONE REQUEST FOR WHAT ONE PARK LEFT UNMET. The clauses a parked segment
+        # was to meet are one decision for the person, so with `park 세그먼트`
+        # the call names them all in `절` and one answer settles them. The
+        # segment has to be parked and not merged: a merge can still meet a
+        # clause. The key is the first of the clauses in the manifest's order,
+        # whatever order the call lists them in.
+        local sids="$sclause" scid sord=''
+        if [ -n "$spsh" ]; then
+          spseg=$(gate_field_of 'park 세그먼트' "$@")
+          [ -n "$spseg" ] || {
+            warn "\`park 세그먼트\` needs the id of the parked segment whose clauses are asked about"
+            return "$GATE_EXIT_VOCAB"; }
+          if [ "$(gate_segment_field "$spseg" '상태')" != 'park' ]; then
+            warn "segment $spseg is not parked (last \`상태\`: $(gate_segment_field "$spseg" '상태')) — \`park 세그먼트\` names a segment whose last row is \`상태=park\`"
+            return "$GATE_EXIT_RULE"
+          fi
+          if [ -n "$(gate_segment_merged_line "$spseg")" ]; then
+            warn "segment $spseg has a \`상태=머지됨\` row — its clauses are asked about one by one, without \`park 세그먼트\`"
+            return "$GATE_EXIT_RULE"
+          fi
+          gate_park_consequence_form "$sclause" '절' || return "$?"
+        elif [ "${sclause#*[, ]}" != "$sclause" ]; then
+          warn "\`절\` names one termination clause: $sclause — several are asked about together only with \`park 세그먼트=<id>\`, the parked segment they stand on"
+          return "$GATE_EXIT_VOCAB"
         fi
+        for scid in ${sids//,/ }; do
+          gate_clause_key_id "clause-$scid" >/dev/null || {
+            warn "the manifest declares no termination clause $scid"
+            return "$GATE_EXIT_RULE"; }
+        done
+        if [ -n "$spsh" ]; then
+          for scid in $(gate_clause_ids); do
+            if gate_list_has "$sids" "$scid"; then sord="$sord${sord:+,}$scid"; fi
+          done
+          sids=$sord; sbound=$sord; sclause=${sord%%,*}
+        fi
+        for scid in ${sids//,/ }; do
+          case "$(gate_clause_last_state "$scid")" in
+            충족|불가능|이관)
+              warn "termination clause $scid is already settled as $(gate_clause_last_state "$scid") — no evidence is asked for it"
+              return "$GATE_EXIT_RULE" ;;
+          esac
+          # A CLAUSE WHOSE EVIDENCE EXISTS ONLY AFTER THE RUN ENDS IS NOT ASKED
+          # ABOUT. Its evidence cannot be produced during the night, and the
+          # answer a person gave to such a request was the morning report written
+          # early; the run hands its material over instead.
+          if gate_clause_postrun "$scid"; then
+            warn "termination clause $scid takes its evidence only after the run ends ($(gate_clause_postrun_basis "$scid")) — no evidence is asked for it; settle it with \`act --kind clause -- id=$scid 상태=이관\`"
+            return "$GATE_EXIT_RULE"
+          fi
+        done
         # THE EXECUTION'S RESULT IS THE GATE'S LINE, read off the cited row: the
         # shift names the row and the gate copies what it recorded, the masked
         # `요지` included, so the record carries nothing the row does not.
@@ -53278,8 +53539,8 @@ EOF
             warn "\`실행\` names no 종료 절 실행 row: $sxa"
             return "$GATE_EXIT_RULE"; }
           sxrow=${sxrow#*:}
-          [ "$(gate_row_field "$sxrow" '절')" = "$sclause" ] || {
-            warn "the execution $sxa belongs to clause $(gate_row_field "$sxrow" '절'), not $sclause"
+          gate_list_has "$sids" "$(gate_row_field "$sxrow" '절')" || {
+            warn "the execution $sxa belongs to clause $(gate_row_field "$sxrow" '절'), not $sids"
             return "$GATE_EXIT_RULE"; }
           sresult="명령 $(gate_row_field "$sxrow" '명령') · 종료 코드 $(gate_row_field "$sxrow" '종료 코드') · 요지 $(gate_row_field "$sxrow" '요지') · 출력 $(gate_row_field "$sxrow" '출력') · 출력 sha256 $(gate_row_field "$sxrow" '출력 sha256') · 행 $sxa"
         fi
@@ -53287,33 +53548,34 @@ EOF
         # One open request per clause, except the one the shift writes when an
         # answer's attachment fell short: that request carries the answer out,
         # so an answered request does not refuse its successor.
-        local cl_open cl_ans
-        cl_open=$(gate_clause_open_request "$sclause")
-        if [ -n "$cl_open" ]; then
-          cl_ans=$( { grep -n "^- \`중단 답\` " "$LEDGER" 2>/dev/null || true; } \
-                    | { grep -F "| 중단 기록=$cl_open |" || true; } | tail -1)
-          if [ -z "$cl_ans" ] || [ "$(gate_row_field "${cl_ans#*:}" '선택지')" != "근거 제출" ]; then
-            warn "an evidence request for termination clause $sclause is still waiting for its answer to be carried out: $cl_open"
+        local cl_open cl_ans cl_pc
+        for scid in ${sids//,/ }; do
+          cl_open=$(gate_clause_open_request "$scid")
+          if [ -n "$cl_open" ]; then
+            cl_ans=$( { grep -n "^- \`중단 답\` " "$LEDGER" 2>/dev/null || true; } \
+                      | { grep -F "| 중단 기록=$cl_open |" || true; } | tail -1)
+            if [ -z "$cl_ans" ] || [ "$(gate_row_field "${cl_ans#*:}" '선택지')" != "근거 제출" ]; then
+              warn "an evidence request for termination clause $scid is still waiting for its answer to be carried out: $cl_open"
+              return "$GATE_EXIT_RULE"
+            fi
+          fi
+          # A CLAUSE A PARK RECORD ALREADY ASKS ABOUT IS NOT ASKED AGAIN. While a
+          # record whose consequence names the clause waits for its answer,
+          # while a person's park answer that agreed to it waits for its park
+          # row, and once that park stands, the one decision covers the clause.
+          cl_pc=$(gate_clause_park_consequence "$scid")
+          if [ -n "$cl_pc" ]; then
+            warn "termination clause $scid is settled by the park of ${cl_pc#* } a person agreed to — settle it with \`act --kind clause -- id=$scid 상태=불가능 '근거=park 귀결 — 중단 답 줄 ${cl_pc%% *}'\`, not with an evidence request"
             return "$GATE_EXIT_RULE"
           fi
-        fi
-        # A CLAUSE A PARK RECORD ALREADY ASKS ABOUT IS NOT ASKED AGAIN. While a
-        # record whose consequence names the clause waits for its answer, while
-        # a person's park answer that agreed to it waits for its park row, and
-        # once that park stands, the one decision covers the clause.
-        local cl_pc
-        cl_pc=$(gate_clause_park_consequence "$sclause")
-        if [ -n "$cl_pc" ]; then
-          warn "termination clause $sclause is settled by the park of ${cl_pc#* } a person agreed to — settle it with \`act --kind clause -- id=$sclause 상태=불가능 '근거=park 귀결 — 중단 답 줄 ${cl_pc%% *}'\`, not with an evidence request"
-          return "$GATE_EXIT_RULE"
-        fi
-        if cl_pc=$(gate_clause_park_pending "$sclause"); then
-          warn "$cl_pc — no evidence is asked for termination clause $sclause while that decision is open"
-          return "$GATE_EXIT_RULE"
-        fi
+          if cl_pc=$(gate_clause_park_pending "$scid"); then
+            warn "$cl_pc — no evidence is asked for termination clause $scid while that decision is open"
+            return "$GATE_EXIT_RULE"
+          fi
+        done
       else
-        [ -z "$sclause$sxa$sdraft$sexpect" ] || {
-          warn "\`절\`, \`실행\`, \`명령 초안\` and \`기대 결과\` ride only at \`종료 절 근거\`: $ssite"
+        [ -z "$sclause$spsh$sxa$sdraft$sexpect" ] || {
+          warn "\`절\`, \`park 세그먼트\`, \`실행\`, \`명령 초안\` and \`기대 결과\` ride only at \`종료 절 근거\`: $ssite"
           return "$GATE_EXIT_VOCAB"; }
         [ -n "$(gate_segment_field "$seg" '상태')" ] || {
           warn "there is no segment row for $seg — a shift stops a segment the ledger knows"
@@ -53406,7 +53668,8 @@ EOF
         ${srec:+"추천=$srec"} ${sgr:+"추천 근거=$sgr"} ${sverd:+"정산=$sverd"} ${sgobs:+"게이트 관측=$sgobs"} \
         ${sresult:+"실행 결과=$sresult"} ${sdraft:+"명령 초안=$sdraft"} \
         ${sexpect:+"기대 결과=$sexpect"} ${stg:+"승인 대상=$stg"} \
-        ${spc:+"귀결 절=$spc"} "교대=$(gate_shift_self_ordinal)" || return "$?"
+        ${spc:+"귀결 절=$spc"} ${sbound:+"묶인 절=$sbound" "park 세그먼트=$spseg"} \
+        "교대=$(gate_shift_self_ordinal)" || return "$?"
       ;;
     park-consequence)
       # A STAGE'S RECORD WAITING FOR A PERSON GETS ITS PARK CONSEQUENCE FROM THE
@@ -71686,15 +71949,14 @@ gate_clause_settle_answer_row() {
   #   - the grounds are not a park consequence (`park 귀결 — `) and cite one
   #     `중단 답 줄 <n>`;
   #   - ledger line <n> is a `중단 답` row a person answered;
-  #   - its `중단 기록` is this clause's evidence request, a record under
-  #     `halt/shift/` whose name begins `clause-<id>#` — the number after `#`
-  #     is the key's shift record count, so a clause asked twice has two.
-  # The second step then reads every `중단 답` row a person gave on a record of
-  # that clause, whatever its number, and prints the LAST, whether it stands
+  #   - its `중단 기록` is an evidence request that asked about this clause
+  #     (`gate_clause_request_covers`).
+  # The second step then reads every `중단 답` row a person gave on a request
+  # that asked about the clause, and prints the LAST, whether it stands
   # before or after the cited line: a clause can be asked again after the first
   # answer, and the row that settled it may still cite the first, while what
   # the person wants is what they said last.
-  local last why n row rec base hit=""
+  local last why n row rec hit=""
   last=$( { gate_rows '종료 절' | grep -F "id=$1 " || true; } | tail -1)
   [ -n "$last" ] || return 0
   why=$(gate_row_field "$last" '근거')
@@ -71706,20 +71968,40 @@ gate_clause_settle_answer_row() {
   row=$(sed -n "${n}p" "${LEDGER:-/dev/null}" 2>/dev/null)
   case "$row" in '- `중단 답`'*) ;; *) return 0 ;; esac
   [ "$(gate_halt_answered_by "$row")" = "사람" ] || return 0
-  rec=$(gate_row_field "$row" '중단 기록')
-  base=${rec##*/}
-  case "${rec%/*}" in */halt/shift|halt/shift) ;; *) return 0 ;; esac
-  case "$base" in "clause-$1#"*) ;; *) return 0 ;; esac
+  gate_clause_request_covers "$1" "$(gate_row_field "$row" '중단 기록')" || return 0
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     rec=$(gate_row_field "$row" '중단 기록')
-    base=${rec##*/}
-    case "${rec%/*}" in */halt/shift|halt/shift) ;; *) continue ;; esac
-    case "$base" in "clause-$1#"*) ;; *) continue ;; esac
     [ "$(gate_halt_answered_by "$row")" = "사람" ] || continue
+    gate_clause_request_covers "$1" "$rec" || continue
     hit=$row
-  done < <(gate_rows '중단 답' | grep -F "/clause-$1#" || true)
+  done < <(gate_rows '중단 답' | grep -F "/clause-" || true)
   [ -z "$hit" ] || printf '%s\n' "$hit"
+}
+
+gate_clause_request_covers() {
+  # gate_clause_request_covers <id> <record> — 0 when <record> is an evidence
+  # request whose answer speaks for clause <id>.
+  #
+  # THE VOUCHING ROW DECIDES when it lists `묶인 절`: the clause has to be one of
+  # them, and the request must not have been withdrawn while the clause was
+  # still open on it — the parked segment resumed and took the question back,
+  # so its answer settles that clause no longer. A record with no such list,
+  # or with no vouching row at all, is read by its name: a record under
+  # `halt/shift/` named `clause-<id>#<n>.md`, the number being the key's shift
+  # record count.
+  local grp
+  case "${2%/*}" in */halt/shift|halt/shift) ;; *) return 1 ;; esac
+  grp=$(gate_shift_halt_group "$2")
+  if [ -n "$grp" ]; then
+    GATE_CRC_ID="$1" LC_ALL=C awk -F '\t' '
+      NR == 1 { wd = $2 + 0; next }
+      $1 == ENVIRON["GATE_CRC_ID"] { hit = 1; at = $2 + 0 }
+      END { exit !(hit && !(wd && (!at || wd < at))) }' <<<"$grp"
+    return
+  fi
+  case "${2##*/}" in "clause-$1#"*) return 0 ;; esac
+  return 1
 }
 
 gate_clause_settle_answer() {

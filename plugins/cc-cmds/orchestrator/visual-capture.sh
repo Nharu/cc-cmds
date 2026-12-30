@@ -12,14 +12,26 @@
 #       Serve <dir> on a loopback-only static server on a free port, capture
 #       http://127.0.0.1:<port>/index.html into <dir>/app.png, then stop the
 #       server.
+#   url <http(s) address> --out <dir> [--size WxH] [--timeout <seconds>]
+#       Capture a public page into <dir>/url.png. Kickoff only: it is a usage
+#       error while CC_PIPELINE_RUN_ID is set. The address must start with
+#       `http://` or `https://`, carry no user information (`@` before the
+#       path) and hold only characters a URL may hold, with a quote refused
+#       too. A refusal never repeats the address.
 #
-# Chrome always runs with the same fixed argv: headless, device scale 1, a
-# throwaway profile, and every outside fetch sent to a closed local proxy
-# (`--proxy-server=127.0.0.1:9`), so a screen that reaches outside fails fast
-# instead of loading — or never settling. The loopback capture of `app` is not
-# proxied (Chrome bypasses the proxy for 127.0.0.1). Chrome does not always
+# Chrome always runs with the same fixed argv: headless, device scale 1 and a
+# throwaway profile. For `ref` and `app` every outside fetch is sent to a closed
+# local proxy (`--proxy-server=127.0.0.1:9`), so a screen that reaches outside
+# fails fast instead of loading — or never settling. The loopback capture of
+# `app` is not proxied (Chrome bypasses the proxy for 127.0.0.1). `url` is there
+# to reach outside, so it alone runs without that proxy. Chrome does not always
 # exit by itself, so the helper keeps its own time limit and kills the browser
 # and everything still holding the throwaway profile.
+#
+# Chrome lays a page out at 500 pixels or wider whatever the window size, so
+# all three subcommands capture a width under 500 through a temporary page that
+# holds one iframe of the requested size. A site that refuses to be framed comes
+# out blank there.
 #
 # --out must be an existing directory outside every git tree: the screenshots
 # are evidence for one comparison, never a file of the repository.
@@ -43,7 +55,7 @@ set -euo pipefail
 readonly MAC_CHROME='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 
 usage() {
-  echo "사용법: visual-capture.sh ref <화면.html> --out <디렉터리> [--size WxH] [--timeout 초] | app --root <디렉터리> --out <디렉터리> [--size WxH] [--timeout 초]" >&2
+  echo "사용법: visual-capture.sh ref <화면.html> --out <디렉터리> [--size WxH] [--timeout 초] | app --root <디렉터리> --out <디렉터리> [--size WxH] [--timeout 초] | url <http(s) 주소> --out <디렉터리> [--size WxH] [--timeout 초]" >&2
   exit 2
 }
 
@@ -71,6 +83,8 @@ PROFILE=''
 CHROME_PID=''
 SERVER_PID=''
 SERVER_LOG=''
+FRAME_DIR=''
+PAGE=''
 
 cleanup() {
   if [ -n "$CHROME_PID" ]; then
@@ -86,17 +100,23 @@ cleanup() {
     wait "$SERVER_PID" 2>/dev/null || true
   fi
   [ -z "$SERVER_LOG" ] || rm -f "$SERVER_LOG"
+  [ -z "$FRAME_DIR" ] || rm -rf "$FRAME_DIR"
 }
 trap cleanup EXIT
 
-# run_chrome <chrome> <url> <png> <W,H> <timeout seconds>
+# run_chrome <chrome> <url> <png> <W,H> <timeout seconds> <closed|direct>
+#   closed — every outside fetch goes to the closed local proxy
+#   direct — no proxy flag, for a capture that has to reach outside
 run_chrome() {
-  local chrome=$1 url=$2 png=$3 size=$4 limit=$5 ticks max rc
+  local chrome=$1 url=$2 png=$3 size=$4 limit=$5 net=$6 ticks max rc
+  local -a flags
   PROFILE=$(mktemp -d "${TMPDIR:-/tmp}/visual-capture-profile.XXXXXX")
   rm -f "$png"
-  "$chrome" --headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor=1 \
-    "--window-size=${size}" --proxy-server=127.0.0.1:9 --no-first-run \
-    --disable-background-networking --disable-component-update --disable-sync \
+  flags=(--headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor=1
+    "--window-size=${size}" --no-first-run
+    --disable-background-networking --disable-component-update --disable-sync)
+  [ "$net" = direct ] || flags+=(--proxy-server=127.0.0.1:9)
+  "$chrome" "${flags[@]}" \
     "--user-data-dir=${PROFILE}" "--screenshot=${png}" "$url" >/dev/null 2>&1 &
   CHROME_PID=$!
   ticks=0
@@ -165,6 +185,26 @@ url_path() {
   '
 }
 
+# set_page <url> <W,H> — put into PAGE the address Chrome has to open: the URL
+# itself, or under a width of 500 a temporary page holding it in one iframe of
+# the requested size. Call it directly, not in a command substitution: cleanup
+# finds the temporary directory through FRAME_DIR.
+set_page() {
+  local url=$1 width=${2%%,*} height=${2##*,} src
+  PAGE=$url
+  [ "$width" -lt 500 ] || return 0
+  FRAME_DIR=$(mktemp -d "${TMPDIR:-/tmp}/visual-capture-frame.XXXXXX")
+  FRAME_DIR=$(cd "$FRAME_DIR" && pwd -P)
+  src=$(printf '%s' "$url" | sed -e 's/&/\&amp;/g' -e 's/"/\&quot;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')
+  {
+    echo '<!doctype html>'
+    echo '<meta charset="utf-8">'
+    echo '<style>html, body { margin: 0; overflow: hidden; } iframe { display: block; border: 0; }</style>'
+    printf '<iframe src="%s" width="%s" height="%s"></iframe>\n' "$src" "$width" "$height"
+  } > "$FRAME_DIR/frame.html"
+  PAGE="file://$(url_path "$FRAME_DIR/frame.html")"
+}
+
 cmd_ref() {
   local screen='' out='' size=1440x900 limit=60 chrome dir png
   while [ $# -gt 0 ]; do
@@ -184,7 +224,54 @@ cmd_ref() {
   chrome=$(find_chrome) || not_compared "Chrome 없음"
   dir=$(cd "$(dirname "$screen")" && pwd -P)
   png="$out/ref.png"
-  run_chrome "$chrome" "file://$(url_path "${dir}/$(basename "$screen")")" "$png" "$size" "$limit"
+  set_page "file://$(url_path "${dir}/$(basename "$screen")")" "$size"
+  run_chrome "$chrome" "$PAGE" "$png" "$size" "$limit" closed
+  echo "찍음 ${png}"
+}
+
+# check_url <address> — refuse an address `url` must not open. No message
+# repeats the address: it may carry a credential.
+check_url() {
+  local rest authority
+  case "$1" in
+    http://*|https://*) ;;
+    *) echo "visual-capture.sh url: 주소는 http:// 나 https:// 로 시작해야 한다" >&2; exit 2 ;;
+  esac
+  # The trailing dot keeps a newline at the end of the address from being
+  # stripped by the command substitution.
+  rest=$(printf '%s' "$1" | LC_ALL=C tr -d 'A-Za-z0-9:/?#][@!$&()*+,;=%._~-'; echo .)
+  [ "$rest" = . ] \
+    || { echo "visual-capture.sh url: 주소에 URL 에 쓸 수 없는 문자가 있다 (공백·따옴표·한글 등은 %XX 로 적는다)" >&2; exit 2; }
+  authority=${1#*://}
+  authority=${authority%%[/?#]*}
+  case "$authority" in
+    '') echo "visual-capture.sh url: 주소에 호스트가 없다" >&2; exit 2 ;;
+    *@*) echo "visual-capture.sh url: 사용자 정보(@)가 든 주소는 열지 않는다" >&2; exit 2 ;;
+  esac
+}
+
+cmd_url() {
+  local url='' out='' size=1440x900 limit=60 chrome png
+  [ -z "${CC_PIPELINE_RUN_ID:-}" ] \
+    || { echo "visual-capture.sh url: 런 안에서는 외부 주소를 찍지 않는다" >&2; exit 2; }
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --out) [ $# -ge 2 ] || usage; out=$2; shift 2 ;;
+      --size) [ $# -ge 2 ] || usage; size=$2; shift 2 ;;
+      --timeout) [ $# -ge 2 ] || usage; limit=$2; shift 2 ;;
+      --*) usage ;;
+      *) [ -z "$url" ] || usage; url=$1; shift ;;
+    esac
+  done
+  [ -n "$url" ] && [ -n "$out" ] || usage
+  check_url "$url"
+  size=$(parse_size "$size")
+  limit=$(parse_timeout "$limit")
+  out=$(check_out "$out")
+  chrome=$(find_chrome) || not_compared "Chrome 없음"
+  png="$out/url.png"
+  set_page "$url" "$size"
+  run_chrome "$chrome" "$PAGE" "$png" "$size" "$limit" direct
   echo "찍음 ${png}"
 }
 
@@ -224,7 +311,8 @@ cmd_app() {
   done
 
   png="$out/app.png"
-  run_chrome "$chrome" "http://127.0.0.1:${port}/index.html" "$png" "$size" "$limit"
+  set_page "http://127.0.0.1:${port}/index.html" "$size"
+  run_chrome "$chrome" "$PAGE" "$png" "$size" "$limit" closed
   kill -TERM "$SERVER_PID" 2>/dev/null || true
   wait "$SERVER_PID" 2>/dev/null || true
   SERVER_PID=''
@@ -238,5 +326,6 @@ shift
 case "$sub" in
   ref) cmd_ref "$@" ;;
   app) cmd_app "$@" ;;
+  url) cmd_url "$@" ;;
   *) usage ;;
 esac

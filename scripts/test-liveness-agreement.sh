@@ -1360,6 +1360,48 @@ printf '# 중단 기록\n**분류**: precondition-failed\n**관측 상세**: 게
   "$FX_RUN_DIR/halt/shift/S1#1.md" > "$FX_RUN_DIR/halt/S1#5.md"
 ua_case "유휴 I‴ 이식 (백틱으로 감싼 포인터와 쉼표로 끝나는 포인터도 게이트 기록의 답으로 닫힘)" 1
 
+# AN EVIDENCE REQUEST ABOUT A PARKED SEGMENT'S CLAUSES IS WITHDRAWN WHEN THE
+# SEGMENT RESUMES. The vouching row names the segment; the first later
+# `segment` row of it with a `상태` other than `park` takes the question back,
+# for the shell and the port alike. A row with no `상태` resumes nothing, a
+# later park does not bring the question back, a request naming no segment is
+# never withdrawn, and an answered one stays answered.
+id_mkrun 20261012-00000018 90000
+mkdir -p "$FX_RUN_DIR/halt/shift"
+wd_req() {  # wd_req <record name> [field…] — a shift's request and its vouching row
+  local r="$FX_RUN_DIR/halt/shift/$1.md"; shift
+  printf '# 중단 기록\n' > "$r"
+  fx_row 'blocked' "대상=cc" "스코프=cone" "원인=막힘" "앵커 세그먼트=clause-C1" "사유=교대 정지 — 종료 절 근거" \
+    "중단 기록=$r" "기록 다이제스트=abc" "자리=종료 절 근거" "$@"
+}
+wd_state() { cc__halt_answer_state "$FX_LEDGER" "/${FX_RUN_DIR##*/}/halt/shift/$1.md"; }
+fx_segment S1 park
+wd_req 'clause-C1#1' "묶인 절=C1,C2" "park 세그먼트=S1"
+wd_req 'clause-C3#1'
+fx_row 'segment' "id=S1" "PR=7"
+fx_segment S10 실행중
+ua_case "유휴 J 이식 (상태 없는 행과 다른 세그먼트의 재개는 요청을 거두지 않는다)" 2
+fx_segment S1 실행중
+check "유휴 J — 재개된 세그먼트의 요청은 거둠 이고 세그먼트를 싣지 않은 요청은 없음 이다" \
+  "$(wd_state 'clause-C1#1')/$(wd_state 'clause-C3#1')" "거둠/없음"
+ua_case "유휴 J 이식 (재개가 요청을 거둔다)" 1
+fx_segment S1 park
+ua_case "유휴 J 이식 (다시 park 해도 되살아나지 않는다)" 1
+wd_req 'clause-C1#2' "묶인 절=C1,C2" "park 세그먼트=S1"
+ua_case "유휴 J 이식 (새 요청은 앞의 재개로 거둬지지 않는다)" 2
+fx_row '중단 답' "중단 기록=$FX_RUN_DIR/halt/shift/clause-C1#2.md" "선택지=불가능으로 정산"
+fx_segment S1 실행중
+check "유휴 J′ — 답한 요청은 세그먼트가 재개된 뒤에도 답함 이다" "$(wd_state 'clause-C1#2')" "답함"
+wd_req 'clause-C1#3' "묶인 절=C1,C2" "park 세그먼트=S1"
+fx_row '중단 답' "중단 기록=$FX_RUN_DIR/halt/shift/clause-C1#3.md" "선택지=불가능으로 정산"
+wd_ln=$(grep -n '^- `중단 답` ' "$FX_LEDGER" | tail -1 | cut -d: -f1)
+fx_row 'blocked' "스코프=cone" "원인=막힘" "앵커 세그먼트=clause-C1" "사유=중단 답 라우팅 — clause-C1#3.md — 갈래 없음" \
+  "근거=중단 답 줄 $wd_ln" "막힌 답 줄=$wd_ln"
+ua_case "유휴 J″ 이식 (되돌려진 답은 다시 기다린다)" 2
+fx_segment S1 실행중
+check "유휴 J″ — 되돌려진 요청도 재개가 거둔다" "$(wd_state 'clause-C1#3')" "거둠"
+ua_case "유휴 J″ 이식 (되돌려진 요청의 거둠)" 1
+
 # A RECORD A LATER ATTEMPT OF ITS KEY PASSED NO LONGER WAITS, AND A STALL
 # OBSERVATION PROGRESS CONTRADICTS NO LONGER HOLDS THE RUN. One ledger shaped
 # like the run that showed both: A#6 passed by A#7's launch evidence, A#1 and

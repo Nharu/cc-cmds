@@ -928,10 +928,16 @@ EOF
 #                                     <절 id><TAB><선택지|-><TAB><shift/기록 이름|-><TAB><기록 다이제스트|->
 #                                     — the person's last answer on that
 #                                     clause, the gate's
-#                                     `gate_clause_settle_answer_row`; nothing
-#                                     when there is no such clause, and
-#                                     판정불가 when any line is not of that
-#                                     shape. A digest that is not 64 hex is `-`
+#                                     `gate_clause_settle_answer_row`. The
+#                                     record is keyed on a declared clause, not
+#                                     always on this one: a request that asks
+#                                     about several clauses together is named
+#                                     after the first, so several lines may
+#                                     name one record. Nothing when there is no
+#                                     such clause, and 판정불가 when any line
+#                                     is not of that shape or its record is
+#                                     keyed on no declared clause. A digest
+#                                     that is not 64 hex is `-`
 #   approval-source <run id> <doc> <step id|->
 #                                     per class of approval a person gave in that
 #                                     run, one line — 들임<TAB><부류><TAB>
@@ -1057,6 +1063,8 @@ ROWS
           if [ -n "$v" ]; then
             o=$(gate_row_field "$v" "선택지")
             r=$(gate_row_field "$v" "중단 기록"); r="shift/${r##*/}"
+            c=${r#shift/clause-}; c=${c%#*}
+            case " $(gate_clause_ids | tr "\n" " ") " in *" $c "*) ;; *) r="선언되지 않은 절" ;; esac
             d=$(gate_row_field "$v" "기록 다이제스트")
           fi
           printf "%s\t%s\t%s\t%s\n" "$k" "${o:--}" "${r:--}" "${d:--}"
@@ -1154,7 +1162,8 @@ EOF
       case "$out" in ''|*[!A-Za-z0-9._-]*) out='미상' ;; esac ;;
     settle-answers)
       # The header proves the child ran to the reader. Every line after it is
-      # one clause's four cells, or the whole answer is refused.
+      # one clause's four cells, or the whole answer is refused. The child
+      # writes no `shift/` name for a record keyed on an undeclared clause.
       case "$out" in
         settle-answers) out='' ;;
         settle-answers$'\n'*)
@@ -1170,7 +1179,7 @@ EOF
             case "$c" in
               -) ;;
               shift/*/*) sa_bad=1; break ;;
-              "shift/clause-$a#"*) ;;
+              shift/clause-?*'#'*) ;;
               *) sa_bad=1; break ;;
             esac
             case "$d" in *[!0-9a-f]*) d='-' ;; esac
