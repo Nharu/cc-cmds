@@ -3234,9 +3234,14 @@ REMOTE="$WORK/remote.git"
 # 머지 신선도 가드는 대상 행의 원격 슬러그를 https URL 로 읽어 베이스 끝을 잰다.
 # 기본 픽스처의 두 대상(t/front, t/infra)을 이 베어 원격으로 돌리지 않으면 머지
 # 등급 행위마다 기기 밖의 없는 저장소를 60초 기다린 뒤 판정 미상 으로 거절된다.
+# push 주소는 제자리로 두는 pushInsteadOf 를 함께 건다 — 게이트의 push 원격 대조는
+# `remote get-url --push` 가 돌려준 주소의 슬러그를 보므로, 읽기 쪽 돌리기가 push
+# 주소까지 로컬 경로로 바꾸면 그 슬러그로 미는 push 가 원격 불일치로 막힌다.
 ( cd "$REPO" \
   && git config --add "url.$REMOTE.insteadOf" https://github.com/t/front.git \
-  && git config --add "url.$REMOTE.insteadOf" https://github.com/t/infra.git ) >/dev/null 2>&1
+  && git config --add "url.$REMOTE.insteadOf" https://github.com/t/infra.git \
+  && git config "url.https://github.com/t/front.git.pushInsteadOf" https://github.com/t/front.git \
+  && git config "url.https://github.com/t/infra.git.pushInsteadOf" https://github.com/t/infra.git ) >/dev/null 2>&1
 
 WT=$(cd "$REPO" && git rev-parse --show-toplevel)
 CG=$(cd "$REPO" && git rev-parse --path-format=absolute --git-common-dir)
