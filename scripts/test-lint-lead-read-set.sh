@@ -19,7 +19,9 @@
 # LEAD_READ_PIECE_BYTES. FAIL-30 (call output over its ceiling) is built in
 # this script, like FAIL-26, because it needs a source file of 16 KB, and so
 # is FAIL-34 (the solo lead's body over its ceiling), because it needs a body
-# as long as the fixture's ceiling.
+# as long as the fixture's ceiling. FAIL-35 to FAIL-39 are built here as well,
+# each a passing tree with one sentence swapped or one row added, and so are
+# OK-40 and FAIL-41, the member spans at their ceiling and one byte over it.
 
 set -euo pipefail
 
@@ -120,7 +122,7 @@ for case_dir in "$fixtures"/*/; do
 done
 
 # Rule 11 reads its ceiling from run.sh's size table, which LEAD_READ_SET_CEILING
-# does not lower, so its violation needs a pre-document read past 196000 bytes.
+# does not lower, so its violation needs a pre-document read past 200000 bytes.
 # That case is built here, on the base tree, rather than kept as a fixture of
 # that size: a re-convergence lead whose Workflow Reads a generated 205000-byte
 # file before `### Step 2`.
@@ -260,6 +262,84 @@ for spec in \
   else
     failures=$((failures + 1))
     echo "FAIL: $pname (exit=$ec, expected=1 with the pointer count line for $plead)" >&2
+    printf '%s\n' "$out" >&2
+  fi
+done
+
+# The review lead's own refusals, each built here by adding one row to the
+# passing OK-12 tree and matched on the line it must print: the report template
+# Read whole, its own SKILL.md named by a row outside `구성원공용`, and a
+# `구성원공용` phase over one piece. The generated file of the last case has
+# short lines, so the only other rule that refuses it is the smaller ceiling on
+# the member spans, and that case prints two lines.
+for spec in \
+  '37|review-template-whole|| 합성 | 드라이버 | `review/references/02-review-report-template.md` | — | 전체 ||:[0-9]+ 금지 파일을 전체로 읽는 행: review/references/02-review-report-template.md' \
+  '38|review-own-file-row|| 합성 | 드라이버 | `review-unattended/SKILL.md` | `**CFI-U0 — ` | 항목 ||:[0-9]+ 행이 선언하는 갈래 자신의 파일을 이름한다: review-unattended/SKILL.md' \
+  '39|review-member-over-piece|| 구성원공용 | 드라이버 | `review/references/pad.md` | — | 전체 ||구성원공용 조각 [0-9]+ 바이트가 조각 하나의 상한 40000 을 넘는다'; do
+  num="${spec%%|*}"; rest="${spec#*|}"
+  rname="FAIL-$num-${rest%%|*}"; rest="${rest#*|}"
+  rrow="${rest%||*}|"; rline="${rest##*||}"
+  rt="$scratch/$rname"
+  mkdir -p "$rt"
+  cp -R "$base/." "$rt/"
+  cp -R "$fixtures/OK-12-review-lead/." "$rt/"
+  rt_skill="$rt/plugins/cc-cmds/skills/review-unattended/SKILL.md"
+  awk 'BEGIN { l = sprintf("%099d", 0); for (i = 0; i < 410; i++) print l }' \
+    > "$rt/plugins/cc-cmds/skills/review/references/pad.md"
+  RT_ROW="$rrow" awk '{ print } /^\| 합성 \|/ && !done { print ENVIRON["RT_ROW"]; done = 1 }' "$rt_skill" > "$rt_skill.new"
+  mv "$rt_skill.new" "$rt_skill"
+  set +e
+  out=$(LEAD_READ_SET_CEILING="$(tr -d ' \n' < "$rt/ceiling")" LEAD_READ_PIECE_BYTES=40000 \
+    SKILLS_ROOT="$rt/plugins/cc-cmds/skills" bash "$script_dir/lint-lead-read-set.sh" 2>&1)
+  ec=$?
+  set -e
+  r_re=$'\n'"FAIL: review-unattended — $rline"
+  nfail=$(grep -c '^FAIL: ' <<< "$out" || true)
+  wfail=1
+  [[ "$num" == 39 ]] && wfail=2
+  if [[ "$ec" == 1 && "$nfail" == "$wfail" && $'\n'"$out" =~ $r_re ]]; then
+    passed=$((passed + 1))
+    echo "PASS: $rname (exit=$ec, expected=1)"
+  else
+    failures=$((failures + 1))
+    echo "FAIL: $rname (exit=$ec, $nfail FAIL line(s); expected exit 1 with $wfail line(s), one of them '$rline')" >&2
+    printf '%s\n' "$out" >&2
+  fi
+done
+
+# Rule 16 caps the review lead's `구성원공용` spans at 15230 bytes together. Both
+# sides of that ceiling are built here on the OK-12 tree, its member rows
+# replaced by one row that reads a generated file whole, so the sum is that
+# file's size: 152 lines of 100 bytes and one of 30, then one byte more.
+for spec in 'OK-40-review-member-at-ceiling|29|0' 'FAIL-41-review-member-over-ceiling|30|1'; do
+  IFS='|' read -r mname mlast mwant <<< "$spec"
+  mt="$scratch/$mname"
+  mkdir -p "$mt"
+  cp -R "$base/." "$mt/"
+  cp -R "$fixtures/OK-12-review-lead/." "$mt/"
+  mt_skill="$mt/plugins/cc-cmds/skills/review-unattended/SKILL.md"
+  awk -v n="$mlast" 'BEGIN { l = sprintf("%099d", 0); for (i = 0; i < 152; i++) print l; print substr(l, 1, n) }' \
+    > "$mt/plugins/cc-cmds/skills/review/references/pad.md"
+  awk '/^\| 구성원공용 \|/ { if (!done) print "| 구성원공용 | 드라이버 | `review/references/pad.md` | — | 전체 |"; done = 1; next } { print }' \
+    "$mt_skill" > "$mt_skill.new"
+  mv "$mt_skill.new" "$mt_skill"
+  set +e
+  out=$(LEAD_READ_SET_CEILING="$(tr -d ' \n' < "$mt/ceiling")" LEAD_READ_PIECE_BYTES=40000 \
+    SKILLS_ROOT="$mt/plugins/cc-cmds/skills" bash "$script_dir/lint-lead-read-set.sh" 2>&1)
+  ec=$?
+  set -e
+  if [[ "$mwant" == 0 ]]; then
+    m_re=$'\n''OK:   review-unattended — '
+  else
+    m_re=$'\n''FAIL: review-unattended — 구성원공용 구간 합 15231 바이트가 상한 15230 을 넘는다'
+  fi
+  nfail=$(grep -c '^FAIL: ' <<< "$out" || true)
+  if [[ "$ec" == "$mwant" && "$nfail" == "$mwant" && $'\n'"$out" =~ $m_re ]]; then
+    passed=$((passed + 1))
+    echo "PASS: $mname (exit=$ec, expected=$mwant)"
+  else
+    failures=$((failures + 1))
+    echo "FAIL: $mname (exit=$ec, $nfail FAIL line(s); expected exit $mwant with $mwant FAIL line(s))" >&2
     printf '%s\n' "$out" >&2
   fi
 done
@@ -407,7 +487,7 @@ lint_sum() {
     index($0, l) == 1 { p = index($0, d); if (p) { s = substr($0, p + length(d)); sub(/[^0-9].*/, "", s); print s; exit } }
   ' <<< "$lint_real"
 }
-for spec in "design-solo-unattended 드라이버 solo" "design-discuss-unattended 드라이버 discuss-d" "design-discuss-unattended 시트 discuss-s"; do
+for spec in "design-solo-unattended 드라이버 solo" "design-discuss-unattended 드라이버 discuss-d" "design-discuss-unattended 시트 discuss-s" "review-unattended 드라이버 review"; do
   read -r lead disp key <<< "$spec"
   name="bundle-matches-lint ($lead, $disp)"
   ls_sum=$(lint_sum "$lead" "$disp")
@@ -443,6 +523,30 @@ for spec in "design-solo-unattended 드라이버 solo" "design-discuss-unattende
     pass_case "$name ($got bytes in $npieces piece(s), 호출출력 ${call_bytes:-0} bytes)"
   fi
 done
+
+# (가-1) On the real tree the review lead's `구성원공용` phase is one piece, it
+# carries every `구성원공용` row of the table, and each row is its source span
+# byte for byte: members are handed this file in place of the text itself.
+name="bundle-member-piece-verbatim (review-unattended)"
+rd=$(mktemp -d "$scratch/member.XXXXXX")
+if ! run_helper "$rd" review "$real_skills" bundle --lead review-unattended --dispatch 드라이버 > "$rd/stdout" 2> "$rd/stderr"; then
+  fail_case "$name — the helper failed"
+  cat "$rd/stderr" >&2
+elif ! npieces=$(read_pieces "$rd/lead-read/review" 구성원공용 "$piece_limit" "$rd/stream" 2>&1); then
+  fail_case "$name — the piece is not well formed: $npieces"
+else
+  want=$(grep -c '^| 구성원공용 |' "$real_skills/review-unattended/SKILL.md" || true)
+  got=$(grep -c -E "$row_re" "$rd/stream" || true)
+  if [[ "$npieces" != 1 ]]; then
+    fail_case "$name — $npieces pieces, want 1"
+  elif [[ "$want" == 0 || "$got" != "$want" ]]; then
+    fail_case "$name — the piece carries $got row(s), the table has $want"
+  elif ! rebuild_phase "$rd/stream" "$real_skills" "$rd/rebuilt" > /dev/null || ! cmp -s "$rd/stream" "$rd/rebuilt"; then
+    fail_case "$name — the piece is not its headers and spans verbatim"
+  else
+    pass_case "$name ($got rows)"
+  fi
+fi
 
 # (가-2) A small piece size splits rows: on the fixture tree with
 # LEAD_READ_PIECE_BYTES=600, a phase has a second piece `<phase>-2.md`, every

@@ -1,0 +1,8 @@
+# One quiet turn of the relay's poll on a push check held for the load, with no observer.
+include	spec-part/relay
+env	CC_CMDS_AUTOPILOT_AUTO_RESOLVE	0
+argv	main	recheck
+argv	main	quiet
+argv	main	sleep
+stop	pause-cycles	3 arg 5 limit 600
+minus	pause-cycles	2 arg 5 limit 600

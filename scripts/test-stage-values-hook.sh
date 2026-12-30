@@ -214,6 +214,105 @@ check "S7 상한을 넘어도 rc 0" "$rc" "0"
 check "S7 상한을 넘으면 스테이지 값 블록 뒤에 생략 한 줄만 있다" "$ctx" \
   "$plain_ctx
 [cc-lead-read] 생략 — 출력 상한"
+
+# --- S8 the review lead's [cc-lead-read] block -------------------------------
+# The same directory with the review lead's phases: the block names that lead,
+# takes the section ranges from its SKILL.md (its fix record, lead-fix and
+# re-check sections besides the steps, and the `#### ` part of Step 4 by
+# itself) and carries its own recovery rule.
+REVIEW_SKILL="$repo_root/plugins/cc-cmds/skills/review-unattended/SKILL.md"
+review_heads='^(### Step|#### Lead reproduction run and the refusal and check table$|## The fix record and its path|## Lead-fix mode|## Re-check of the cap cycle)'
+reset_bundle
+i=1
+while [ "$i" -le 4 ]; do
+  if [ "$i" -eq 1 ]; then f=파견전.md; else f="파견전-$i.md"; fi
+  piece "$f" review-unattended 파견전 "$i" 4
+  i=$((i + 1))
+done
+piece 라운드2+.md review-unattended 라운드2+ 1 1
+piece 재진입.md review-unattended 재진입 1 2
+piece 재진입-2.md review-unattended 재진입 2 2
+piece 합성.md review-unattended 합성 1 2
+piece 합성-2.md review-unattended 합성 2 2
+for t in P0재현 재확인 복구 리드수정 정지기록 무응답 델타 비PR P1항목 집계밖 저장 정리; do
+  piece "트리거-$t.md" review-unattended "트리거:$t" 1 1
+done
+piece 구성원공용.md review-unattended 구성원공용 1 1
+out=$(full_env bash "$HOOK" < /dev/null); rc=$?
+ctx=$(ctx_of "$out")
+check "S8 리뷰 번들에서 rc 0" "$rc" "0"
+check "S8 스테이지 값 블록이 그대로 앞에 있다" "${ctx:0:${#plain_ctx}}" "$plain_ctx"
+lead_part="${ctx:${#plain_ctx}}"
+has "S8 블록이 리뷰 리드의 것이다" "$(printf '%s\n' "$lead_part" | sed -n '2p')" "[cc-lead-read] 리뷰 리드 번들 조각"
+hasnt "S8 보통 크기의 블록은 출력 상한 안이다" "$lead_part" "생략 — 출력 상한"
+ctx_bytes=$(printf '%s' "$ctx" | LC_ALL=C wc -c | tr -d ' ')
+check "S8 모든 트리거를 넣은 출력이 9,000 바이트 이하다($ctx_bytes)" \
+  "$([ "$ctx_bytes" -le 9000 ] && echo 예 || echo 아니오)" "예"
+check "S8 파견전 줄이 part 순서다" "$(printf '%s\n' "$lead_part" | grep -E '^파견전: ')" \
+  "파견전: $bundle/파견전.md, $bundle/파견전-2.md, $bundle/파견전-3.md, $bundle/파견전-4.md"
+check "S8 구성원공용 줄이 있다" "$(printf '%s\n' "$lead_part" | grep -E '^구성원공용: ')" \
+  "구성원공용: $bundle/구성원공용.md"
+ranges=$(printf '%s\n' "$lead_part" | grep -E '^SKILL.md 섹션 줄 범위: ' | sed 's/^SKILL.md 섹션 줄 범위: //')
+bad_range=""; nheads=0
+while IFS= read -r hl; do
+  n="${hl%%:*}"; h="${hl#*:}"; nheads=$((nheads + 1))
+  # Step 4 also ends at a `#### ` heading; the other steps keep theirs inside.
+  case "$h" in "### Step 4: "*|"#### "*) sub4=1 ;; *) sub4=0 ;; esac
+  e=$(LC_ALL=C awk -v s="$n" -v sub4="$sub4" '
+    /^(```|~~~)/ { f = !f; next }
+    !f && NR > s && (/^##(#)? / || (sub4 && /^#### /)) { print NR - 1; d = 1; exit }
+    END { if (!d) print NR }' "$REVIEW_SKILL")
+  case "; $ranges; " in
+    *"; $h=$n-$e; "*) ;;
+    *) bad_range="$bad_range [$h@$n-$e]" ;;
+  esac
+done < <(grep -n -E "$review_heads" "$REVIEW_SKILL")
+check "S8 범위의 시작과 끝이 실제 표제와 맞는다" "$bad_range" ""
+check "S8 스텝 밖 세 섹션이 범위 줄에 있다" \
+  "$(printf '%s' "$ranges" | awk -F '; ' '{ for (i = 1; i <= NF; i++) if ($i ~ /^## /) c++; print c + 0 }')" "3"
+check "S8 Step 4 의 재현 실행 부분이 제 범위를 하나 가진다" \
+  "$(printf '%s' "$ranges" | awk -F '; ' '{ for (i = 1; i <= NF; i++) if ($i ~ /^#### /) c++; print c + 0 }')" "1"
+check "S8 범위 수가 표제 수와 같다" \
+  "$(printf '%s' "$ranges" | awk '{ print gsub(/=[0-9]+-[0-9]+(; |$)/, "") }')" "$nheads"
+# The rule is the SKILL.md's own pointer sentence up to its no-block clause,
+# with `this file's` spelled as that SKILL.md, then the paragraph on the
+# dispatches that spawn no review team. Without that paragraph a lead fix or a
+# recovery, whose round 1 never comes, would read the `파견전` pieces again
+# after every compaction.
+ptr=$(grep -E '^After any compaction, ' "$REVIEW_SKILL")
+ptr="${ptr%% When there is no \`\[cc-lead-read\]\`*}"
+ptr="${ptr%%"this file's"*}the review-unattended SKILL.md's${ptr#*"this file's"}"
+noteam=$(grep -E '^\*\*A dispatch that spawns no review team has no round 1, ' "$REVIEW_SKILL")
+check "S8 팀 없는 디스패치 단락이 SKILL.md 에 한 줄 있다" \
+  "$(printf '%s\n' "$noteam" | grep -c . | tr -d ' ')" "1"
+for m in --lead-fix --recover; do
+  has "S8 그 단락이 $m 을 이름한다" "$noteam" "Under \`$m\`"
+done
+check "S8 복구 규칙이 SKILL.md 의 포인터 문장과 팀 없는 디스패치 단락이다" \
+  "$(printf '%s\n' "$lead_part" | grep -E '^복구 규칙: ')" "복구 규칙: $ptr $noteam"
+
+# Pieces of both leads: the lead of the first piece in name order is kept.
+piece 가.md design-discuss-unattended 파견전 1 1
+out=$(full_env bash "$HOOK" < /dev/null)
+lead_part=$(ctx_of "$out")
+has "S8 두 리드가 섞이면 이름순 첫 조각의 리드로 싣는다" "$lead_part" "[cc-lead-read] 토론 리드"
+hasnt "S8 두 리드가 섞이면 다른 리드의 조각은 싣지 않는다" "$lead_part" "$bundle/합성.md"
+
+reset_bundle
+piece 파견전.md design-audit-unattended 파견전 1 1
+out=$(full_env bash "$HOOK" < /dev/null)
+check "S8 감사 번들만 있으면 출력이 번들 없는 출력과 같다" "$out" "$plain"
+
+reset_bundle
+i=1
+while [ "$i" -le 120 ]; do
+  piece "합성-$i.md" review-unattended 합성 "$i" 120
+  i=$((i + 1))
+done
+out=$(full_env bash "$HOOK" < /dev/null)
+check "S8 상한을 넘으면 스테이지 값 블록 뒤에 생략 한 줄만 있다" "$(ctx_of "$out")" \
+  "$plain_ctx
+[cc-lead-read] 생략 — 출력 상한"
 rm -rf "$bundle" "$bundle.boundary"
 
 # --- S6 structure: the names are a fixed list ------------------------------

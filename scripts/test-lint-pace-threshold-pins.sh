@@ -65,13 +65,8 @@ readonly FLEET_SESSION_WINDOW_PCT_MAX=80        # 5h session window ceiling
 readonly FLEET_MASTER_INTERVAL_SECONDS=120
 readonly FLEET_MASTER_BUDGET_SECONDS=60
 readonly FLEET_MASTER_SKIP_SECONDS=60
-readonly FLEET_ADMIT_CAP_START=2
-readonly FLEET_ADMIT_CAP_FLOOR=2
-readonly FLEET_ADMIT_CAP_MAX=8
-readonly FLEET_ADMIT_PERIOD_SECONDS=3600
 readonly FLEET_ADMIT_HOLD_SECONDS=900
 readonly FLEET_ADMIT_CENSUS_REFRESH_SECONDS=120
-readonly FLEET_ADMIT_CENSUS_FRESH_SECONDS=300
 readonly FLEET_ADMIT_CENSUS_WINDOW_SECONDS=86400
 readonly FLEET_BACKLOG_WAIT_MAX_SECONDS=259200
 readonly FLEET_ADMIT_LOG_MAX_BYTES=8388608
@@ -262,7 +257,7 @@ sed -e '/^readonly FLEET_MASTER_INTERVAL_SECONDS=/d' "$good/orchestrator/fleet.s
 run_case lint-pace-threshold-pins.sh EXIT2-18-no-master-interval
 
 clone FAIL-19-admit-value-moved
-sed -e 's/^readonly FLEET_ADMIT_CAP_MAX=8$/readonly FLEET_ADMIT_CAP_MAX=9/' "$good/orchestrator/fleet.sh" > "$work/FAIL-19-admit-value-moved/orchestrator/fleet.sh"
+sed -e 's/^readonly FLEET_ADMIT_HOLD_SECONDS=900$/readonly FLEET_ADMIT_HOLD_SECONDS=901/' "$good/orchestrator/fleet.sh" > "$work/FAIL-19-admit-value-moved/orchestrator/fleet.sh"
 run_case lint-pace-threshold-pins.sh FAIL-19-admit-value-moved
 
 clone FAIL-20-admit-absent
