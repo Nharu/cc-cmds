@@ -63644,7 +63644,7 @@ EOF
     esac
     [ "$ok" = "1" ] && continue
     GATE_CLAUSE_EXEC_PREP='트리 변경'; return 0
-  done < <(cd "$t" 2>/dev/null && git status --porcelain -z --untracked-files=all 2>/dev/null || printf 'x\0')
+  done < <( (cd "$t" 2>/dev/null && git status --porcelain -z --untracked-files=all 2>/dev/null) || printf 'x\0')
   if ! gate_run_readonly command -v "${GATE_CLAUSE_EXEC_ARGV[0]}" >/dev/null 2>&1; then
     GATE_CLAUSE_EXEC_PREP='명령 없음'
   fi
