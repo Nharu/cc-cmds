@@ -85,7 +85,7 @@ cat > "$WORK/dc.src" <<'EOF'
    "reduced": {"do": "짧은 페이드", "duration": "duration-fast"}, "why": "버튼에서 나왔다는 관계를 보인다"},
   {"id": "panel-close", "kind": "퇴장", "element": "필터 패널",
    "trigger": {"on": "click", "by": "필터 버튼", "after": "panel-open"},
-   "frames": [{"at": 0, "opacity": 1}, {"at": 100, "opacity": 0}],
+   "frames": [{"at": 0, "opacity": 1, "translateY": "0px"}, {"at": 100, "opacity": 0, "translateY": "8px"}],
    "duration": "duration-enter", "easing": "easing-enter",
    "reduced": {"do": "짧은 페이드", "duration": "duration-fast"}, "why": "닫힌 곳을 알린다"},
   {"id": "to-detail", "kind": "화면 전환", "element": "상세 화면", "to_screen": "detail",
@@ -408,14 +408,13 @@ def answer(name, args):
     if p is None:
         return []
     if name == "motions":
-        return [{"drawn": p.get("drawn", 1), "anims": p["reduced"] if reduce else p["anims"]}]
+        return [{"drawn": p.get("drawn", 1), "anims": [{"id": i, **a} for i, a in enumerate(p["reduced"] if reduce else p["anims"])]}]
     q = args[1] if name == "measure" else pos
-    now = dict(base)
+    now, form = dict(base), {"scaleX": 1, "translateX": 0, "translateY": 0}
     for prop, (a, b) in p.get("values", {}).items():
-        if prop in ("translateX", "translateY", "scaleX"):
-            v = a + (b - a) * q
-            now["transform"] = {"translateX": f"matrix(1, 0, 0, 1, {v}, 0)", "translateY": f"matrix(1, 0, 0, 1, 0, {v})",
-                                "scaleX": f"matrix({v}, 0, 0, 1, 0, 0)"}[prop]
+        if prop in form:
+            form[prop] = a + (b - a) * q
+            now["transform"] = "matrix({scaleX}, 0, 0, 1, {translateX}, {translateY})".format(**form)
         elif isinstance(a, list):
             now[prop] = [x + (y - x) * q for x, y in zip(a, b)]
         else:
@@ -467,7 +466,8 @@ fade = [anim("CSSTransition", ["opacity"], 120)]
 p = {
   "panel-open": {"anims": [anim("CSSTransition", ["opacity"], 200, E), anim("CSSTransition", ["transform"], 200, E)],
                  "reduced": fade, "values": {"opacity": [0, 1], "translateY": [8, 0]}},
-  "panel-close": {"anims": [anim("CSSTransition", ["opacity"], 200, E)], "reduced": fade, "values": {"opacity": [1, 0]}},
+  "panel-close": {"anims": [anim("CSSTransition", ["opacity"], 200, E), anim("CSSTransition", ["transform"], 200, E)],
+                  "reduced": fade, "values": {"opacity": [1, 0], "translateY": [0, 8]}},
   "to-detail": {"anims": [anim("CSSTransition", ["transform"], 320, E)], "reduced": [], "values": {"translateX": [100, 0]}},
   "ring": {"anims": [anim("CSSAnimation", ["transform"], 800, repeat="infinite", turn=("rotate(0deg)", "rotate(360deg)"))], "reduced": []},
   "read": {"anims": [anim("CSSAnimation", ["transform"], 100, scroll=True)], "reduced": [], "values": {"scaleX": [0, 1]}},
@@ -562,7 +562,44 @@ off '짧은 페이드가 없으면 어긋남' panel-open '어긋남' '짧은 페
 off '움직임이 없으면 어긋남' to-detail '어긋남' '움직임이 일어나지 않음' 'p["to-detail"]["anims"] = []'
 off '프레임마다 그리는 스크립트는 확인 못함' to-detail '확인 못함' '프레임마다 직접 그림' 'p["to-detail"]["anims"] = []; p["to-detail"]["drawn"] = 9'
 off '다른 문서로 가면 확인 못함' panel-open '확인 못함' '문서 이동' 'p["gone"] = True'
+off '명세에 없는 속성이 움직이면 어긋남' to-detail '어긋남' '명세에 없는 움직임 opacity' 'p["to-detail"]["anims"].append(anim("CSSTransition", ["opacity"], 320, E)); p["to-detail"]["values"]["opacity"] = [0, 1]'
+off '같은 transform 안의 명세 없는 확대도 어긋남' panel-close '어긋남' '명세에 없는 움직임 scaleX' 'p["panel-close"]["values"]["scaleX"] = [1, 0.9]'
+off '허용 오차 안의 변화는 움직임이 아님' to-detail '일치' '명세와 같음' 'p["to-detail"]["anims"].append(anim("CSSTransition", ["opacity"], 320, E)); p["to-detail"]["values"]["opacity"] = [0.99, 1]'
+off '스크롤에 딸린 명세 없는 움직임도 어긋남' read '어긋남' '명세에 없는 움직임 opacity' 'p["read"]["anims"][0]["props"].append("opacity"); p["read"]["values"]["opacity"] = [0, 1]'
+off '줄였는데 명세에 없는 속성이 움직이면 어긋남' ring '어긋남' '동작 줄이기에서 opacity 가 움직임' 'p["ring"]["reduced"] = fade'
 off_judge
+
+# The easing reader itself, on the forms a browser writes back.
+python3 -I - "$MOTION" > "$WORK/ease.txt" <<'PY'
+import sys
+m = {"__name__": "motion"}
+exec(compile(open(sys.argv[1], encoding="utf-8").read(), sys.argv[1], "exec"), m)
+e, same, at = m["to_ease"], m["same_ease"], m["ease_at"]
+def show(name, got):
+    print(name, got)
+show("브라우저가 채운 백분율", same(e("linear(0, 0.25, 1)"), e("linear(0 0%, 0.25 50%, 1 100%)")))
+show("반올림한 백분율", same(e("linear(0, .2, .7, 1)"), e("linear(0 0%, 0.2 33.3333%, 0.7 66.6667%, 1 100%)")))
+show("백분율 둘은 정지점 둘", same(e("linear(0, 0.5 25% 75%, 1)"), e("linear(0 0%, 0.5 25%, 0.5 75%, 1 100%)")))
+show("값 앞의 백분율", same(e("linear(0, 25% 0.5, 1)"), e("linear(0, 0.5 25%, 1)")))
+show("뒤로 가는 위치", same(e("linear(0, 0.5 60%, 0.8 40%, 1)"), e("linear(0, 0.5 60%, 0.8 60%, 1)")))
+show("직선", same(e("linear(0, 1)"), e("linear")) and same(e("linear"), e("linear(0, 0.5, 1)")))
+show("다른 값", same(e("linear(0, 0.25, 1)"), e("linear(0, 0.3, 1)")))
+show("다른 위치", same(e("linear(0, 0.25 40%, 1)"), e("linear(0, 0.25, 1)")))
+show("곡선과 계단", same(e("linear(0, 0.25, 1)"), e("ease")) or same(e("steps(2)"), e("linear(0, 1)")))
+show("중간값", round(at(e("linear(0, 0.25, 1)"), 0.75), 6))
+show("읽을 수 없는 꼴", [e("linear()"), e("linear(0, 10% 0.5 20%, 1)"), e("linear(a, 1)")])
+PY
+check "easing: linear() 를 값으로 풀어 비교한다" "$(cat "$WORK/ease.txt")" "브라우저가 채운 백분율 True
+반올림한 백분율 True
+백분율 둘은 정지점 둘 True
+값 앞의 백분율 True
+뒤로 가는 위치 True
+직선 True
+다른 값 False
+다른 위치 False
+곡선과 계단 False
+중간값 0.625
+읽을 수 없는 꼴 [None, None, None]"
 
 mutate "$DC" "$WORK/s/doc.bad.html" '"kind": "퇴장"' '"kind": "나감"'
 fake "$WORK/ok.json" frames "$WORK/s/doc.bad.html" --runtime "$WORK/runtime.js"
@@ -641,7 +678,7 @@ check "check: python3 이 없으면 2" "$rc" "2"
 
 # --- real play ------------------------------------------------------------------
 # A runtime stand-in that fills the holes and rerenders on setState, so the DC
-# screen can be pressed without the canvas runtime. The three plays share
+# screen can be pressed without the canvas runtime. The four plays share
 # nothing and run at once.
 cat > "$WORK/dc-runtime.js" <<'EOF'
 document.addEventListener("DOMContentLoaded", () => {
@@ -672,13 +709,80 @@ cat > "$WORK/app/index.html" <<'EOF'
 </style></head><body><button id="save" onclick="document.getElementById('sheet').className = 'on'">저장</button><div id="sheet">시트</div></body></html>
 EOF
 printf '%s\n' '{"v": 1, "items": {"button-hover": {"path": "/", "target": "#save"}, "sheet-open": {"path": "/index.html", "target": "#sheet", "trigger": "#save"}}}' > "$WORK/app-map.json"
-mkdir -p "$WORK/r1" "$WORK/r2" "$WORK/r3"
+# Motions that begin with an earlier one: an endless ring on another element, a
+# pulse on the element the earlier motion fades, one that begins only when a
+# fade ends, and two motions of one element from page load. `stray` moves more
+# than its spec says.
+cat > "$WORK/s/doc.chain.html" <<'EOF'
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8">
+<style data-cc-tokens>
+:root { --color-bg: #ffffff; --bounce: linear(0, 0.25, 1); }
+</style>
+<script type="application/json" data-cc-motion>
+{"v": 1,
+ "items": [
+  {"id": "card-in", "kind": "등장", "element": "카드",
+   "trigger": {"on": "click", "by": "버튼", "set": {"target": ".root", "attr": "data-state", "value": "open"}},
+   "frames": [{"at": 0, "opacity": 0}, {"at": 100, "opacity": 1}], "duration": "200ms", "easing": "linear",
+   "reduced": {"do": "짧은 페이드", "duration": "120ms"}, "why": "가"},
+  {"id": "card-pulse", "kind": "진행 표시", "element": "카드", "trigger": {"on": "loop", "after": "card-in"},
+   "frames": [{"at": 0, "opacity": 1}, {"at": 100, "opacity": 0.5}], "duration": "800ms", "easing": "linear", "delay": "200ms",
+   "repeat": "infinite", "reduced": {"do": "없앰"}, "why": "나"},
+  {"id": "ring", "kind": "진행 표시", "element": "고리", "trigger": {"on": "loop", "after": "card-in"},
+   "frames": [{"at": 0, "rotate": "0deg"}, {"at": 100, "rotate": "360deg"}], "duration": "800ms", "easing": "linear",
+   "repeat": "infinite", "reduced": {"do": "없앰"}, "why": "다"},
+  {"id": "note-in", "kind": "등장", "element": "알림", "trigger": {"on": "enter", "after": "card-in"},
+   "frames": [{"at": 0, "translateX": "10px"}, {"at": 100, "translateX": "0px"}], "duration": "300ms", "easing": "linear(0, 0.25, 1)",
+   "reduced": {"do": "즉시"}, "why": "라"},
+  {"id": "logo-in", "kind": "등장", "element": "로고", "trigger": {"on": "enter"},
+   "frames": [{"at": 0, "opacity": 0}, {"at": 100, "opacity": 1}], "duration": "200ms", "easing": "linear",
+   "reduced": {"do": "즉시"}, "why": "마"},
+  {"id": "logo-turn", "kind": "진행 표시", "element": "로고", "trigger": {"on": "loop", "after": "logo-in"},
+   "frames": [{"at": 0, "rotate": "0deg"}, {"at": 100, "rotate": "360deg"}], "duration": "800ms", "easing": "linear",
+   "repeat": "infinite", "reduced": {"do": "없앰"}, "why": "바"},
+  {"id": "stray", "kind": "등장", "element": "표", "trigger": {"on": "enter"},
+   "frames": [{"at": 0, "opacity": 0}, {"at": 100, "opacity": 1}], "duration": "200ms", "easing": "linear",
+   "reduced": {"do": "즉시"}, "why": "사"}
+ ]}
+</script>
+<style>
+@keyframes in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes pulse { from { opacity: 1; } to { opacity: 0.5; } }
+@keyframes turn { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+@keyframes slide { from { transform: translateX(10px); } to { transform: none; } }
+@keyframes grow { from { opacity: 0; transform: rotate(3deg) scale(0.8); color: var(--color-bg); } to { opacity: 1; transform: rotate(3deg); color: var(--color-bg); } }
+div { height: 20px; width: 20px; }
+.card { opacity: 0; }
+[data-state="open"] .card { opacity: 1; animation: in 200ms linear, pulse 800ms linear 200ms infinite; }
+[data-state="open"] .ring { animation: turn 800ms linear infinite; }
+.note.on { animation: slide 300ms var(--bounce); }
+.logo { animation: in 200ms linear, turn 800ms linear infinite; }
+.stray { animation: grow 200ms linear; }
+@media (prefers-reduced-motion: reduce) {
+  [data-state="open"] .card { animation: in 120ms linear; }
+  [data-state="open"] .ring, .note.on, .logo, .stray { animation: none; }
+}
+</style></head><body>
+<div class="root" data-state="closed"><button data-motion-trigger="card-in">버튼</button>
+<div class="card" data-motion="card-in card-pulse"></div>
+<div class="ring" data-motion="ring"></div>
+<div class="note" data-motion="note-in"></div></div>
+<div class="logo" data-motion="logo-in logo-turn"></div>
+<div class="stray" data-motion="stray"></div>
+<script>document.querySelector(".card").addEventListener("animationend", () => document.querySelector(".note").classList.add("on"));</script>
+</body></html>
+EOF
+mkdir -p "$WORK/r1" "$WORK/r2" "$WORK/r3" "$WORK/r4"
 "$MOTION" frames "$DC" --runtime "$WORK/dc-runtime.js" --out "$WORK/r1" --size 800x600 > "$WORK/r1.txt" 2>&1 &
 p1=$!
 "$MOTION" frames "$PLAIN" --out "$WORK/r2" --size 800x600 > "$WORK/r2.txt" 2>&1 &
 p2=$!
 "$MOTION" compare "$PLAIN" --root "$WORK/app" --map "$WORK/app-map.json" --out "$WORK/r3" --size 800x600 > "$WORK/r3.txt" 2>&1 &
 p3=$!
+"$MOTION" frames "$WORK/s/doc.chain.html" --out "$WORK/r4" --size 800x600 > "$WORK/r4.txt" 2>&1 &
+p4=$!
+r4=0; wait "$p4" || r4=$?
 r1=0; wait "$p1" || r1=$?
 r2=0; wait "$p2" || r2=$?
 r3=0; wait "$p3" || r3=$?
@@ -695,6 +799,10 @@ else
   cp "$WORK/r3.txt" "$WORK/out.txt"
   check "real: 웹 구현의 같은 모션과 느린 모션을 가른다" "$r3 $(verdicts)" "0 button-hover=일치 sheet-open=어긋남 "
   rc=$r3; said "real: 어긋난 까닭은 시간이다" sheet-open '어긋남' '시간 300ms (명세 200ms)'
+  cp "$WORK/r4.txt" "$WORK/out.txt"
+  check "real: 앞선 모션과 함께 시작하는 모션도 제 것만 가려 잰다" "$r4 $(verdicts)" "0 card-in=일치 card-pulse=일치 ring=일치 note-in=일치 logo-in=일치 logo-turn=일치 stray=어긋남 "
+  check "real: 명세에 없는 확대만 이름을 댄다" "$(awk -F'\t' '$3 == "stray" { print $5 }' "$WORK/out.txt")" '명세에 없는 움직임 scaleX, scaleY'
+  [[ "$(verdicts)" == *어긋남*어긋남* || "$(verdicts)" == *못함* || "$r4" != 0 ]] && cat "$WORK/r4.txt" >&2
 fi
 
 echo

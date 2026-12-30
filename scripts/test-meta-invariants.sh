@@ -1199,6 +1199,15 @@ for f in "$VA_SKILL" "$VU_SKILL" "$VP_SKILL" "$VP_SIDECAR"; do
     bad "${f#"$PLUGIN_ROOT/skills/"} 의 모션 사본 자리" "「docs/visual/motion/」가 없다"
   fi
 done
+# `frames` refuses an --out that does not exist, so each unattended skill makes
+# the directory it hands over, before the first call and on a line that says so.
+for f in "$VU_SKILL" "$VP_SKILL"; do
+  if grep -qE -- 'mkdir -p \$\{CC_PIPELINE_RUN_DIR\}/visual-motion/\{slug\}`.*visual-motion\.py frames <screen> --out \$\{CC_PIPELINE_RUN_DIR\}/visual-motion/\{slug\}/' "$f"; then
+    ok "${f#"$PLUGIN_ROOT/skills/"} 가 첫 frames 앞에서 장면 디렉터리를 만든다"
+  else
+    bad "${f#"$PLUGIN_ROOT/skills/"} 의 장면 디렉터리" "frames 앞에 mkdir -p 가 없다"
+  fi
+done
 for v in motion-spec motion-reduced motion-token motion-code motion-system; do
   if grep -qF -- "$v" "$VM_PY" && grep -qF -- "\`${v}\`" "$VM_CONTRACT"; then
     ok "모션 규칙 id 「${v}」 가 도우미와 계약에서 같다"

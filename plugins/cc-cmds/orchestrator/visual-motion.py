@@ -57,7 +57,10 @@ exec python3 -I "$0" "$@"
 #   장면\t<png path>
 # with scenes named `<screen id>.<motion id>.<1-시작|2-중간|3-끝|4-줄이기>.png`.
 # Time, delay, repeat and direction must be equal, easing is compared by value,
-# a length may differ by 1px, a ratio by 0.02 and an angle by 1 degree.
+# a length may differ by 1px, a ratio by 0.02 and an angle by 1 degree. A
+# property of CARRIERS that moves by more than that without being in the spec is
+# a 어긋남, unless another motion of the same element that the same act starts
+# names it.
 #
 # Chrome is looked up and isolated as in visual-capture.sh.
 #
@@ -109,6 +112,10 @@ CARRIERS = {"opacity": ("opacity",), "translateX": ("transform", "translate"), "
             "scale": ("transform", "scale"), "scaleX": ("transform", "scale"), "scaleY": ("transform", "scale"),
             "rotate": ("transform", "rotate"), "color": ("color",), "background": ("backgroundColor",),
             "width": ("width",), "height": ("height",)}
+COMPARED = {c for carried in CARRIERS.values() for c in carried}
+# Real input of the first kind also starts what the others name: a press gives
+# focus, and the release that ends a click ends the press.
+STARTS_TOO = {"press": ("focus",), "click": ("press",), "change": ("press", "click"), "navigate": ("press", "click")}
 # A move over this many px, and a size change over this ratio, is large.
 LARGE_MOVE, LARGE_SCALE = 16.0, 0.1
 
@@ -117,6 +124,8 @@ TIME_RE = re.compile(r"^([+-]?(?:\d+\.?\d*|\.\d+))(ms|s)$")
 NUM = r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?"
 LENGTH_RE = re.compile(r"^(" + NUM + r")(px|%|rem|em|vw|vh)?$")
 ANGLE_RE = re.compile(r"^(" + NUM + r")(deg|turn|rad)?$")
+# One stop of linear(): an output with up to two positions before or after it.
+STOP_RE = re.compile(r"^((?:" + NUM + r"%\s+){1,2})?(" + NUM + r")(?(1)|((?:\s+" + NUM + r"%){0,2}))$")
 HOLE_RE = re.compile(r"^\{\{[A-Za-z_$][A-Za-z0-9_$]*\}\}$")
 VAR_RE = re.compile(r"var\(\s*--([A-Za-z0-9_-]+)\s*(?:,([^()]*(?:\([^()]*\)[^()]*)*))?\)")
 EASE = {"linear": (0, 0, 1, 1), "ease": (.25, .1, .25, 1), "ease-in": (.42, 0, 1, 1),
@@ -302,7 +311,7 @@ def to_ms(value):
 
 
 def to_ease(value):
-    """A comparable easing: 4 bezier numbers, or ('steps'|'linear()', text)."""
+    """A comparable easing: 4 bezier numbers, ('steps', text) or ('linear()', stops)."""
     if value is None:
         return None
     v = " ".join(str(value).split()).lower()
@@ -321,18 +330,66 @@ def to_ease(value):
         pos = {None: "end", "jump-end": "end", "jump-start": "start"}.get(m.group(2), m.group(2))
         return ("steps", f"{m.group(1)} {pos}")
     m = re.match(r"^linear\((.*)\)$", v)
-    return ("linear()", re.sub(r"\s", "", m.group(1))) if m else None
+    stops = linear_stops(m.group(1)) if m else None
+    return ("linear()", stops) if stops else None
+
+
+def linear_stops(text):
+    """((output, position), ...) of a linear() with the positions left out
+    filled in as CSS does, or None."""
+    stops = []
+    for part in text.split(","):
+        m = STOP_RE.match(part.strip())
+        if not m:
+            return None
+        at = [float(p) / 100 for p in re.findall("(" + NUM + ")%", m.group(1) or m.group(3) or "")]
+        stops += [[float(m.group(2)), p] for p in at or [None]]
+    if stops[0][1] is None:
+        stops[0][1] = 0.0
+    if stops[-1][1] is None:
+        stops[-1][1] = 1.0
+    # A position never goes back; a run without one is spread evenly.
+    last = 0
+    for i, (_, at) in enumerate(stops):
+        if at is None:
+            continue
+        stops[i][1] = max(at, stops[last][1])
+        for k in range(last + 1, i):
+            stops[k][1] = stops[last][1] + (stops[i][1] - stops[last][1]) * (k - last) / (i - last)
+        last = i
+    return tuple(tuple(s) for s in stops)
+
+
+def linear_at(stops, x):
+    if len(stops) == 1:
+        return stops[0][0]
+    i = min(max((k for k, s in enumerate(stops) if s[1] <= x), default=0), len(stops) - 2)
+    (a, lo), (b, hi) = stops[i], stops[i + 1]
+    return b if lo == hi else a + (b - a) * (x - lo) / (hi - lo)
 
 
 def same_ease(a, b):
-    if a is None or b is None or isinstance(a[0], str) or isinstance(b[0], str):
-        return a is not None and a == b
+    if a is None or b is None:
+        return False
     # Every curve with its handles on the diagonal is the straight line.
-    straight = [abs(e[0] - e[1]) < 1e-3 and abs(e[2] - e[3]) < 1e-3 for e in (a, b)]
+    straight = [not isinstance(e[0], str) and abs(e[0] - e[1]) < 1e-3 and abs(e[2] - e[3]) < 1e-3 for e in (a, b)]
+    if "linear()" in (a[0], b[0]):
+        a, b = (((0.0, 0.0), (1.0, 1.0)) if s else e[1] if e[0] == "linear()" else None for s, e in zip(straight, (a, b)))
+        if a is None or b is None:
+            return False
+        # Between two neighbouring stops of either both are straight, so two
+        # points there settle it. A sliver is the browser's rounding of one stop.
+        spots = sorted({0.0, 1.0} | {p for _, p in a + b if 0 < p < 1})
+        return all(abs(linear_at(a, x) - linear_at(b, x)) < 1e-3 for lo, hi in zip(spots, spots[1:]) if hi - lo > 1e-3
+                   for x in (lo + (hi - lo) / 3, hi - (hi - lo) / 3))
+    if isinstance(a[0], str) or isinstance(b[0], str):
+        return a == b
     return all(straight) or all(abs(x - y) < 1e-3 for x, y in zip(a, b))
 
 
 def ease_at(e, x):
+    if e is not None and e[0] == "linear()":
+        return linear_at(e[1], min(1.0, max(0.0, x)))
     if x <= 0 or x >= 1:
         return min(1.0, max(0.0, x))
     if e is None or isinstance(e[0], str):
@@ -1154,7 +1211,9 @@ def cmd_table(args):
 # each frame from script (and so has no animation object) is told from a page
 # where nothing moves.
 LIBRARY = r"""(() => {
-  const M = {here: false}, seen = new WeakSet(), drawn = new Map(), watch = WATCH;
+  const M = {here: false}, seen = new WeakSet(), drawn = new Map(), ids = new WeakMap(), watch = WATCH;
+  let last = 0;
+  const id = a => { if (!ids.has(a)) ids.set(a, ++last); return ids.get(a); };
   const all = s => { try { return [...document.querySelectorAll(s)]; } catch (e) { return []; } };
   const style = (el, p) => getComputedStyle(el, p || null);
   const note = () => {
@@ -1171,7 +1230,9 @@ LIBRARY = r"""(() => {
   const fresh = el => document.getAnimations().filter(a => a.effect && a.effect.target === el && !seen.has(a));
   const time = a => { const t = a.effect.getComputedTiming(); return {delay: +t.delay || 0, dur: +t.duration || 0}; };
   const put = (a, ms) => { if (scrolled(a)) return; try { a.pause(); a.currentTime = ms; } catch (e) {} };
-  const EPS = 0.001;
+  // How far before its end an animation is put, in ms. Chrome takes one within
+  // 0.001 of the end as over, and an ended one is no longer listed.
+  const EPS = 0.01;
   const rgba = v => {
     const c = document.createElement("canvas"); c.width = c.height = 1;
     const x = c.getContext("2d"); x.fillStyle = "#000"; x.fillStyle = v; x.fillRect(0, 0, 1, 1);
@@ -1195,19 +1256,24 @@ LIBRARY = r"""(() => {
     return true;
   };
   M.stayed = () => M.here;
-  M.settle = keep => {
+  // Ends every animation but those of `keep`, or of these only the ones in `only`.
+  // An endless one has no end to go to, so on a kept element it is taken off.
+  M.settle = (keep, only) => {
     const kept = keep ? all(keep) : [];
     for (const a of document.getAnimations()) {
-      if (a.effect && kept.includes(a.effect.target)) continue;
+      const on = !!a.effect && kept.includes(a.effect.target);
+      if (on && (!only || only.includes(id(a)))) continue;
       seen.add(a);
-      if (!scrolled(a)) try { a.finish(); } catch (e) {}
+      if (!scrolled(a)) try { a.finish(); } catch (e) { if (on) a.cancel(); }
     }
     return true;
   };
   M.motions = sel => all(sel).map(el => ({drawn: (drawn.get(el) || {n: 0}).n, anims: fresh(el).map(a => {
     const t = a.effect.getComputedTiming(), k = a.effect.getKeyframes();
-    const props = [...new Set(k.flatMap(f => Object.keys(f)))].filter(p => !["offset", "computedOffset", "easing", "composite"].includes(p));
-    return {kind: a.constructor.name, props, scroll: scrolled(a), duration: +t.duration || 0, delay: +t.delay || 0,
+    // A property written with one value from the first keyframe to the last does not move.
+    const still = p => p in k[0] && p in k[k.length - 1] && k.length > 1 && new Set(k.filter(f => p in f).map(f => f[p])).size === 1;
+    const props = [...new Set(k.flatMap(f => Object.keys(f)))].filter(p => !["offset", "computedOffset", "easing", "composite"].includes(p) && !still(p));
+    return {id: id(a), kind: a.constructor.name, props, scroll: scrolled(a), duration: +t.duration || 0, delay: +t.delay || 0,
       repeat: t.iterations === Infinity ? "infinite" : t.iterations, direction: t.direction, easing: t.easing,
       frames: k.map(f => ({at: f.computedOffset, easing: f.easing, transform: f.transform || "", rotate: f.rotate || ""}))};
   })}));
@@ -1399,13 +1465,12 @@ class Step:
 
     def __init__(self, on, selector, setter=None):
         self.on, self.selector, self.setter = on, selector, setter
+        self.acts = bool(setter) or on in INPUTS
 
     def run(self, page):
         if self.setter:
             if not page.js("set", self.setter["target"], self.setter["attr"], self.setter["value"]):
                 raise Unsure("set 의 대상 요소를 찾지 못함")
-            return
-        if self.on in ("enter", "loop", "scroll"):
             return
         spot = page.js("point", self.selector)
         if not spot:
@@ -1436,21 +1501,46 @@ class Step:
 
 
 class Job:
-    def __init__(self, item, url, target, steps, holes=False, scroller=None, note=""):
+    """`shares(other item)` tells whether that motion moves the same element."""
+
+    def __init__(self, item, url, target, steps, shares, holes=False, scroller=None, note=""):
         self.item, self.url, self.target, self.steps = item, url, target, steps
-        self.holes, self.scroller, self.note = holes, scroller, note
+        self.shares, self.holes, self.scroller, self.note = shares, holes, scroller, note
+        self.beside = []
+        # Started by no act of its own, but by what an earlier motion does.
+        self.waits = not steps[-1].acts and bool(item["trigger"].get("after"))
+
+
+def act_of(item, by_id):
+    """The act that starts the item: its own, or that of the motion it waits for."""
+    while item["trigger"]["on"] not in INPUTS and "set" not in item["trigger"]:
+        item = by_id.get(item["trigger"].get("after"))
+        if item is None:
+            return ("load", None, None)
+    return tuple(item["trigger"].get(k) for k in ("on", "by", "after"))
+
+
+def beside(item, items, shares):
+    """The other motions of the same element that the act starting `item` starts."""
+    by_id = {i["id"]: i for i in items}
+    act = act_of(item, by_id)
+    return [i for i in items if i["id"] != item["id"] and shares(i)
+            and (act_of(i, by_id) == act or act_of(i, by_id)[0] in STARTS_TOO.get(act[0], ()))]
 
 
 def start(page, job):
-    """Run every step; the last one is the motion's own trigger."""
-    if len(job.steps) > 1 or job.steps[-1].setter or job.steps[-1].on not in ("enter", "loop", "scroll"):
-        page.js("settle", None)
-    for step in job.steps[:-1]:
+    """Run every step that acts. When the last one, the motion's own trigger,
+    does not, the motion begins with the act before it, so what that act began
+    on the target is left for `own_motions` to sort."""
+    acts = [s for s in job.steps if s.acts]
+    if acts or job.waits:
+        page.js("settle", None if acts else job.target)
+    for step in acts:
         step.run(page)
-        time.sleep(0.15)
-        stayed(page)
-        page.js("settle", None)
-    job.steps[-1].run(page)
+        if step is not job.steps[-1]:
+            time.sleep(0.15)
+            stayed(page)
+            page.js("settle", job.target if step is acts[-1] else None)
 
 
 def stayed(page):
@@ -1462,18 +1552,43 @@ def stayed(page):
     raise Unsure("문서 이동")
 
 
-def collect(page, job, wait):
+def collect(page, job, wait, tokens, reduce=False):
     """The new motions of the target, after they had `wait` seconds to begin."""
     until = time.monotonic() + wait
     while True:
         time.sleep(0.05)
         stayed(page)
-        got = page.js("motions", job.target) or []
+        got = own_motions(page, job, tokens, reduce)
         if any(e["anims"] for e in got):
             time.sleep(0.05)
-            return page.js("motions", job.target)
+            return own_motions(page, job, tokens, reduce)
         if time.monotonic() > until:
             return got
+
+
+def own_motions(page, job, tokens, reduce=False):
+    """The new motions of the target without those that belong to a motion
+    beside this one. Those are ended, which also lets a motion begin that waits
+    for the end of an earlier one."""
+    got, drop = page.js("motions", job.target) or [], set()
+    for n, el in enumerate([e for e in got if e["anims"]]):
+        others = [[i for i in job.beside if carried(i, reduce) & set(a["props"])] for a in el["anims"]]
+        both = []
+        for a, near in zip(el["anims"], others):
+            if near and carried(job.item, reduce) & set(a["props"]):
+                both.append((a, near))
+            elif near and job.waits:
+                drop.add(a["id"])
+        # An animation of a property both motions name goes by its clock.
+        ours = [a["id"] for a, _ in both if fits(job.item, a, n, tokens, reduce)] \
+            or [a["id"] for a, near in both if not any(fits(i, a, n, tokens, reduce) for i in near)]
+        if ours or job.waits:
+            drop |= {a["id"] for a, _ in both} - set(ours)
+    if drop:
+        page.js("settle", job.target, [a["id"] for e in got for a in e["anims"] if a["id"] not in drop])
+        for e in got:
+            e["anims"] = [a for a in e["anims"] if a["id"] not in drop]
+    return got
 
 
 def spec_props(item):
@@ -1481,6 +1596,29 @@ def spec_props(item):
     for f in item["frames"]:
         out += [p for p in f if p != "at" and p not in out]
     return out
+
+
+def carried(item, reduce=False):
+    """The animated CSS properties that carry the item's motion."""
+    out = {c for p in spec_props(item) for c in CARRIERS.get(p, (camel(p),))}
+    return out | {"opacity"} if reduce and item["reduced"]["do"] == "짧은 페이드" else out
+
+
+def clock_of(item, tokens):
+    """Duration, delay and stagger in ms, None for one that has no value."""
+    return tuple(spec_value(v, tokens, to_ms) for v in (item["duration"], item.get("delay", "0ms"), item.get("stagger", "0ms")))
+
+
+def fits(item, anim, n, tokens, reduce):
+    """Whether the animation of the n-th moving element runs on the item's clock."""
+    if "scroll" in item or anim["scroll"]:
+        return "scroll" in item and anim["scroll"]
+    if reduce and item["reduced"]["do"] == "짧은 페이드":
+        length = spec_value(item["reduced"]["duration"], tokens, to_ms)
+        return length is not None and abs(anim["duration"] - length) <= 0.5
+    length, delay, gap = clock_of(item, tokens)
+    return None not in (length, delay, gap) and abs(anim["duration"] - length) <= 0.5 \
+        and abs(anim["delay"] - (delay + n * gap)) <= 0.5 and anim["repeat"] == item.get("repeat", 1)
 
 
 def camel(name):
@@ -1575,19 +1713,16 @@ def anim_easing(anim):
 
 def judge_timing(item, moving, tokens, bad, dim):
     """The clock of every animation that carries a property of the spec."""
-    length = spec_value(item["duration"], tokens, to_ms)
-    delay = spec_value(item.get("delay", "0ms"), tokens, to_ms)
-    gap = spec_value(item.get("stagger", "0ms"), tokens, to_ms)
+    length, delay, gap = clock_of(item, tokens)
     curve = spec_value(item["easing"], tokens, to_ease)
     if None in (length, delay, gap):
         dim.append("명세의 시간을 값으로 풀지 못함")
         return
     if curve is None:
         dim.append("명세의 이징을 값으로 풀지 못함")
-    carriers = {c for p in spec_props(item) for c in CARRIERS.get(p, (camel(p),))}
     for n, el in enumerate(moving):
         for a in el["anims"]:
-            if not carriers & set(a["props"]):
+            if not carried(item) & set(a["props"]):
                 continue
             if a["scroll"]:
                 bad.append("시간이 아니라 스크롤로 움직임")
@@ -1639,11 +1774,32 @@ def judge_values(item, page, where, elements, bad, dim, tokens, want_at=None, ke
                 bad.append(f"{round(where * 100)}% 의 {prop} {show(turn if turn is not None else have)} (명세 {show(want)})")
 
 
-def judge_reduced(item, got, tokens, bad):
+def judge_unnamed(job, css, looks, bad):
+    """What the animated properties `css` of one element really move, over its
+    measured styles `looks`, without this motion or one beside it naming it."""
+    named = {p for i in [job.item] + job.beside for p in spec_props(i)}
+    if "scale" in named:
+        named |= {"scaleX", "scaleY"}
+    extra = []
+    for prop, by in CARRIERS.items():
+        if prop == "scale" or prop in named or not css & set(by):
+            continue
+        # A percentage move follows the size, and a size of 0 has no angle.
+        if prop.startswith("translate") and css & {"width", "height"}:
+            continue
+        seen = [measured(prop, m) for m in looks if prop != "rotate" or matrix_parts(m)["scaleX"] > 0.01]
+        if any(differs(prop, seen[0], v) for v in seen[1:]):
+            extra.append(prop)
+    if extra:
+        bad.append(f"명세에 없는 움직임 {', '.join(extra)}")
+
+
+def judge_reduced(job, got, tokens, bad):
     """What still moves with reduced motion on."""
+    item = job.item
     todo = item["reduced"]["do"]
     live = [a for e in got for a in e["anims"] if a["scroll"] or a["duration"] > 1]
-    carriers = {c for p in spec_props(item) for c in CARRIERS.get(p, (camel(p),))}
+    carriers = carried(item) | COMPARED - {c for i in job.beside for c in carried(i, True)}
     if todo in ("없앰", "즉시"):
         moving = sorted({p for a in live for p in a["props"] if p in carriers})
         if moving:
@@ -1673,6 +1829,7 @@ def play_scroll(page, job, tokens, bad, dim, scene):
     item = job.item
     across = item["scroll"]["axis"] in ("inline", "x")
     curve = spec_value(item.get("easing", "linear"), tokens, to_ease)
+    anims, looks = [a for e in own_motions(page, job, tokens)[:1] for a in e["anims"]], []
     for p, name in ((0, "1-시작"), (0.5, "2-중간"), (1, "3-끝")):
         size = page.js("scroll", job.target, job.scroller, across, p)
         if size is None:
@@ -1681,6 +1838,7 @@ def play_scroll(page, job, tokens, bad, dim, scene):
             raise Unsure("스크롤할 거리가 없음")
         time.sleep(0.2)
         now = page.js("read", job.target) or []
+        looks += now[:1]
         page.shot(scene(name))
         lo, hi = percent(item["scroll"]["from"], size), percent(item["scroll"]["to"], size)
         if lo is None or hi is None or hi <= lo:
@@ -1698,10 +1856,14 @@ def play_scroll(page, job, tokens, bad, dim, scene):
                 return None
             return [x + (y - x) * t for x, y in zip(a, b)] if isinstance(a, list) else a + (b - a) * t
         judge_values(item, page, p, [(m, None) for m in now[:1]], bad, dim, tokens, want_at=want_at)
+    # A page that follows the scroll from script has no animation to name its
+    # properties; what runs on the clock meanwhile is not the scroll's.
+    linked = {c for a in anims if a["scroll"] for c in a["props"]}
+    judge_unnamed(job, linked or COMPARED - {c for a in anims for c in a["props"]}, looks, bad)
 
 
 def play_timed(page, job, tokens, bad, dim, scene):
-    item, got = job.item, collect(page, job, 0.6)
+    item, got = job.item, collect(page, job, 0.6, tokens)
     moving = [e for e in got if e["anims"]]
     if not moving:
         if any(e["drawn"] >= 4 for e in got):
@@ -1715,6 +1877,10 @@ def play_timed(page, job, tokens, bad, dim, scene):
         carried = CARRIERS.get(prop, (camel(prop),))
         if len(values) > 1 and not any(set(carried) & set(a["props"]) for e in moving for a in e["anims"]):
             bad.append(f"{prop} 가 움직이지 않음")
+    # A full turn looks the same at its ends and its middle, not at a quarter.
+    looks = [page.js("measure", job.target, p) for p in (0, 0.25, 0.5, 0.75, 1)]
+    for n, el in enumerate(got):
+        judge_unnamed(job, {c for a in el["anims"] for c in a["props"]}, [now[n] for now in looks if n < len(now)], bad)
     # A curve over the whole effect bends the time between keyframes, so only
     # the two ends of such an animation can be read by offset.
     whole = any(a["kind"] != "CSSAnimation" and not same_ease(to_ease(a["easing"]), to_ease("linear"))
@@ -1753,7 +1919,7 @@ def play(browser, job, tokens, scene):
         page = None
         page = Page(browser, job.url, job.target, job.holes, reduce=True)
         start(page, job)
-        judge_reduced(item, collect(page, job, 0.3), tokens, bad)
+        judge_reduced(job, collect(page, job, 0.3, tokens, reduce=True), tokens, bad)
         page.js("settle", None)
         page.shot(scene("4-줄이기"))
     except Unsure as exc:
@@ -1810,6 +1976,7 @@ def run_jobs(screen, args, make_job, serve=None):
     tokens = tokens_of(screen.token_rules + screen.rules)
     broken = {f[3] for f in spec_findings(screen, tokens) if f[0] in ("motion-spec", "motion-reduced") and f[3]
               and "안에 이 요소의 스타일이 없음" not in f[2]}
+    sound = [i for i in screen.items() if isinstance(i.get("id"), str) and ID_RE.match(i["id"]) and i["id"] not in broken]
     chrome = find_chrome()
     if not chrome:
         raise NotCompared("Chrome 없음")
@@ -1834,6 +2001,7 @@ def run_jobs(screen, args, make_job, serve=None):
                 if gone:
                     raise Unsure(gone)
                 job = make_job(item, base)
+                job.beside = beside(item, sound, job.shares)
                 verdict, reason = play(browser, job, tokens,
                                        lambda name: os.path.join(out, f"{screen.id}.{ident}.{name}.png"))
             except Unsure as exc:
@@ -1851,6 +2019,12 @@ def run_jobs(screen, args, make_job, serve=None):
 
 def mark(name, ident):
     return f'[{name}~="{ident}"]'
+
+
+def one_element(screen, item, other):
+    """Whether the screen marks some element as moved by both."""
+    moved = screen.marked("data-motion", item["id"])
+    return any(e in moved for e in screen.marked("data-motion", other["id"]))
 
 
 def chain_of(screen, item):
@@ -1913,7 +2087,7 @@ def cmd_frames(args):
         note = "상태를 직접 바꿔 재생" if item["trigger"].get("set") else ""
         return Job(item, base, mark("data-motion", item["id"]),
                    [Step(i["trigger"]["on"], mark("data-motion-trigger", i["id"]), i["trigger"].get("set")) for i in steps],
-                   holes=screen.dc and bool(args.runtime), note=note)
+                   functools.partial(one_element, screen, item), holes=screen.dc and bool(args.runtime), note=note)
     return run_jobs(screen, args, make_job, serve=stage)
 
 
@@ -1983,7 +2157,12 @@ def cmd_compare(args):
                     p = places[i["id"]]
                     steps.append(Step(i["trigger"]["on"], p.get("trigger", p["target"])))
         steps.append(Step(item["trigger"]["on"], place.get("trigger", place["target"])))
-        return Job(item, base + urllib.parse.quote(place["path"], safe="/?#=&%"), place["target"], steps,
+
+        def shares(other):
+            there = places.get(other["id"])
+            return one_element(screen, item, other) if there is None else \
+                (there["path"], there["target"]) == (place["path"], place["target"])
+        return Job(item, base + urllib.parse.quote(place["path"], safe="/?#=&%"), place["target"], steps, shares,
                    scroller=place.get("scroller"))
     try:
         return run_jobs(screen, args, make_job, serve=lambda work: f"http://127.0.0.1:{server.server_address[1]}")
