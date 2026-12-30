@@ -739,11 +739,44 @@ pin_digest() {
   # THE SAME FUNCTION IS USED BY THE WRITER AND BY ANYONE VERIFYING A RESTORE.
   # A second spelling of "hash this tree" is a value that disagrees with the one
   # recorded, and the recorded one is what a restore is checked against.
+  #
+  # The load set is left out: it is built inside the copy from the copy's own
+  # files, no source tree carries it, and the pin records its identifier apart.
   local d="$1"
   [ -d "$d" ] || return 0
   ( cd "$d" 2>/dev/null || exit 0
-    find . -type f | LC_ALL=C sort | while IFS= read -r f; do shasum -a 256 "$f"; done \
+    find . -path ./orchestrator/load-set.d -prune -o -type f -print | LC_ALL=C sort \
+      | while IFS= read -r f; do shasum -a 256 "$f"; done \
       | shasum -a 256 | cut -d' ' -f1 )
+}
+
+PIN_LOAD_SET='-'
+PIN_LOAD_SET_REASON='-'
+pin_load_set_make() {
+  # pin_load_set_make <plugin dir> — build the copy's load set with the copy's
+  # own `load-set.sh`, which is the one that knows what the copy's `gate.sh`
+  # reads. PIN_LOAD_SET is the set's identifier, or `-` with one line in
+  # PIN_LOAD_SET_REASON. Always 0: a copy without a set is read whole.
+  #
+  # Called after the digest and after any comparison with the source's tree, both
+  # of which are about the files the source carries.
+  local d="$1/orchestrator" say rc=0
+  PIN_LOAD_SET='-' PIN_LOAD_SET_REASON='-'
+  if [ ! -f "$d/load-set.sh" ]; then
+    rm -rf "$d/load-set.d"
+    PIN_LOAD_SET_REASON='이 버전에는 적재 세트를 만드는 파일이 없습니다'
+    return 0
+  fi
+  say=$("${BASH:-/bin/bash}" "$d/load-set.sh" build "$d" 2>/dev/null </dev/null) || rc=$?
+  say=${say%%$'\n'*}
+  if [ "$rc" = 0 ] && [ -n "$say" ]; then
+    PIN_LOAD_SET=$say
+  else
+    rm -rf "$d/load-set.d"
+    say=${say//$'\t'/ }
+    PIN_LOAD_SET_REASON=${say:-적재 세트를 만들지 못했습니다}
+  fi
+  return 0
 }
 
 pin__first_copy_confined() {
@@ -1378,6 +1411,7 @@ pin_take() {
   fi
 
   digest=$(pin_digest "$dst")
+  pin_load_set_make "$dst"
   ver=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$dst/.claude-plugin/plugin.json" 2>/dev/null | sed -n '1p') || ver=""
   [ -n "$ver" ] || ver='(미상)'
   follow=$(pin_follow_of "$src" "$PIN_SYNC_BASE")
@@ -1405,6 +1439,8 @@ pin_take() {
     printf 'follow\t%s\n' "${follow%%	*}"
     printf 'follow-reason\t%s\n' "${follow#*	}"
     printf 'origin-url\t%s\n' "$ourl"
+    printf 'load-set\t%s\n' "$PIN_LOAD_SET"
+    printf 'load-set-reason\t%s\n' "$PIN_LOAD_SET_REASON"
   } > "$tmppin" || { rm -rf "$tmpdir" "$tmppin"; return 1; }
 
   # THE PUBLICATION. A single `link(2)` — the same idiom `gate_end_run` uses to

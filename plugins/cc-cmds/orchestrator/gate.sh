@@ -661,6 +661,54 @@ case "$GATE_DIR" in
   *) GATE_DIR=$(cd "$GATE_DIR" && pwd) ;;
 esac
 
+# load-set: begin
+# The pinned copy's load set. `load-set.sh` cut this file and the files it
+# sources into one core file and one file per function when the copy was taken,
+# and compared the two before it kept the set. A gate that runs from a pinned
+# copy loads the core when the set's `id` equals the `load-set` value of that
+# copy's own record — `plugin-pin` for the first generation, the `generation`
+# file beside a later one. No record, no value, another value or no set: the
+# sources below are read whole, as they are everywhere else.
+#
+# Builtins only: this runs on every entry. The value is compared, never run.
+GATE_LOAD_SET_REC="" GATE_LOAD_SET_ID="" GATE_LOAD_SET_WANT=""
+case "$GATE_DIR" in
+  */plugin/cc-cmds/orchestrator) GATE_LOAD_SET_REC=${GATE_DIR%/plugin/cc-cmds/orchestrator}/plugin-pin ;;
+  */plugin.g[0-9]*/cc-cmds/orchestrator) GATE_LOAD_SET_REC=${GATE_DIR%/cc-cmds/orchestrator}/generation ;;
+esac
+if [ -n "$GATE_LOAD_SET_REC" ] && [ -r "$GATE_LOAD_SET_REC" ] \
+   && [ -r "$GATE_DIR/load-set.d/id" ] && [ -r "$GATE_DIR/load-set.d/core" ]; then
+  IFS= read -r GATE_LOAD_SET_ID < "$GATE_DIR/load-set.d/id" || :
+  while IFS= read -r GATE_LOAD_SET_LINE; do
+    case "$GATE_LOAD_SET_LINE" in
+      'load-set'$'\t'*) GATE_LOAD_SET_WANT=${GATE_LOAD_SET_LINE#*$'\t'}; break ;;
+    esac
+  done < "$GATE_LOAD_SET_REC"
+fi
+case "$GATE_LOAD_SET_ID" in ''|*[!0-9a-f]*) GATE_LOAD_SET_ID="" ;; esac
+if [ -n "$GATE_LOAD_SET_ID" ] && [ "$GATE_LOAD_SET_ID" = "$GATE_LOAD_SET_WANT" ]; then
+  # `GATE_LOAD_SET_SRC` is where the cut files would have found themselves, and
+  # `GATE_LOAD_SET_DIR` where the core's stand-ins read a function from.
+  GATE_LOAD_SET_SRC=$GATE_DIR
+  GATE_LOAD_SET_DIR=$GATE_DIR/load-set.d
+  CC_ORCH_SOURCE_ONLY=1
+  export CC_ORCH_SOURCE_ONLY
+  # `ORCH_DIR` names the set for this one line; the core gives it the value the
+  # driver's own first lines do. What the core assigns at top level is what the
+  # sources below assign, so a reader that compares names reads it from them.
+  ORCH_DIR=$GATE_LOAD_SET_DIR
+  # shellcheck source=/dev/null
+  . "$ORCH_DIR/core"
+  # The end of this file, repeated: the seam, the call, the `exit`.
+  if [ "${CC_GATE_SOURCE_ONLY:-0}" = "1" ]; then
+    return 0 2>/dev/null || exit 0
+  fi
+  gate_main "$@"
+  exit
+fi
+unset GATE_LOAD_SET_REC GATE_LOAD_SET_ID GATE_LOAD_SET_WANT GATE_LOAD_SET_LINE GATE_LOAD_SET_SRC GATE_LOAD_SET_DIR
+# load-set: end
+
 # Source the driver for its definitions only. This must happen before `set -e`
 # considerations below: run.sh sets `-euo pipefail` itself and we keep it.
 CC_ORCH_SOURCE_ONLY=1
@@ -27927,11 +27975,13 @@ gate_repin_publish() {
     pt=$(pin_current_read "$rd" 'tree')
   fi
   dg=$(pin_digest "$rd/plugin.g$n/cc-cmds")
+  pin_load_set_make "$rd/plugin.g$n/cc-cmds"
   if ! pin__kv_write "$rd/plugin.g$n/generation" 'schema' '1' 'generation' "$n" \
         'plugin-dir' "$rd/plugin.g$n/cc-cmds" 'commit' "$PIN_REL_COMMIT" 'tree' "$PIN_REL_TREE" \
         'digest' "$dg" 'version' "$ver" 'moved-at' "$(now_iso)" \
         'base-branch' "$(pin_read "$rd" 'base-branch')" 'prev-generation' "$prevg" \
         'prev-commit' "${pc:--}" 'prev-tree' "${pt:--}" 'prev-digest' "${pd:--}" 'prev-version' "${pv:--}" \
+        'load-set' "$PIN_LOAD_SET" 'load-set-reason' "$PIN_LOAD_SET_REASON" \
      || ! cp "$rd/plugin.g$n/generation" "$rd/plugin-generation.tmp.$$" \
      || ! rm -f "$rd/repin.failures" \
      || ! mv -f "$rd/plugin-generation.tmp.$$" "$rd/plugin-generation"; then

@@ -58084,6 +58084,15 @@ check "57: plugin-pin 의 plugin-dir 이 사본을 가리킨다" \
 check "57: plugin-pin 의 다이제스트가 사본을 다시 재도 같다" \
   "$(p57_pin "$P57_RD" digest)" \
   "$( . "$repo_root/plugins/cc-cmds/orchestrator/pin.sh"; pin_digest "$P57_RD/plugin/cc-cmds" )"
+check "57: plugin-pin 의 load-set 이 사본의 적재 세트 식별자다" \
+  "$(p57_pin "$P57_RD" 'load-set')/$(p57_pin "$P57_RD" 'load-set-reason')" \
+  "$(sed -n 1p "$P57_RD/plugin/cc-cmds/orchestrator/load-set.d/id" 2>/dev/null || printf 없음)/-"
+check "57: 그 식별자는 비어 있지 않은 sha256 이다" \
+  "$(p57_pin "$P57_RD" 'load-set' | grep -cE '^[0-9a-f]{64}$' || true)" "1"
+check "57: 다이제스트는 적재 세트를 지운 사본과 같다" \
+  "$(p57_pin "$P57_RD" digest)" \
+  "$( cp -R "$P57_RD/plugin/cc-cmds" "$P57ROOT/no-set" && rm -rf "$P57ROOT/no-set/orchestrator/load-set.d"
+      . "$repo_root/plugins/cc-cmds/orchestrator/pin.sh"; pin_digest "$P57ROOT/no-set" )"
 check "57: plugin-pin 이 version 을 싣는다" \
   "$( [ -n "$(p57_pin "$P57_RD" version)" ] && printf yes || printf no )" "yes"
 check "57: plugin-pin 이 pinned-at 을 싣는다" \
@@ -58226,6 +58235,9 @@ check "57T: 그 다이제스트가 재계산과 같다" "$(p57_pin "$P57T1" dige
 check "57T: archive 사본이 한글 룰 이름을 바이트 그대로 보존한다" \
   "$( diff <(ls "$P57SRCP/orchestrator/rules") <(ls "$P57T1/plugin/cc-cmds/orchestrator/rules") >/dev/null 2>&1 \
       && printf same || printf differ )" "same"
+check "57T: 세트를 만드는 파일이 없는 소스는 이유만 적고 고정된다" \
+  "$(p57_pin "$P57T1" 'load-set')/$( [ -n "$(p57_pin "$P57T1" 'load-set-reason' | grep -vx -- -)" ] && printf 이유)/$( [ -e "$P57T1/plugin/cc-cmds/orchestrator/load-set.d" ] && printf 있음 || printf 없음)" \
+  "-/이유/없음"
 check "57T: version 이 plugin.json 에서 온다" "$(p57_pin "$P57T1" version)" "9.9.9"
 printf 'z\n' >> "$P57SRCP/orchestrator/rules/한글-룰-이름.rule"
 P57T2="$P57ROOT/take-dirty"
@@ -58494,6 +58506,8 @@ check "57V: 고정이 섰다" "$rc" "0"
 P57V_COPY="$P57_RD/plugin/cc-cmds/orchestrator/gate.sh"
 sed -e '/^      --cause)  /d' -e '/^      --successor)  /d' "$P57V_COPY" > "$P57V_COPY.old" \
   && mv "$P57V_COPY.old" "$P57V_COPY" && chmod +x "$P57V_COPY"
+# 그만큼 오래된 사본에는 적재 세트도 없다. 남겨 두면 게이트가 고친 소스 대신 세트를 읽는다.
+rm -rf "$P57_RD/plugin/cc-cmds/orchestrator/load-set.d"
 check "57V: 사본의 인자 루프에서 두 갈래가 빠졌다 (다음 단언이 공허하지 않다)" \
   "$(grep -cE '^      --(cause|successor)\)' "$P57V_COPY" || true)" "0"
 p57_gate end-abandoned --manifest "$P57_MAN" --cause 이어받음 --successor 20261012-abcdef01
@@ -58627,6 +58641,9 @@ p57m_src() {  # p57m_src <gate.sh> <셸 코드> — 그 게이트를 소싱한 �
     bash -c 'CC_GATE_SOURCE_ONLY=1 . "$1" </dev/null; unset CC_GATE_SOURCE_ONLY; MANIFEST=$2
       check_manifest >/dev/null 2>&1; derive_paths_from_manifest; rundir_of_run_id_into RUN_DIR "$RUN_ID"
       gate_pin_hop() { printf "HOP %s\n" "$1"; exit 0; }
+      # 아래 단언들은 이 함수의 정의를 다른 이름으로 옮겨 놓고 감싼다. 적재 세트의 대역을 옮기면
+      # 첫 호출이 본문을 원래 이름으로 읽어 들여 감싼 것을 덮으므로, 본문을 먼저 읽는다.
+      [ -z "${GATE_LOAD_SET_DIR:-}" ] || . "$GATE_LOAD_SET_DIR/f/gate_repin_call"
       eval "$3"' _ "$1" "$P57_MAN" "$2" 2>/dev/null )
 }
 p57m_try() {  # p57m_try <gate.sh> [앞 셸 코드] — 이동 준비 한 번. 대역이 찍은 줄과 기억한 보류를 낸다

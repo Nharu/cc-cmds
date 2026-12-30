@@ -595,6 +595,7 @@ ORCH_TESTS := \
 	scripts/test-similar-items.sh \
 	scripts/test-base-split.sh \
 	scripts/test-gate-chain-equiv.sh \
+	scripts/test-load-set.sh \
 	scripts/test-measure-gate-cost.sh \
 	scripts/test-measure-gate-load.sh \
 	scripts/test-measure-run-load.sh \
