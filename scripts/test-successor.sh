@@ -36,7 +36,10 @@
 #                          `판정 누락 · 좌석 생존`; a seat's own `완료` judgment,
 #                          taken without --base, is not overwritten; a run whose
 #                          version does not know the record is left alone while it
-#                          may have a seat; the two caps and the order
+#                          may have a seat; the two caps and the order; one at a
+#                          time on the host and not again within the dispatch
+#                          interval; a settled run is not read until one of its
+#                          files changes
 #   pending              — order, the 14-day window, the cut at five
 #
 # Usage: bash scripts/test-successor.sh
@@ -54,9 +57,13 @@ script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 ORCH="$repo_root/plugins/cc-cmds/orchestrator"
 
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/cc-successor-test.XXXXXX")
+# Without a directory the suite stops here: `cd ""` stays where it is, and the
+# trap below would then remove the directory the suite was started from.
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/cc-successor-test.XXXXXX") || exit 1
 WORK=$(cd "$WORK" && pwd -P)
 trap 'rm -rf "$WORK"' EXIT
+# shellcheck source=wait-fixture.sh
+. "$script_dir/wait-fixture.sh"
 
 passed=0; failed=0
 ok()   { passed=$((passed + 1)); printf 'PASS: %s\n' "$1"; }
@@ -71,12 +78,13 @@ cat > "$FX/rekick.sh" <<'EOF'
 #!/usr/bin/env bash
 printf 'rekick %s sid=%s\n' "$*" "${CLAUDE_CODE_SESSION_ID:-}" >> "$TEST_LOG"
 [ -z "${TEST_RK_OUT:-}" ] || cat "$TEST_RK_OUT"
+[ -z "${TEST_RK_HOLD:-}" ] || { . "$TEST_WAIT_FIXTURE"; wait_until test -e "$TEST_RK_HOLD"; }
 exit "${TEST_RK_RC:-0}"
 EOF
 chmod +x "$FX/rekick.sh"
 
 export HOME="$WORK/home" XDG_STATE_HOME="$WORK/state" FLEET_PACE_ROOT="$WORK/pace"
-export CC_CMDS_ATTENTION_ROOT="$WORK/att" TEST_LOG="$WORK/rk.log"
+export CC_CMDS_ATTENTION_ROOT="$WORK/att" TEST_LOG="$WORK/rk.log" TEST_WAIT_FIXTURE="$script_dir/wait-fixture.sh"
 mkdir -p "$HOME" "$XDG_STATE_HOME/cc-cmds/run" "$FLEET_PACE_ROOT" "$CC_CMDS_ATTENTION_ROOT/status"
 BOOT=1000000000
 export CC_SYSCTL_TEST_VALUES="kern.boottime=$BOOT"
@@ -644,7 +652,9 @@ wrec() {
      "다시 볼 시각": (if $at == "" then null else $at end), "담당": "좌석", "세션": "s", "시도": 0,
      "처음 시각": $up, "갱신 시각": $up}' > "$SROOT/$1/record.json"
 }
-scan2() { XDG_STATE_HOME="$WORK/state2" sc scan >/dev/null 2>&1; }
+# A scan within two minutes of the last one's end does nothing, so the calls that
+# follow each other here at one fixed time take that time away first.
+scan2() { rm -f "$SROOT/last-scan"; XDG_STATE_HOME="$WORK/state2" sc scan >/dev/null 2>&1; }
 S18=20261201-00000018; mkrun2 "$S18" seat-18; pinned "$S18"
 S40=20261201-00000040; mkrun2 "$S40" seat-40
 S19=20261201-00000019; mkrun2 "$S19" seat-19
@@ -712,12 +722,112 @@ for i in 1 2 3; do
   mkrun2 "20261204-0000000$i" "gone-p$i"; : > "$RUNS2/20261204-0000000$i/host-started"
   printf '%s 종료\n' "$(iso $((NOW - 4000 + i * 100)))" > "$RUNS2/20261204-0000000$i/done"
 done
-: > "$TEST_LOG"
+: > "$TEST_LOG"; rm -f "$SROOT/last-scan"
 for i in 1 2; do
   TEST_RK_RC=1 SUCCESSOR_NOW_EPOCH=$((NOW + i * 120)) SUCCESSOR_SCAN_JUDGE_MAX=2 XDG_STATE_HOME="$WORK/state4" sc scan >/dev/null 2>&1
 done
 check "scan: 판정이 기록 없이 실패한 런은 다음 scan 에서 다른 런 뒤에 선다" \
   "$(sed -n 's/^rekick judge --prev 20261204-0000000\([^ ]*\) .*/\1/p' "$TEST_LOG" | tr '\n' ' ')" "1 2 3 1 "
+
+# ---------------------------------------------------------------------------
+# scan — one at a time on the host, not again within two minutes, and not a run
+# whose files say it is settled.
+# ---------------------------------------------------------------------------
+RUNS2="$WORK/state5/cc-cmds/run"; mkdir -p "$RUNS2"
+scan5() { XDG_STATE_HOME="$WORK/state5" sc scan >/dev/null 2>&1; }
+judged() { sed -n 's/^rekick judge --prev \([^ ]*\) .*/\1/p' "$TEST_LOG" | tr '\n' ' '; }
+run5() { mkrun2 "$1" "gone-$1"; : > "$RUNS2/$1/host-started"; mkdir -p "$RUNS2/$1/log"; }
+aged() { touch -t 202601010000 "$@"; }   # past the two seconds a skip record waits
+
+check "scan: 최근성 간격은 파견 주기와 같다" \
+  "$(sed -n 's/^SC_SCAN_INTERVAL=\([0-9]*\).*/\1/p' "$SC")" \
+  "$(sed -n 's/^readonly FLEET_DISPATCH_START_INTERVAL=\([0-9]*\).*/\1/p' "$ORCH/fleet.sh")"
+
+U1=20261205-00000001; run5 "$U1"
+: > "$TEST_LOG"
+iso $((NOW - 119)) > "$SROOT/last-scan"; scan5
+check "scan: 직전 스캔이 간격 안에 끝났으면 판정하지 않고 시각도 그대로 둔다" "$(judged)|$(cat "$SROOT/last-scan")" "|$(iso $((NOW - 119)))"
+iso $((NOW + 60)) > "$SROOT/last-scan"; scan5
+check "scan: 앞선 시각은 최근으로 읽지 않는다" "$(judged)" "$U1 "
+U2=20261205-00000002; run5 "$U2"
+printf '판독 불가\n' > "$SROOT/last-scan"; scan5
+check "scan: 읽을 수 없는 시각은 최근으로 읽지 않는다" "$(judged)" "$U1 $U2 "
+
+# The lock: a live holder, a dead one, and one that never wrote its owner line.
+fp_of() { ( . "$FX/liveness.sh"; cc_proc_fingerprint "$1" ) 2>/dev/null; }
+U3=20261205-00000003; run5 "$U3"
+: > "$TEST_LOG"; rm -f "$SROOT/last-scan"
+mkdir "$SROOT/scan.lock"; printf '%s %s\n' "$$" "$(fp_of "$$")" > "$SROOT/scan.lock/owner"
+scan5; rc=$?
+check "scan: 살아 있는 스캔이 있으면 0 으로 끝나고 아무것도 하지 않는다" \
+  "$rc/$(judged)/$([ -e "$SROOT/last-scan" ] && echo y || echo n)/$([ -e "$SROOT/scan.lock/owner" ] && echo 락)" "0//n/락"
+printf '%s %s\n' "$$" "Thu Jan 1 00:00:00 1970" > "$SROOT/scan.lock/owner"
+scan5
+check "scan: 보유자가 죽은 락은 다음 스캔이 이어받고, 끝나면 락이 없다" \
+  "$(judged)/$([ -e "$SROOT/scan.lock" ] && echo y || echo n)" "$U3 /n"
+U4=20261205-00000004; run5 "$U4"
+: > "$TEST_LOG"; rm -f "$SROOT/last-scan"; mkdir "$SROOT/scan.lock"
+scan5
+check "scan: 주인 줄이 아직 없는 새 락은 건드리지 않는다" "$(judged)/$([ -e "$SROOT/scan.lock" ] && echo y || echo n)" "/y"
+aged "$SROOT/scan.lock"
+scan5
+check "scan: 주인 줄 없이 묵은 락은 이어받는다" "$(judged)/$([ -e "$SROOT/scan.lock" ] && echo y || echo n)" "$U4 /n"
+
+# Scans called together: the one that holds the lock is kept inside its judgment
+# until the others have returned.
+U5=20261205-00000005; run5 "$U5"
+: > "$TEST_LOG"; rm -f "$SROOT/last-scan" "$WORK/scan-go"
+TEST_RK_HOLD="$WORK/scan-go" scan5 & held=$!
+wait_until grep -q "$U5" "$TEST_LOG"
+scan5 & a=$!
+scan5 & b=$!
+wait "$a"; ra=$?; wait "$b"; rb=$?
+n=$(judged)
+: > "$WORK/scan-go"; wait "$held"
+check "scan: 함께 부른 스캔 가운데 하나만 돌고 나머지는 0 으로 끝난다" "$ra/$rb/$n/$(judged)" "0/0/$U5 /$U5 "
+
+# The skip record.
+U6=20261205-00000006; run5 "$U6"          # ended before the application time
+U7=20261205-00000007; run5 "$U7"          # no consent row
+U8=20261205-00000008; run5 "$U8"; wrec "$U8" '시작 하한' $((NOW - 60)) $((NOW + 600))
+U9=20261205-00000009; run5 "$U9"; rmdir "$RUNS2/$U9/log"; printf '# 매니페스트\n' > "$BASE/docs/pipeline-run/$U9.plan.md"
+UA=20261205-0000000a; run5 "$UA"; mkdir -p "$SROOT/$UA"; printf '{"schema": "cc-successor v9", "상태": "열었음"}\n' > "$SROOT/$UA/record.json"
+printf '2020-01-01T00:00:00Z 종료\n' > "$RUNS2/$U6/done"
+printf '# 매니페스트\n' > "$BASE/docs/pipeline-run/$U7.plan.md"
+skips() { ( cd "$RUNS2" && ls -d ./*/log/successor-scan.skip 2>/dev/null ) | sed 's|^\./[0-9]*-0000000\([^/]*\)/.*|\1|' | tr '\n' ' '; }
+rescan() { rm -f "$SROOT/last-scan"; scan5; }
+rm -f "$RUNS2"/*/log/successor-scan.skip
+rescan
+check "scan: 방금 바뀐 파일이 있는 런에는 건너뜀 기록을 쓰지 않는다" "$(skips)" ""
+aged "$SROOT/applied-at" "$RUNS2"/*/done "$RUNS2"/*/ledger-path "$BASE"/docs/pipeline-run/20261205-*.plan.md "$SROOT"/20261205-*/record.json
+dir_time() { date -u -r "$1" +%s; }
+aged "$RUNS2/$U6"; before=$(dir_time "$RUNS2/$U6")
+rescan
+check "scan: 건너뜀 기록은 상태가 정해진 런과 적용 전에 끝났거나 동의 행이 없는 런에만 쓴다" "$(skips)" "1 2 3 4 5 6 7 "
+check "scan: 건너뜀 기록은 런 디렉터리의 수정 시각을 바꾸지 않는다" "$(dir_time "$RUNS2/$U6")" "$before"
+# A skipped run is not read: with its record emptied and its size and time put
+# back, a scan that read it would judge the run.
+blank() {
+  # blank <file> — as many spaces, at the same time.
+  local n t; n=$(wc -c < "$1" | tr -d ' '); t="$WORK/blank.ref"
+  touch -r "$1" "$t"; printf "%${n}s" '' > "$1"; touch -r "$t" "$1"
+}
+cp -p "$SROOT/$U1/record.json" "$WORK/u1.record"
+blank "$SROOT/$U1/record.json"
+: > "$TEST_LOG"; rescan
+check "scan: 건너뜀 기록이 맞는 런은 읽지 않는다" "$(judged)" ""
+rm -f "$SROOT/$U1/record.json" "$SROOT/$U1"/claim.* "$SROOT/$U1"/release.*
+printf '# 매니페스트\n- `재킥오프` | 연쇄 상한=3\n' > "$BASE/docs/pipeline-run/$U7.plan.md"
+printf '%s 종료\n' "$(iso $((NOW - 3000)))" > "$RUNS2/$U6/done"
+: > "$TEST_LOG"; rescan
+check "scan: 건너뛰던 런의 기록·매니페스트·done 이 바뀌면 다시 판정한다" "$(judged | tr ' ' '\n' | sort | tr '\n' ' ')" "$U1 $U6 $U7 "
+printf '%s\t/x\n' '1 1' > "$RUNS2/$U2/log/successor-scan.skip"
+rm -f "$SROOT/$U2/record.json" "$SROOT/$U2"/claim.* "$SROOT/$U2"/release.*
+: > "$TEST_LOG"; rescan
+check "scan: 덜 쓰인 건너뜀 기록은 없는 것으로 친다" "$(judged)" "$U2 "
+: > "$TEST_LOG"; rm -f "$SROOT/last-scan"
+SUCCESSOR_NOW_EPOCH=$((NOW + 700)) scan5
+check "scan: 대기 중인 런은 파일이 그대로여도 스캔마다 다시 판정한다" "$(judged)" "$U8 "
 
 # ---------------------------------------------------------------------------
 # pending — order and cut.

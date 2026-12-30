@@ -29,7 +29,9 @@ done
 
 passed=0
 failures=0
-work=$(mktemp -d "${TMPDIR:-/tmp}/test-host-queue.XXXXXX")
+# Without a directory the suite stops here: `cd ""` stays where it is, and the
+# trap below would then remove the directory the suite was started from.
+work=$(mktemp -d "${TMPDIR:-/tmp}/test-host-queue.XXXXXX") || exit 1
 work=$(cd "$work" && pwd -P)
 holders=()
 
@@ -1266,6 +1268,111 @@ out=$(bash "$engine" run -- bash -c 'bash "$1" acquire --owner-pid $$ 2>&1; echo
 hold --weight 1
 grep -qx 'role=-' "$CC_HOSTQ_DIR"/leases/a-* && ok "acquire: the lease reads role=-" || bad "acquire: the lease reads role=-" "$(cat "$CC_HOSTQ_DIR"/leases/a-*)"
 drop "$holder"
+
+# --- the engine: the naps of a waiting run ----------------------------------------------
+
+# A stand-in `sleep` that writes down each whole-second nap and ends it when the
+# case says so, so the cases hold the order and the sum of the naps and take no
+# time of their own. `<dir>/naps` holds them, `<dir>/go.<n>` ends the n-th.
+napbin="$work/napbin"
+mkdir -p "$napbin"
+real_sleep=$(command -v sleep)
+cat > "$napbin/sleep" <<EOF
+#!/usr/bin/env bash
+case "\$1" in *.*) exec "$real_sleep" "\$1" ;; esac
+echo "\$1" >> "\$NAP_DIR/naps"
+n=\$(wc -l < "\$NAP_DIR/naps" | tr -d ' ')
+i=0
+until [ -e "\$NAP_DIR/go.\$n" ] || [ "\$i" -ge 2400 ]; do "$real_sleep" 0.05; i=\$((i + 1)); done
+EOF
+chmod +x "$napbin/sleep"
+napping() { [[ -f "$NAP_DIR/naps" && "$(wc -l < "$NAP_DIR/naps" | tr -d ' ')" == "$1" ]]; }
+naps() { tr '\n' ' ' < "$NAP_DIR/naps"; }
+# Ends nap $1 and waits for the next one.
+nap_next() {
+  : > "$NAP_DIR/go.$1"
+  wait_until napping $(($1 + 1))
+}
+nap_run() {
+  export NAP_DIR="$work/$1.naps"
+  mkdir -p "$NAP_DIR"
+  PATH="$napbin:$PATH" HOSTQ_TEST_POLL=2 bgrun "$1" --weight 4 -- echo in
+  wait_until napping 1
+}
+marks() { count "$CC_HOSTQ_DIR/waits"; }
+# The mark is a whole-second time: the cases put it back past any change.
+age_mark() { touch -t 202001010000 "$CC_HOSTQ_DIR"/waits/*; }
+
+# A lease given back shows in the store.
+fresh
+hold --weight 4
+h1=$holder
+nap_run nap-free
+age_mark
+touch -t 201901010000 "$CC_HOSTQ_DIR/leases" "$CC_HOSTQ_DIR/tickets" "$CC_HOSTQ_DIR/last-admit"
+nap_next 1
+[[ "$(cat "$CC_HOSTQ_DIR"/waits/* | wc -l | tr -d ' ')" == 1 && "$(naps)" == "2 4 " ]] \
+  && ok "naps: a wake that finds no change does not try, and the nap doubles" || bad "naps: a wake that finds no change does not try, and the nap doubles" "$(naps)"
+touch "$CC_HOSTQ_DIR/tickets"
+nap_next 2
+[[ "$(naps)" == "2 4 2 " && "$(leases)" == 1 && "$(tickets)" == 1 ]] \
+  && ok "naps: a change of the tickets brings a try and the first nap again" || bad "naps: a change of the tickets brings a try and the first nap again" "$(naps)"
+age_mark
+bash "$engine" release --owner-pid "$h1" > /dev/null 2>&1
+: > "$NAP_DIR/go.3"
+wait_until gone "$bg"
+[[ "$(cat "$work/nap-free.out")" == in && "$(naps)" == "2 4 2 " ]] \
+  && ok "naps: a place given back is taken at the next wake" || bad "naps: a place given back is taken at the next wake" "$(naps) $(cat "$work/nap-free.out")"
+check "naps: an admitted run leaves no mark" is_n marks 0
+drop "$h1"
+
+# An owner that dies without giving its lease back changes nothing in the store.
+fresh
+hold --weight 4
+h1=$holder
+nap_run nap-dead
+touch -t 201901010000 "$CC_HOSTQ_DIR/leases" "$CC_HOSTQ_DIR/tickets" "$CC_HOSTQ_DIR/last-admit"
+drop "$h1"
+nap_next 1
+nap_next 2
+nap_next 3
+[[ "$(naps)" == "2 4 8 2 " && "$(tickets)" == 1 ]] \
+  && ok "naps: the fourth nap is cut to 16 seconds since the last try" || bad "naps: the fourth nap is cut to 16 seconds since the last try" "$(naps)"
+: > "$NAP_DIR/go.4"
+wait_until gone "$bg"
+[[ "$(cat "$work/nap-dead.out")" == in && "$(naps)" == "2 4 8 2 " ]] \
+  && ok "naps: a place whose owner died is taken 16 seconds after the last try" || bad "naps: a place whose owner died is taken 16 seconds after the last try" "$(naps)"
+
+# After a try that no change brought, one nap of 16 seconds; a waiter killed
+# outright leaves its mark to the next try of another.
+fresh
+hold --weight 4
+h1=$holder
+nap_run nap-long
+nap_long=$bg
+touch -t 201901010000 "$CC_HOSTQ_DIR/leases" "$CC_HOSTQ_DIR/tickets" "$CC_HOSTQ_DIR/last-admit"
+nap_next 1
+nap_next 2
+nap_next 3
+nap_next 4
+[[ "$(naps)" == "2 4 8 2 16 " ]] \
+  && ok "naps: later naps are 16 seconds each" || bad "naps: later naps are 16 seconds each" "$(naps)"
+kill -9 "$nap_long"
+wait "$nap_long" 2>/dev/null
+: > "$NAP_DIR/go.5"
+check "naps: a killed waiter leaves its mark" is_n marks 1
+nap_dead_mark=$(ls "$CC_HOSTQ_DIR/waits")
+bgrun nap-sweep --weight 4 -- echo in
+# The killed waiter's own ticket and mark also make one of each, so its mark must be gone.
+nap_mark_own() {
+  [[ ! -e "$CC_HOSTQ_DIR/waits/$nap_dead_mark" && "$(tickets)" == 1 && "$(marks)" == 1 \
+    && -f "$CC_HOSTQ_DIR/waits/$(ls "$CC_HOSTQ_DIR/tickets")" ]]
+}
+check "naps: the next try of another waiter removes it" wait_until nap_mark_own
+kill -TERM "$bg"
+wait_until gone "$bg"
+check "naps: a waiter ended by a signal leaves no mark" is_n marks 0
+drop "$h1"
 
 # --- the engine: a run that has ended --------------------------------------------------
 
