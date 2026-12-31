@@ -630,7 +630,7 @@ attr	U18	plugins/cc-cmds/orchestrator/run.sh	target_aliases	1
 attr	U18	plugins/cc-cmds/orchestrator/run.sh	wait_marker_set	1
 attr	U18	plugins/cc-cmds/orchestrator/run.sh	wait_request_deadline_into	1
 file	U19	plugins/cc-cmds/orchestrator/gate.sh	-	73
-file	U19	plugins/cc-cmds/hostq/hostq.sh	-	60
+file	U19	plugins/cc-cmds/hostq/hostq.sh	-	48
 file	U19	plugins/cc-cmds/orchestrator/run.sh	-	18
 file	U19	(unpaired)	-	17
 file	U19	(main)	-	12
@@ -639,9 +639,9 @@ file	U19	plugins/cc-cmds/orchestrator/liveness.sh	-	2
 file	U19	plugins/cc-cmds/orchestrator/checks.sh	-	1
 attr	U19	(main)	main	12
 attr	U19	plugins/cc-cmds/hostq/hostq.sh	hq_put	12
-attr	U19	plugins/cc-cmds/hostq/hostq.sh	hq_now	10
 attr	U19	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_detached_run	9
 attr	U19	plugins/cc-cmds/orchestrator/gate.sh	gate_halt_cycle	7
+attr	U19	plugins/cc-cmds/hostq/hostq.sh	hq_now_set	6
 attr	U19	plugins/cc-cmds/hostq/hostq.sh	hq_rm	6
 attr	U19	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_row	6
 attr	U19	plugins/cc-cmds/orchestrator/gate.sh	gate_metrics_cycle	6
@@ -653,7 +653,6 @@ attr	U19	plugins/cc-cmds/hostq/hostq.sh	hq_fp	4
 attr	U19	plugins/cc-cmds/orchestrator/gate.sh	gate_ledger_zone_rows_into	4
 attr	U19	plugins/cc-cmds/orchestrator/run.sh	check_manifest	4
 attr	U19	plugins/cc-cmds/hostq/hostq.sh	hq_dead_entries	3
-attr	U19	plugins/cc-cmds/hostq/hostq.sh	hq_ncpu	3
 attr	U19	plugins/cc-cmds/hostq/hostq.sh	hq_nested	3
 attr	U19	plugins/cc-cmds/orchestrator/credentials.sh	cred_readonly_env	3
 attr	U19	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_acquire	3
@@ -663,7 +662,7 @@ attr	U19	plugins/cc-cmds/orchestrator/run.sh	target_field	3
 attr	U19	plugins/cc-cmds/hostq/hostq.sh	hq_cmd_acquire	2
 attr	U19	plugins/cc-cmds/hostq/hostq.sh	hq_key_sha	2
 attr	U19	plugins/cc-cmds/hostq/hostq.sh	hq_lock	2
-attr	U19	plugins/cc-cmds/hostq/hostq.sh	hq_wait	2
+attr	U19	plugins/cc-cmds/hostq/hostq.sh	hq_ncpu_set	2
 attr	U19	plugins/cc-cmds/orchestrator/gate.sh	gate_apply_worktree_drop	2
 attr	U19	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_copy_list	2
 attr	U19	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_gist	2
@@ -683,15 +682,10 @@ attr	U19	(unpaired)	shasum	1
 attr	U19	(unpaired)	tail	1
 attr	U19	(unpaired)	true	1
 attr	U19	plugins/cc-cmds/hostq/hostq.sh	hq_cmd_release	1
-attr	U19	plugins/cc-cmds/hostq/hostq.sh	hq_conf_load	1
-attr	U19	plugins/cc-cmds/hostq/hostq.sh	hq_decide	1
 attr	U19	plugins/cc-cmds/hostq/hostq.sh	hq_note_fill	1
 attr	U19	plugins/cc-cmds/hostq/hostq.sh	hq_reap	1
 attr	U19	plugins/cc-cmds/hostq/hostq.sh	hq_spot_ready	1
 attr	U19	plugins/cc-cmds/hostq/hostq.sh	hq_store_init	1
-attr	U19	plugins/cc-cmds/hostq/hostq.sh	hq_ticket_order	1
-attr	U19	plugins/cc-cmds/hostq/hostq.sh	hq_ticket_put	1
-attr	U19	plugins/cc-cmds/hostq/hostq.sh	hq_try_admit	1
 attr	U19	plugins/cc-cmds/hostq/hostq.sh	hq_weight_pick	1
 attr	U19	plugins/cc-cmds/orchestrator/checks.sh	now_iso	1
 attr	U19	plugins/cc-cmds/orchestrator/gate.sh	gate_append	1
@@ -752,8 +746,8 @@ attr	U21	plugins/cc-cmds/orchestrator/run.sh	ledger_scope_resolve	1
 attr	U21	plugins/cc-cmds/orchestrator/run.sh	log	1
 attr	U21	plugins/cc-cmds/orchestrator/run.sh	rundir_init	1
 file	U22	plugins/cc-cmds/orchestrator/liveness.sh	-	147
+file	U22	plugins/cc-cmds/orchestrator/gate.sh	-	52
 file	U22	plugins/cc-cmds/orchestrator/run.sh	-	51
-file	U22	plugins/cc-cmds/orchestrator/gate.sh	-	50
 file	U22	(main)	-	9
 file	U22	(unpaired)	-	2
 file	U22	plugins/cc-cmds/orchestrator/checks.sh	-	2
@@ -762,7 +756,7 @@ attr	U22	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_field	50
 attr	U22	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_wake_keys	32
 attr	U22	plugins/cc-cmds/orchestrator/liveness.sh	cc_ci_early_condition	20
 attr	U22	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_defer_clock	15
-attr	U22	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	12
+attr	U22	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	13
 attr	U22	plugins/cc-cmds/orchestrator/liveness.sh	cc__proc_fingerprint_into	12
 attr	U22	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_result_after_ref	12
 attr	U22	plugins/cc-cmds/orchestrator/run.sh	check_manifest	11
@@ -795,6 +789,7 @@ attr	U22	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_reap	1
 attr	U22	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_ci_segments	1
 attr	U22	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_confirm_names	1
 attr	U22	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_master_segments	1
+attr	U22	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_merge_segments	1
 attr	U22	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_recheck_segments	1
 attr	U22	plugins/cc-cmds/orchestrator/gate.sh	gate_wake_wait	1
 attr	U22	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_wait_stages	1
@@ -811,309 +806,275 @@ attr	U22	plugins/cc-cmds/orchestrator/run.sh	preauth_row_check	1
 attr	U22	plugins/cc-cmds/orchestrator/run.sh	rundir_init	1
 attr	U22	plugins/cc-cmds/orchestrator/run.sh	target_aliases	1
 attr	U22	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	gate_rows	1
-file	U23	plugins/cc-cmds/hostq/hostq.sh	-	119
-file	U23	(unpaired)	-	17
+file	U23	plugins/cc-cmds/hostq/hostq.sh	-	36
 file	U23	(main)	-	8
-attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_now	20
-attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_ncpu	12
-attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_put	12
-attr	U23	(unpaired)	mkdir	9
-attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_dead_entries	9
-attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_load1	9
+file	U23	(unpaired)	-	7
 attr	U23	(main)	main	8
-attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_wait	7
-attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_decide	6
-attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_load_ok	6
-attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_rm	5
-attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_lock	4
-attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_ticket_order	4
-attr	U23	(unpaired)	awk	3
-attr	U23	(unpaired)	rm	3
+attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_put	8
+attr	U23	(unpaired)	mkdir	5
+attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_now_set	4
+attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_dead_entries	3
 attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_nested	3
-attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_reap	3
-attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_try_admit	3
-attr	U23	(unpaired)	sleep	2
+attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_rm	3
+attr	U23	(unpaired)	rm	2
 attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_cmd_run	2
-attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_conf_load	2
-attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_dur_est	2
-attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_eta	2
 attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_fp	2
-attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_eta_at	1
-attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_eta_text	1
+attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_lock	2
+attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_ncpu_set	2
+attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_conf_load	1
 attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_key_sha	1
+attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_load1_set	1
 attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_note_fill	1
+attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_pipe_open	1
+attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_reap	1
 attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_spot_ready	1
-attr	U23	plugins/cc-cmds/hostq/hostq.sh	hq_ticket_put	1
-file	U24	plugins/cc-cmds/hostq/hostq.sh	-	137
-file	U24	(unpaired)	-	17
+file	U24	plugins/cc-cmds/hostq/hostq.sh	-	38
 file	U24	(main)	-	8
-attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_ncpu	21
-attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_now	20
-attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_put	12
-attr	U24	(unpaired)	mkdir	9
-attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_dead_entries	9
-attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_decide	9
-attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_load1	9
+file	U24	(unpaired)	-	7
 attr	U24	(main)	main	8
-attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_wait	7
-attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_load_line	6
-attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_load_ok	6
-attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_rm	5
-attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_lock	4
-attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_ticket_order	4
-attr	U24	(unpaired)	awk	3
-attr	U24	(unpaired)	rm	3
+attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_put	8
+attr	U24	(unpaired)	mkdir	5
+attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_now_set	4
+attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_dead_entries	3
+attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_load1_set	3
 attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_nested	3
-attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_reap	3
-attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_try_admit	3
-attr	U24	(unpaired)	sleep	2
+attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_rm	3
+attr	U24	(unpaired)	rm	2
 attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_cmd_run	2
-attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_conf_load	2
-attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_dur_est	2
-attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_eta	2
 attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_fp	2
-attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_eta_at	1
-attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_eta_text	1
+attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_lock	2
+attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_ncpu_set	2
+attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_conf_load	1
 attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_key_sha	1
 attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_note_fill	1
+attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_pipe_open	1
+attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_reap	1
 attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_spot_ready	1
-attr	U24	plugins/cc-cmds/hostq/hostq.sh	hq_ticket_put	1
-file	U25	plugins/cc-cmds/hostq/hostq.sh	-	148
-file	U25	(unpaired)	-	17
+file	U25	plugins/cc-cmds/hostq/hostq.sh	-	37
 file	U25	(main)	-	9
-attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_load1	18
-attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_now	13
-attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_wait	13
-attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_ncpu	12
-attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_put	12
+file	U25	(unpaired)	-	7
 attr	U25	(main)	main	9
-attr	U25	(unpaired)	mkdir	9
-attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_dead_entries	9
-attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_dur_est	8
-attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_eta	8
-attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_ticket_order	7
-attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_decide	6
-attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_load_ok	6
-attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_rm	5
-attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_eta_at	4
-attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_eta_text	4
-attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_lock	4
-attr	U25	(unpaired)	awk	3
-attr	U25	(unpaired)	rm	3
+attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_put	8
+attr	U25	(unpaired)	mkdir	5
+attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_dead_entries	3
+attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_load1_set	3
 attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_nested	3
-attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_reap	3
-attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_try_admit	3
-attr	U25	(unpaired)	sleep	2
+attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_owner_changed	3
+attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_rm	3
+attr	U25	(unpaired)	rm	2
 attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_cmd_run	2
-attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_conf_load	2
 attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_fp	2
+attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_lock	2
+attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_ncpu_set	2
+attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_conf_load	1
 attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_key_sha	1
 attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_note_fill	1
+attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_pipe_open	1
+attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_reap	1
 attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_spot_ready	1
-attr	U25	plugins/cc-cmds/hostq/hostq.sh	hq_ticket_put	1
-file	U26	(main)	-	33
-file	U26	plugins/cc-cmds/hooks/stage-cache-keepalive.sh	-	26
-file	U26	(unpaired)	-	3
-attr	U26	(main)	main	33
-attr	U26	plugins/cc-cmds/hooks/stage-cache-keepalive.sh	log_size	9
+file	U26	(main)	-	27
+file	U26	plugins/cc-cmds/hooks/stage-cache-keepalive.sh	-	18
+file	U26	(unpaired)	-	2
+attr	U26	(main)	main	27
 attr	U26	plugins/cc-cmds/hooks/stage-cache-keepalive.sh	complete_end	7
 attr	U26	plugins/cc-cmds/hooks/stage-cache-keepalive.sh	ended_before	4
-attr	U26	plugins/cc-cmds/hooks/stage-cache-keepalive.sh	completed	3
+attr	U26	plugins/cc-cmds/hooks/stage-cache-keepalive.sh	log_size	3
 attr	U26	plugins/cc-cmds/hooks/stage-cache-keepalive.sh	put	3
-attr	U26	(unpaired)	sleep	2
 attr	U26	(unpaired)	mv	1
-file	U27	plugins/cc-cmds/orchestrator/fleet.sh	-	32
-file	U27	plugins/cc-cmds/orchestrator/liveness.sh	-	17
+attr	U26	(unpaired)	rm	1
+attr	U26	plugins/cc-cmds/hooks/stage-cache-keepalive.sh	completed	1
+file	U27	plugins/cc-cmds/orchestrator/fleet.sh	-	58
+file	U27	plugins/cc-cmds/orchestrator/liveness.sh	-	20
 file	U27	(main)	-	12
-file	U27	(unpaired)	-	4
+file	U27	(unpaired)	-	3
+attr	U27	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_stage	21
+attr	U27	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_watch	16
+attr	U27	plugins/cc-cmds/orchestrator/liveness.sh	cc__proc_fingerprint_into	14
 attr	U27	(main)	main	12
-attr	U27	plugins/cc-cmds/orchestrator/liveness.sh	cc__proc_fingerprint_into	12
-attr	U27	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_watch	9
-attr	U27	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_pairs	7
-attr	U27	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_stage	6
+attr	U27	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_real_now	6
+attr	U27	plugins/cc-cmds/orchestrator/fleet.sh	fleet_now	6
 attr	U27	plugins/cc-cmds/orchestrator/fleet.sh	fleet_write_atomic	6
-attr	U27	plugins/cc-cmds/orchestrator/liveness.sh	cc_holder_is_live	5
-attr	U27	(unpaired)	mkdir	2
+attr	U27	plugins/cc-cmds/orchestrator/liveness.sh	cc_holder_is_live	6
+attr	U27	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_pairs	3
 attr	U27	(unpaired)	sleep	2
-attr	U27	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_real_now	2
-attr	U27	plugins/cc-cmds/orchestrator/fleet.sh	fleet_now	2
-file	U28	plugins/cc-cmds/orchestrator/fleet.sh	-	118
+attr	U27	(unpaired)	mkdir	1
+file	U28	plugins/cc-cmds/orchestrator/fleet.sh	-	104
 file	U28	(main)	-	17
-file	U28	(unpaired)	-	6
+file	U28	(unpaired)	-	9
 file	U28	plugins/cc-cmds/orchestrator/liveness.sh	-	5
-file	U28	plugins/cc-cmds/orchestrator/credentials.sh	-	3
+file	U28	plugins/cc-cmds/orchestrator/credentials.sh	-	1
 file	U28	tests/fixtures/measure-spawn-count/runs/fleet/check.sh	-	1
-attr	U28	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_pair	26
+attr	U28	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_pair	25
 attr	U28	plugins/cc-cmds/orchestrator/fleet.sh	fleet_write_atomic	20
 attr	U28	(main)	main	17
-attr	U28	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_pairs	15
 attr	U28	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_gh	9
+attr	U28	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_stage	7
 attr	U28	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_bot_parent	6
-attr	U28	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_observe_sha	6
+attr	U28	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_pairs	6
 attr	U28	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_real_now	6
-attr	U28	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_stage	6
-attr	U28	(unpaired)	mkdir	4
+attr	U28	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_watch	5
 attr	U28	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_file	4
-attr	U28	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_watch	4
 attr	U28	plugins/cc-cmds/orchestrator/liveness.sh	cc__proc_fingerprint_into	4
-attr	U28	plugins/cc-cmds/orchestrator/credentials.sh	cred_readonly_env	3
-attr	U28	plugins/cc-cmds/orchestrator/fleet.sh	fleet_manifest_field	3
+attr	U28	(unpaired)	gh	3
+attr	U28	(unpaired)	mkdir	3
 attr	U28	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_enc	3
 attr	U28	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_in_budget	3
+attr	U28	(unpaired)	rm	2
 attr	U28	plugins/cc-cmds/orchestrator/fleet.sh	fleet_iso	2
+attr	U28	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_observe_sha	2
 attr	U28	plugins/cc-cmds/orchestrator/fleet.sh	fleet_now	2
-attr	U28	(unpaired)	rm	1
 attr	U28	(unpaired)	sleep	1
+attr	U28	plugins/cc-cmds/orchestrator/credentials.sh	cred_readonly_env	1
+attr	U28	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_cred_read	1
 attr	U28	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_obs_json	1
 attr	U28	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_skip	1
 attr	U28	plugins/cc-cmds/orchestrator/fleet.sh	fleet_mtime	1
 attr	U28	plugins/cc-cmds/orchestrator/liveness.sh	cc_holder_is_live	1
 attr	U28	tests/fixtures/measure-spawn-count/runs/fleet/check.sh	pair	1
-file	U29	plugins/cc-cmds/orchestrator/fleet.sh	-	412
-file	U29	(unpaired)	-	153
+file	U29	plugins/cc-cmds/orchestrator/fleet.sh	-	104
 file	U29	(main)	-	17
+file	U29	(unpaired)	-	9
 file	U29	plugins/cc-cmds/orchestrator/liveness.sh	-	5
-file	U29	plugins/cc-cmds/orchestrator/credentials.sh	-	3
+file	U29	plugins/cc-cmds/orchestrator/credentials.sh	-	1
 file	U29	tests/fixtures/measure-spawn-count/runs/fleet/check.sh	-	1
-attr	U29	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_pairs	162
-attr	U29	plugins/cc-cmds/orchestrator/fleet.sh	fleet_manifest_field	150
-attr	U29	(unpaired)	awk	49
-attr	U29	(unpaired)	git	49
-attr	U29	(unpaired)	grep	49
-attr	U29	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_pair	26
+attr	U29	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_pair	25
 attr	U29	plugins/cc-cmds/orchestrator/fleet.sh	fleet_write_atomic	20
 attr	U29	(main)	main	17
 attr	U29	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_gh	9
+attr	U29	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_stage	7
 attr	U29	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_bot_parent	6
-attr	U29	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_observe_sha	6
+attr	U29	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_pairs	6
 attr	U29	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_real_now	6
-attr	U29	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_stage	6
-attr	U29	(unpaired)	mkdir	4
+attr	U29	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_watch	5
 attr	U29	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_file	4
-attr	U29	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_watch	4
 attr	U29	plugins/cc-cmds/orchestrator/liveness.sh	cc__proc_fingerprint_into	4
-attr	U29	plugins/cc-cmds/orchestrator/credentials.sh	cred_readonly_env	3
+attr	U29	(unpaired)	gh	3
+attr	U29	(unpaired)	mkdir	3
 attr	U29	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_enc	3
 attr	U29	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_in_budget	3
+attr	U29	(unpaired)	rm	2
 attr	U29	plugins/cc-cmds/orchestrator/fleet.sh	fleet_iso	2
+attr	U29	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_observe_sha	2
 attr	U29	plugins/cc-cmds/orchestrator/fleet.sh	fleet_now	2
-attr	U29	(unpaired)	rm	1
 attr	U29	(unpaired)	sleep	1
+attr	U29	plugins/cc-cmds/orchestrator/credentials.sh	cred_readonly_env	1
+attr	U29	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_cred_read	1
 attr	U29	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_obs_json	1
 attr	U29	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_skip	1
 attr	U29	plugins/cc-cmds/orchestrator/fleet.sh	fleet_mtime	1
 attr	U29	plugins/cc-cmds/orchestrator/liveness.sh	cc_holder_is_live	1
 attr	U29	tests/fixtures/measure-spawn-count/runs/fleet/check.sh	pair	1
-file	U30	plugins/cc-cmds/orchestrator/fleet.sh	-	196
+file	U30	plugins/cc-cmds/orchestrator/fleet.sh	-	104
 file	U30	(main)	-	17
-file	U30	(unpaired)	-	6
+file	U30	(unpaired)	-	9
 file	U30	plugins/cc-cmds/orchestrator/liveness.sh	-	5
-file	U30	plugins/cc-cmds/orchestrator/credentials.sh	-	3
+file	U30	plugins/cc-cmds/orchestrator/credentials.sh	-	1
 file	U30	tests/fixtures/measure-spawn-count/runs/fleet/check.sh	-	1
-attr	U30	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_observe_sha	84
-attr	U30	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_pair	26
+attr	U30	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_pair	25
 attr	U30	plugins/cc-cmds/orchestrator/fleet.sh	fleet_write_atomic	20
 attr	U30	(main)	main	17
-attr	U30	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_pairs	15
 attr	U30	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_gh	9
+attr	U30	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_stage	7
 attr	U30	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_bot_parent	6
+attr	U30	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_pairs	6
 attr	U30	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_real_now	6
-attr	U30	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_stage	6
-attr	U30	(unpaired)	mkdir	4
+attr	U30	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_watch	5
 attr	U30	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_file	4
-attr	U30	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_watch	4
 attr	U30	plugins/cc-cmds/orchestrator/liveness.sh	cc__proc_fingerprint_into	4
-attr	U30	plugins/cc-cmds/orchestrator/credentials.sh	cred_readonly_env	3
-attr	U30	plugins/cc-cmds/orchestrator/fleet.sh	fleet_manifest_field	3
+attr	U30	(unpaired)	gh	3
+attr	U30	(unpaired)	mkdir	3
 attr	U30	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_enc	3
 attr	U30	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_in_budget	3
+attr	U30	(unpaired)	rm	2
 attr	U30	plugins/cc-cmds/orchestrator/fleet.sh	fleet_iso	2
+attr	U30	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_observe_sha	2
 attr	U30	plugins/cc-cmds/orchestrator/fleet.sh	fleet_now	2
-attr	U30	(unpaired)	rm	1
 attr	U30	(unpaired)	sleep	1
+attr	U30	plugins/cc-cmds/orchestrator/credentials.sh	cred_readonly_env	1
+attr	U30	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_cred_read	1
 attr	U30	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_obs_json	1
 attr	U30	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_skip	1
 attr	U30	plugins/cc-cmds/orchestrator/fleet.sh	fleet_mtime	1
 attr	U30	plugins/cc-cmds/orchestrator/liveness.sh	cc_holder_is_live	1
 attr	U30	tests/fixtures/measure-spawn-count/runs/fleet/check.sh	pair	1
-file	U31	plugins/cc-cmds/orchestrator/fleet.sh	-	166
+file	U31	plugins/cc-cmds/orchestrator/fleet.sh	-	135
 file	U31	(main)	-	18
 file	U31	(unpaired)	-	11
 file	U31	plugins/cc-cmds/orchestrator/liveness.sh	-	5
-file	U31	plugins/cc-cmds/orchestrator/credentials.sh	-	3
+file	U31	plugins/cc-cmds/orchestrator/credentials.sh	-	1
 file	U31	tests/fixtures/measure-spawn-count/runs/fleet/check.sh	-	1
-attr	U31	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_pair	31
-attr	U31	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_pairs	22
+attr	U31	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_pair	30
 attr	U31	plugins/cc-cmds/orchestrator/fleet.sh	fleet_write_atomic	20
 attr	U31	(main)	main	18
 attr	U31	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_event_repair	15
-attr	U31	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_observe_sha	15
-attr	U31	plugins/cc-cmds/orchestrator/fleet.sh	fleet_manifest_field	9
 attr	U31	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_gh	9
+attr	U31	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_pairs	8
+attr	U31	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_stage	7
 attr	U31	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_bot_parent	6
 attr	U31	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_real_now	6
-attr	U31	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_stage	6
-attr	U31	(unpaired)	mkdir	5
+attr	U31	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_watch	5
+attr	U31	(unpaired)	mkdir	4
 attr	U31	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_file	4
-attr	U31	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_watch	4
 attr	U31	plugins/cc-cmds/orchestrator/fleet.sh	fleet_now	4
 attr	U31	plugins/cc-cmds/orchestrator/liveness.sh	cc__proc_fingerprint_into	4
-attr	U31	plugins/cc-cmds/orchestrator/credentials.sh	cred_readonly_env	3
+attr	U31	(unpaired)	gh	3
+attr	U31	plugins/cc-cmds/orchestrator/fleet.sh	fleet_manifest_field	3
 attr	U31	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_enc	3
 attr	U31	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_in_budget	3
+attr	U31	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_observe_sha	3
+attr	U31	(unpaired)	rm	2
 attr	U31	plugins/cc-cmds/orchestrator/fleet.sh	fleet_iso	2
 attr	U31	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_record_of	2
-attr	U31	plugins/cc-cmds/orchestrator/fleet.sh	fleet_mtime	2
-attr	U31	(unpaired)	awk	1
-attr	U31	(unpaired)	git	1
-attr	U31	(unpaired)	grep	1
 attr	U31	(unpaired)	jq	1
-attr	U31	(unpaired)	rm	1
 attr	U31	(unpaired)	sleep	1
+attr	U31	plugins/cc-cmds/orchestrator/credentials.sh	cred_readonly_env	1
 attr	U31	plugins/cc-cmds/orchestrator/fleet.sh	fleet_iso_epoch	1
+attr	U31	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_cred_read	1
 attr	U31	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_run_marker_live	1
 attr	U31	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_skip	1
+attr	U31	plugins/cc-cmds/orchestrator/fleet.sh	fleet_mtime	1
 attr	U31	plugins/cc-cmds/orchestrator/liveness.sh	cc_holder_is_live	1
 attr	U31	tests/fixtures/measure-spawn-count/runs/fleet/check.sh	pair	1
-file	U32	plugins/cc-cmds/orchestrator/fleet.sh	-	199
+file	U32	plugins/cc-cmds/orchestrator/fleet.sh	-	174
+file	U32	(unpaired)	-	20
 file	U32	(main)	-	17
-file	U32	(unpaired)	-	15
-file	U32	plugins/cc-cmds/orchestrator/credentials.sh	-	6
 file	U32	plugins/cc-cmds/orchestrator/liveness.sh	-	5
+file	U32	plugins/cc-cmds/orchestrator/credentials.sh	-	1
 file	U32	tests/fixtures/measure-spawn-count/runs/fleet/check.sh	-	1
-attr	U32	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_pair	49
+attr	U32	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_pair	48
 attr	U32	plugins/cc-cmds/orchestrator/fleet.sh	fleet_write_atomic	32
-attr	U32	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_pairs	18
 attr	U32	(main)	main	17
-attr	U32	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_gh	17
+attr	U32	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_gh	16
 attr	U32	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_bot_parent	12
-attr	U32	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_observe_sha	12
 attr	U32	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_real_now	10
 attr	U32	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_file	8
-attr	U32	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_stage	7
-attr	U32	plugins/cc-cmds/orchestrator/credentials.sh	cred_readonly_env	6
-attr	U32	plugins/cc-cmds/orchestrator/fleet.sh	fleet_manifest_field	6
+attr	U32	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_stage	8
+attr	U32	(unpaired)	gh	6
 attr	U32	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_enc	6
 attr	U32	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_in_budget	6
-attr	U32	(unpaired)	mkdir	5
+attr	U32	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_pairs	6
+attr	U32	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_watch	5
+attr	U32	(unpaired)	mkdir	4
+attr	U32	(unpaired)	rm	4
 attr	U32	plugins/cc-cmds/orchestrator/fleet.sh	fleet_iso	4
-attr	U32	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_watch	4
+attr	U32	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_observe_sha	4
 attr	U32	plugins/cc-cmds/orchestrator/liveness.sh	cc__proc_fingerprint_into	4
-attr	U32	(unpaired)	grep	2
-attr	U32	(unpaired)	rm	2
-attr	U32	(unpaired)	sleep	2
 attr	U32	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_obs_json	2
 attr	U32	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_skip	2
 attr	U32	plugins/cc-cmds/orchestrator/fleet.sh	fleet_mtime	2
 attr	U32	plugins/cc-cmds/orchestrator/fleet.sh	fleet_now	2
-attr	U32	(unpaired)	awk	1
 attr	U32	(unpaired)	git	1
+attr	U32	(unpaired)	grep	1
 attr	U32	(unpaired)	jq	1
+attr	U32	(unpaired)	mkfifo	1
+attr	U32	(unpaired)	sleep	1
 attr	U32	(unpaired)	touch	1
+attr	U32	plugins/cc-cmds/orchestrator/credentials.sh	cred_readonly_env	1
+attr	U32	plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_cred_read	1
 attr	U32	plugins/cc-cmds/orchestrator/liveness.sh	cc_holder_is_live	1
 attr	U32	tests/fixtures/measure-spawn-count/runs/fleet/check.sh	pair	1
 file	U33	plugins/cc-cmds/orchestrator/liveness.sh	-	389
-file	U33	plugins/cc-cmds/orchestrator/gate.sh	-	74
+file	U33	plugins/cc-cmds/orchestrator/gate.sh	-	76
 file	U33	plugins/cc-cmds/orchestrator/run.sh	-	51
 file	U33	(main)	-	15
 file	U33	(unpaired)	-	14
@@ -1129,7 +1090,7 @@ attr	U33	plugins/cc-cmds/orchestrator/liveness.sh	cc_ci_wait_clock	27
 attr	U33	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_defer_clock	20
 attr	U33	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_result_after_ref	18
 attr	U33	(main)	main	15
-attr	U33	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	13
+attr	U33	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	14
 attr	U33	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_poller_live	12
 attr	U33	plugins/cc-cmds/orchestrator/liveness.sh	cc_ci_round_get	12
 attr	U33	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_write	11
@@ -1171,6 +1132,7 @@ attr	U33	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_reap	1
 attr	U33	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_ci_segments	1
 attr	U33	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_confirm_names	1
 attr	U33	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_master_segments	1
+attr	U33	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_merge_segments	1
 attr	U33	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_recheck_segments	1
 attr	U33	plugins/cc-cmds/orchestrator/gate.sh	gate_wake_wait	1
 attr	U33	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_wait_stages	1
@@ -1190,7 +1152,7 @@ attr	U33	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	gate_rows	1
 attr	U33	tests/fixtures/measure-spawn-count/runs/relay/members.sh	chained	1
 attr	U33	tests/fixtures/measure-spawn-count/runs/relay/members.sh	live	1
 file	U34	plugins/cc-cmds/orchestrator/liveness.sh	-	581
-file	U34	plugins/cc-cmds/orchestrator/gate.sh	-	146
+file	U34	plugins/cc-cmds/orchestrator/gate.sh	-	148
 file	U34	plugins/cc-cmds/orchestrator/run.sh	-	51
 file	U34	(unpaired)	-	24
 file	U34	(main)	-	15
@@ -1212,7 +1174,7 @@ attr	U34	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wake_timeout	18
 attr	U34	plugins/cc-cmds/orchestrator/liveness.sh	cc_ci_observed_records	18
 attr	U34	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_result_after_ref	18
 attr	U34	(main)	main	15
-attr	U34	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	13
+attr	U34	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	14
 attr	U34	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_poller_live	12
 attr	U34	plugins/cc-cmds/orchestrator/liveness.sh	cc_ci_worktree_head	12
 attr	U34	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_write	11
@@ -1252,6 +1214,7 @@ attr	U34	plugins/cc-cmds/orchestrator/run.sh	rundir_inventory_judge	2
 attr	U34	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_reap	1
 attr	U34	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_ci_segments	1
 attr	U34	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_confirm_names	1
+attr	U34	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_merge_segments	1
 attr	U34	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_recheck_segments	1
 attr	U34	plugins/cc-cmds/orchestrator/gate.sh	gate_wake_open	1
 attr	U34	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_wait_stages	1
@@ -1270,7 +1233,7 @@ attr	U34	plugins/cc-cmds/orchestrator/run.sh	target_aliases	1
 attr	U34	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	gate_rows	1
 attr	U34	tests/fixtures/measure-spawn-count/runs/relay/members.sh	chained	1
 file	U35	plugins/cc-cmds/orchestrator/liveness.sh	-	442
-file	U35	plugins/cc-cmds/orchestrator/gate.sh	-	74
+file	U35	plugins/cc-cmds/orchestrator/gate.sh	-	76
 file	U35	plugins/cc-cmds/orchestrator/run.sh	-	51
 file	U35	(main)	-	15
 file	U35	(unpaired)	-	15
@@ -1288,7 +1251,7 @@ attr	U35	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_defer_clock	20
 attr	U35	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_result_after_ref	18
 attr	U35	plugins/cc-cmds/orchestrator/liveness.sh	cc__proc_fingerprint_into	16
 attr	U35	(main)	main	15
-attr	U35	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	13
+attr	U35	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	14
 attr	U35	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_poller_live	12
 attr	U35	plugins/cc-cmds/orchestrator/liveness.sh	cc_ci_round_get	12
 attr	U35	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_write	11
@@ -1331,6 +1294,7 @@ attr	U35	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_reap	1
 attr	U35	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_ci_segments	1
 attr	U35	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_confirm_names	1
 attr	U35	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_master_segments	1
+attr	U35	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_merge_segments	1
 attr	U35	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_recheck_segments	1
 attr	U35	plugins/cc-cmds/orchestrator/gate.sh	gate_wake_wait	1
 attr	U35	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_wait_stages	1
@@ -1349,7 +1313,7 @@ attr	U35	plugins/cc-cmds/orchestrator/run.sh	target_aliases	1
 attr	U35	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	gate_rows	1
 attr	U35	tests/fixtures/measure-spawn-count/runs/relay/members.sh	chained	1
 file	U36	plugins/cc-cmds/orchestrator/liveness.sh	-	634
-file	U36	plugins/cc-cmds/orchestrator/gate.sh	-	146
+file	U36	plugins/cc-cmds/orchestrator/gate.sh	-	148
 file	U36	plugins/cc-cmds/orchestrator/run.sh	-	51
 file	U36	(unpaired)	-	25
 file	U36	(main)	-	15
@@ -1373,7 +1337,7 @@ attr	U36	plugins/cc-cmds/orchestrator/liveness.sh	cc_ci_observed_records	18
 attr	U36	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_result_after_ref	18
 attr	U36	plugins/cc-cmds/orchestrator/liveness.sh	cc__proc_fingerprint_into	16
 attr	U36	(main)	main	15
-attr	U36	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	13
+attr	U36	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	14
 attr	U36	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_poller_live	12
 attr	U36	plugins/cc-cmds/orchestrator/liveness.sh	cc_ci_worktree_head	12
 attr	U36	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_write	11
@@ -1413,6 +1377,7 @@ attr	U36	plugins/cc-cmds/orchestrator/run.sh	rundir_inventory_judge	2
 attr	U36	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_reap	1
 attr	U36	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_ci_segments	1
 attr	U36	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_confirm_names	1
+attr	U36	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_merge_segments	1
 attr	U36	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_recheck_segments	1
 attr	U36	plugins/cc-cmds/orchestrator/gate.sh	gate_wake_open	1
 attr	U36	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_wait_stages	1
@@ -1431,7 +1396,7 @@ attr	U36	plugins/cc-cmds/orchestrator/run.sh	target_aliases	1
 attr	U36	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	gate_rows	1
 attr	U36	tests/fixtures/measure-spawn-count/runs/relay/members.sh	chained	1
 file	U37	plugins/cc-cmds/orchestrator/liveness.sh	-	173
-file	U37	plugins/cc-cmds/orchestrator/gate.sh	-	74
+file	U37	plugins/cc-cmds/orchestrator/gate.sh	-	76
 file	U37	plugins/cc-cmds/orchestrator/run.sh	-	53
 file	U37	(main)	-	15
 file	U37	tests/fixtures/measure-spawn-count/runs/relay/members.sh	-	8
@@ -1443,7 +1408,7 @@ attr	U37	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_wake_keys	48
 attr	U37	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_defer_clock	20
 attr	U37	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_result_after_ref	18
 attr	U37	(main)	main	15
-attr	U37	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	13
+attr	U37	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	14
 attr	U37	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_write	11
 attr	U37	plugins/cc-cmds/orchestrator/run.sh	check_manifest	11
 attr	U37	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_reset_set	9
@@ -1478,6 +1443,7 @@ attr	U37	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_reap	1
 attr	U37	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_ci_segments	1
 attr	U37	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_confirm_names	1
 attr	U37	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_master_segments	1
+attr	U37	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_merge_segments	1
 attr	U37	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_recheck_segments	1
 attr	U37	plugins/cc-cmds/orchestrator/gate.sh	gate_wake_wait	1
 attr	U37	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_wait_stages	1
@@ -1495,7 +1461,7 @@ attr	U37	plugins/cc-cmds/orchestrator/run.sh	rundir_init	1
 attr	U37	plugins/cc-cmds/orchestrator/run.sh	target_aliases	1
 attr	U37	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	gate_rows	1
 file	U38	plugins/cc-cmds/orchestrator/liveness.sh	-	179
-file	U38	plugins/cc-cmds/orchestrator/gate.sh	-	113
+file	U38	plugins/cc-cmds/orchestrator/gate.sh	-	115
 file	U38	plugins/cc-cmds/orchestrator/run.sh	-	53
 file	U38	(main)	-	15
 file	U38	tests/fixtures/measure-spawn-count/runs/relay/members.sh	-	10
@@ -1509,7 +1475,7 @@ attr	U38	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_defer_clock	35
 attr	U38	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wake_timeout	18
 attr	U38	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_result_after_ref	18
 attr	U38	(main)	main	15
-attr	U38	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	13
+attr	U38	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	14
 attr	U38	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_write	11
 attr	U38	plugins/cc-cmds/orchestrator/run.sh	check_manifest	11
 attr	U38	plugins/cc-cmds/orchestrator/liveness.sh	cc__failover_row	10
@@ -1546,6 +1512,7 @@ attr	U38	tests/fixtures/measure-spawn-count/runs/relay/members.sh	live	2
 attr	U38	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_reap	1
 attr	U38	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_ci_segments	1
 attr	U38	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_confirm_names	1
+attr	U38	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_merge_segments	1
 attr	U38	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_recheck_segments	1
 attr	U38	plugins/cc-cmds/orchestrator/gate.sh	gate_wake_open	1
 attr	U38	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_wait_stages	1
@@ -1562,7 +1529,7 @@ attr	U38	plugins/cc-cmds/orchestrator/run.sh	preauth_row_check	1
 attr	U38	plugins/cc-cmds/orchestrator/run.sh	rundir_init	1
 attr	U38	plugins/cc-cmds/orchestrator/run.sh	target_aliases	1
 attr	U38	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	gate_rows	1
-file	U39	plugins/cc-cmds/orchestrator/gate.sh	-	59
+file	U39	plugins/cc-cmds/orchestrator/gate.sh	-	61
 file	U39	plugins/cc-cmds/orchestrator/run.sh	-	51
 file	U39	plugins/cc-cmds/orchestrator/liveness.sh	-	17
 file	U39	(main)	-	15
@@ -1572,9 +1539,9 @@ file	U39	plugins/cc-cmds/orchestrator/checks.sh	-	2
 file	U39	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	-	1
 attr	U39	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_defer_clock	20
 attr	U39	(main)	main	15
+attr	U39	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	11
 attr	U39	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_write	11
 attr	U39	plugins/cc-cmds/orchestrator/run.sh	check_manifest	11
-attr	U39	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	10
 attr	U39	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_reset_set	8
 attr	U39	plugins/cc-cmds/orchestrator/liveness.sh	cc__failover_row	7
 attr	U39	plugins/cc-cmds/orchestrator/liveness.sh	cc__memo_capture	7
@@ -1602,6 +1569,7 @@ attr	U39	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_reap	1
 attr	U39	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_ci_segments	1
 attr	U39	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_confirm_names	1
 attr	U39	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_master_segments	1
+attr	U39	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_merge_segments	1
 attr	U39	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_recheck_segments	1
 attr	U39	plugins/cc-cmds/orchestrator/gate.sh	gate_wake_wait	1
 attr	U39	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_wait_stages	1
@@ -1618,7 +1586,7 @@ attr	U39	plugins/cc-cmds/orchestrator/run.sh	preauth_row_check	1
 attr	U39	plugins/cc-cmds/orchestrator/run.sh	rundir_init	1
 attr	U39	plugins/cc-cmds/orchestrator/run.sh	target_aliases	1
 attr	U39	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	gate_rows	1
-file	U40	plugins/cc-cmds/orchestrator/gate.sh	-	95
+file	U40	plugins/cc-cmds/orchestrator/gate.sh	-	97
 file	U40	plugins/cc-cmds/orchestrator/run.sh	-	51
 file	U40	plugins/cc-cmds/orchestrator/liveness.sh	-	23
 file	U40	(main)	-	15
@@ -1630,9 +1598,9 @@ file	U40	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	-	1
 attr	U40	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_defer_clock	35
 attr	U40	(main)	main	15
 attr	U40	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wake_timeout	15
+attr	U40	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	11
 attr	U40	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_write	11
 attr	U40	plugins/cc-cmds/orchestrator/run.sh	check_manifest	11
-attr	U40	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	10
 attr	U40	plugins/cc-cmds/orchestrator/liveness.sh	cc__failover_row	10
 attr	U40	plugins/cc-cmds/orchestrator/liveness.sh	cc__memo_capture	10
 attr	U40	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_reset_set	8
@@ -1662,6 +1630,7 @@ attr	U40	tests/fixtures/measure-spawn-count/runs/relay/members.sh	live	2
 attr	U40	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_reap	1
 attr	U40	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_ci_segments	1
 attr	U40	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_confirm_names	1
+attr	U40	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_merge_segments	1
 attr	U40	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_recheck_segments	1
 attr	U40	plugins/cc-cmds/orchestrator/gate.sh	gate_wake_open	1
 attr	U40	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_wait_stages	1
@@ -1678,7 +1647,7 @@ attr	U40	plugins/cc-cmds/orchestrator/run.sh	preauth_row_check	1
 attr	U40	plugins/cc-cmds/orchestrator/run.sh	rundir_init	1
 attr	U40	plugins/cc-cmds/orchestrator/run.sh	target_aliases	1
 attr	U40	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	gate_rows	1
-file	U41	plugins/cc-cmds/orchestrator/gate.sh	-	286
+file	U41	plugins/cc-cmds/orchestrator/gate.sh	-	288
 file	U41	plugins/cc-cmds/orchestrator/liveness.sh	-	248
 file	U41	plugins/cc-cmds/orchestrator/run.sh	-	54
 file	U41	plugins/cc-cmds/orchestrator/ci-signature.sh	-	24
@@ -1696,7 +1665,7 @@ attr	U41	plugins/cc-cmds/orchestrator/gate.sh	gate_ci_signature_keep	26
 attr	U41	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_defer_clock	20
 attr	U41	(main)	main	18
 attr	U41	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_result_after_ref	18
-attr	U41	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	13
+attr	U41	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	14
 attr	U41	plugins/cc-cmds/orchestrator/ci-signature.sh	cs_fingerprint	12
 attr	U41	plugins/cc-cmds/orchestrator/ci-signature.sh	cs_sha256	12
 attr	U41	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_write	11
@@ -1738,6 +1707,7 @@ attr	U41	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_reap	1
 attr	U41	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_ci_segments	1
 attr	U41	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_confirm_names	1
 attr	U41	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_master_segments	1
+attr	U41	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_merge_segments	1
 attr	U41	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_recheck_segments	1
 attr	U41	plugins/cc-cmds/orchestrator/gate.sh	gate_wake_wait	1
 attr	U41	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_wait_stages	1
@@ -1753,7 +1723,7 @@ attr	U41	plugins/cc-cmds/orchestrator/run.sh	manifest_targets	1
 attr	U41	plugins/cc-cmds/orchestrator/run.sh	preauth_row_check	1
 attr	U41	plugins/cc-cmds/orchestrator/run.sh	rundir_init	1
 attr	U41	plugins/cc-cmds/orchestrator/run.sh	target_aliases	1
-file	U42	plugins/cc-cmds/orchestrator/gate.sh	-	367
+file	U42	plugins/cc-cmds/orchestrator/gate.sh	-	369
 file	U42	plugins/cc-cmds/orchestrator/liveness.sh	-	296
 file	U42	plugins/cc-cmds/orchestrator/run.sh	-	57
 file	U42	plugins/cc-cmds/orchestrator/ci-signature.sh	-	24
@@ -1773,7 +1743,7 @@ attr	U42	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_defer_clock	35
 attr	U42	plugins/cc-cmds/orchestrator/gate.sh	gate_ci_signature_keep	26
 attr	U42	(main)	main	18
 attr	U42	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_result_after_ref	18
-attr	U42	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	13
+attr	U42	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	14
 attr	U42	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	gate_rows	13
 attr	U42	plugins/cc-cmds/orchestrator/ci-signature.sh	cs_fingerprint	12
 attr	U42	plugins/cc-cmds/orchestrator/ci-signature.sh	cs_sha256	12
@@ -1816,6 +1786,7 @@ attr	U42	tests/fixtures/measure-spawn-count/runs/relay/members.sh	live	2
 attr	U42	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_reap	1
 attr	U42	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_ci_segments	1
 attr	U42	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_confirm_names	1
+attr	U42	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_merge_segments	1
 attr	U42	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_recheck_segments	1
 attr	U42	plugins/cc-cmds/orchestrator/gate.sh	gate_wake_open	1
 attr	U42	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_wait_stages	1
@@ -1832,7 +1803,7 @@ attr	U42	plugins/cc-cmds/orchestrator/run.sh	preauth_row_check	1
 attr	U42	plugins/cc-cmds/orchestrator/run.sh	rundir_init	1
 attr	U42	plugins/cc-cmds/orchestrator/run.sh	target_aliases	1
 file	U43	plugins/cc-cmds/orchestrator/liveness.sh	-	164
-file	U43	plugins/cc-cmds/orchestrator/gate.sh	-	155
+file	U43	plugins/cc-cmds/orchestrator/gate.sh	-	157
 file	U43	plugins/cc-cmds/orchestrator/run.sh	-	51
 file	U43	(main)	-	16
 file	U43	(unpaired)	-	14
@@ -1845,7 +1816,7 @@ attr	U43	plugins/cc-cmds/orchestrator/gate.sh	gate_recheck_next_read	33
 attr	U43	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_defer_clock	20
 attr	U43	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_result_after_ref	18
 attr	U43	(main)	main	16
-attr	U43	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	13
+attr	U43	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	14
 attr	U43	plugins/cc-cmds/orchestrator/gate.sh	gate_stage_result_rows_of	12
 attr	U43	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_write	11
 attr	U43	plugins/cc-cmds/orchestrator/run.sh	check_manifest	11
@@ -1889,6 +1860,7 @@ attr	U43	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_reap	1
 attr	U43	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_ci_segments	1
 attr	U43	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_confirm_names	1
 attr	U43	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_master_segments	1
+attr	U43	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_merge_segments	1
 attr	U43	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_recheck_segments	1
 attr	U43	plugins/cc-cmds/orchestrator/gate.sh	gate_wake_wait	1
 attr	U43	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_wait_stages	1
@@ -1904,7 +1876,7 @@ attr	U43	plugins/cc-cmds/orchestrator/run.sh	manifest_targets	1
 attr	U43	plugins/cc-cmds/orchestrator/run.sh	preauth_row_check	1
 attr	U43	plugins/cc-cmds/orchestrator/run.sh	rundir_init	1
 attr	U43	plugins/cc-cmds/orchestrator/run.sh	target_aliases	1
-file	U44	plugins/cc-cmds/orchestrator/gate.sh	-	191
+file	U44	plugins/cc-cmds/orchestrator/gate.sh	-	193
 file	U44	plugins/cc-cmds/orchestrator/liveness.sh	-	170
 file	U44	plugins/cc-cmds/orchestrator/run.sh	-	51
 file	U44	(main)	-	16
@@ -1920,7 +1892,7 @@ attr	U44	plugins/cc-cmds/orchestrator/gate.sh	gate_recheck_next_read	33
 attr	U44	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_result_after_ref	18
 attr	U44	(main)	main	16
 attr	U44	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wake_timeout	15
-attr	U44	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	13
+attr	U44	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	14
 attr	U44	plugins/cc-cmds/orchestrator/gate.sh	gate_stage_result_rows_of	12
 attr	U44	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_write	11
 attr	U44	plugins/cc-cmds/orchestrator/run.sh	check_manifest	11
@@ -1965,6 +1937,7 @@ attr	U44	tests/fixtures/measure-spawn-count/runs/relay/members.sh	live	2
 attr	U44	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_reap	1
 attr	U44	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_ci_segments	1
 attr	U44	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_confirm_names	1
+attr	U44	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_merge_segments	1
 attr	U44	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_recheck_segments	1
 attr	U44	plugins/cc-cmds/orchestrator/gate.sh	gate_wake_open	1
 attr	U44	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_wait_stages	1
@@ -1980,7 +1953,7 @@ attr	U44	plugins/cc-cmds/orchestrator/run.sh	manifest_targets	1
 attr	U44	plugins/cc-cmds/orchestrator/run.sh	preauth_row_check	1
 attr	U44	plugins/cc-cmds/orchestrator/run.sh	rundir_init	1
 attr	U44	plugins/cc-cmds/orchestrator/run.sh	target_aliases	1
-file	U45	plugins/cc-cmds/orchestrator/gate.sh	-	465
+file	U45	plugins/cc-cmds/orchestrator/gate.sh	-	467
 file	U45	plugins/cc-cmds/orchestrator/liveness.sh	-	200
 file	U45	plugins/cc-cmds/orchestrator/run.sh	-	111
 file	U45	plugins/cc-cmds/hooks/enforcement-surfaces.sh	-	64
@@ -2007,7 +1980,7 @@ attr	U45	plugins/cc-cmds/orchestrator/run.sh	halt_step_has_prefix	16
 attr	U45	(main)	main	15
 attr	U45	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_confirm_due	15
 attr	U45	plugins/cc-cmds/orchestrator/gate.sh	gate_confirm_count	14
-attr	U45	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	13
+attr	U45	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	14
 attr	U45	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	gate_rows	13
 attr	U45	(unpaired)	awk	12
 attr	U45	plugins/cc-cmds/orchestrator/gate.sh	gate_confirm_eligible	12
@@ -2037,7 +2010,7 @@ attr	U45	plugins/cc-cmds/orchestrator/gate.sh	gate_es	4
 attr	U45	plugins/cc-cmds/orchestrator/gate.sh	gate_halt_auto_answer_current	4
 attr	U45	plugins/cc-cmds/orchestrator/gate.sh	gate_halt_record_returned	4
 attr	U45	plugins/cc-cmds/orchestrator/gate.sh	gate_reattach_last_row	4
-attr	U45	plugins/cc-cmds/orchestrator/liveness.sh	cc__halt_answer_state_of	4
+attr	U45	plugins/cc-cmds/orchestrator/liveness.sh	cc__halt_answer_row_state	4
 attr	U45	plugins/cc-cmds/orchestrator/liveness.sh	cc__halt_auto_next	4
 attr	U45	plugins/cc-cmds/orchestrator/liveness.sh	cc_halt_returned	4
 attr	U45	plugins/cc-cmds/orchestrator/liveness.sh	halt_option_lines	4
@@ -2064,6 +2037,7 @@ attr	U45	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_reap	1
 attr	U45	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_ci_segments	1
 attr	U45	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_confirm_names	1
 attr	U45	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_master_segments	1
+attr	U45	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_merge_segments	1
 attr	U45	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_recheck_segments	1
 attr	U45	plugins/cc-cmds/orchestrator/gate.sh	gate_wake_wait	1
 attr	U45	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_wait_stages	1
@@ -2079,7 +2053,7 @@ attr	U45	plugins/cc-cmds/orchestrator/run.sh	manifest_targets	1
 attr	U45	plugins/cc-cmds/orchestrator/run.sh	preauth_row_check	1
 attr	U45	plugins/cc-cmds/orchestrator/run.sh	rundir_init	1
 attr	U45	plugins/cc-cmds/orchestrator/run.sh	target_aliases	1
-file	U46	plugins/cc-cmds/orchestrator/gate.sh	-	513
+file	U46	plugins/cc-cmds/orchestrator/gate.sh	-	515
 file	U46	plugins/cc-cmds/orchestrator/liveness.sh	-	206
 file	U46	plugins/cc-cmds/orchestrator/run.sh	-	111
 file	U46	plugins/cc-cmds/hooks/enforcement-surfaces.sh	-	64
@@ -2108,7 +2082,7 @@ attr	U46	plugins/cc-cmds/orchestrator/gate.sh	gate_halt_answered_row	16
 attr	U46	plugins/cc-cmds/orchestrator/run.sh	halt_step_has_prefix	16
 attr	U46	(main)	main	15
 attr	U46	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_confirm_due	15
-attr	U46	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	13
+attr	U46	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	14
 attr	U46	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	gate_rows	13
 attr	U46	(unpaired)	awk	12
 attr	U46	plugins/cc-cmds/orchestrator/gate.sh	gate_confirm_eligible	12
@@ -2140,7 +2114,7 @@ attr	U46	plugins/cc-cmds/orchestrator/gate.sh	gate_es	4
 attr	U46	plugins/cc-cmds/orchestrator/gate.sh	gate_halt_auto_answer_current	4
 attr	U46	plugins/cc-cmds/orchestrator/gate.sh	gate_halt_record_returned	4
 attr	U46	plugins/cc-cmds/orchestrator/gate.sh	gate_reattach_last_row	4
-attr	U46	plugins/cc-cmds/orchestrator/liveness.sh	cc__halt_answer_state_of	4
+attr	U46	plugins/cc-cmds/orchestrator/liveness.sh	cc__halt_answer_row_state	4
 attr	U46	plugins/cc-cmds/orchestrator/liveness.sh	cc__halt_auto_next	4
 attr	U46	plugins/cc-cmds/orchestrator/liveness.sh	cc_halt_returned	4
 attr	U46	plugins/cc-cmds/orchestrator/liveness.sh	halt_option_lines	4
@@ -2166,6 +2140,7 @@ attr	U46	tests/fixtures/measure-spawn-count/runs/relay/members.sh	live	2
 attr	U46	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_reap	1
 attr	U46	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_ci_segments	1
 attr	U46	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_confirm_names	1
+attr	U46	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_merge_segments	1
 attr	U46	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_recheck_segments	1
 attr	U46	plugins/cc-cmds/orchestrator/gate.sh	gate_wake_open	1
 attr	U46	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_wait_stages	1
@@ -2182,7 +2157,7 @@ attr	U46	plugins/cc-cmds/orchestrator/run.sh	preauth_row_check	1
 attr	U46	plugins/cc-cmds/orchestrator/run.sh	rundir_init	1
 attr	U46	plugins/cc-cmds/orchestrator/run.sh	target_aliases	1
 file	U47	plugins/cc-cmds/orchestrator/liveness.sh	-	223
-file	U47	plugins/cc-cmds/orchestrator/gate.sh	-	98
+file	U47	plugins/cc-cmds/orchestrator/gate.sh	-	100
 file	U47	plugins/cc-cmds/orchestrator/run.sh	-	51
 file	U47	(main)	-	15
 file	U47	tests/fixtures/measure-spawn-count/runs/relay/members.sh	-	8
@@ -2198,7 +2173,7 @@ attr	U47	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_result_after_ref	18
 attr	U47	plugins/cc-cmds/orchestrator/liveness.sh	cc__proc_fingerprint_into	16
 attr	U47	(main)	main	15
 attr	U47	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wake_timeout	15
-attr	U47	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	13
+attr	U47	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	14
 attr	U47	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_write	11
 attr	U47	plugins/cc-cmds/orchestrator/run.sh	check_manifest	11
 attr	U47	plugins/cc-cmds/orchestrator/liveness.sh	cc__failover_row	10
@@ -2231,6 +2206,7 @@ attr	U47	plugins/cc-cmds/orchestrator/run.sh	rundir_inventory_judge	2
 attr	U47	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_reap	1
 attr	U47	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_ci_segments	1
 attr	U47	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_confirm_names	1
+attr	U47	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_merge_segments	1
 attr	U47	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_recheck_segments	1
 attr	U47	plugins/cc-cmds/orchestrator/gate.sh	gate_wake_open	1
 attr	U47	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_wait_stages	1
@@ -2249,7 +2225,7 @@ attr	U47	plugins/cc-cmds/orchestrator/run.sh	target_aliases	1
 attr	U47	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	gate_rows	1
 attr	U47	tests/fixtures/measure-spawn-count/runs/relay/members.sh	chained	1
 file	U48	plugins/cc-cmds/orchestrator/liveness.sh	-	581
-file	U48	plugins/cc-cmds/orchestrator/gate.sh	-	146
+file	U48	plugins/cc-cmds/orchestrator/gate.sh	-	148
 file	U48	plugins/cc-cmds/orchestrator/run.sh	-	51
 file	U48	(unpaired)	-	24
 file	U48	tests/fixtures/measure-spawn-count/runs/relay/members.sh	-	17
@@ -2271,7 +2247,7 @@ attr	U48	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wake_timeout	18
 attr	U48	plugins/cc-cmds/orchestrator/liveness.sh	cc_ci_observed_records	18
 attr	U48	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_result_after_ref	18
 attr	U48	(main)	main	15
-attr	U48	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	13
+attr	U48	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	14
 attr	U48	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_poller_live	12
 attr	U48	plugins/cc-cmds/orchestrator/liveness.sh	cc_ci_worktree_head	12
 attr	U48	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_write	11
@@ -2312,6 +2288,7 @@ attr	U48	plugins/cc-cmds/orchestrator/run.sh	rundir_inventory_judge	2
 attr	U48	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_reap	1
 attr	U48	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_ci_segments	1
 attr	U48	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_confirm_names	1
+attr	U48	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_merge_segments	1
 attr	U48	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_recheck_segments	1
 attr	U48	plugins/cc-cmds/orchestrator/gate.sh	gate_wake_open	1
 attr	U48	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_wait_stages	1
@@ -2329,7 +2306,7 @@ attr	U48	plugins/cc-cmds/orchestrator/run.sh	rundir_init	1
 attr	U48	plugins/cc-cmds/orchestrator/run.sh	target_aliases	1
 attr	U48	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	gate_rows	1
 file	U49	plugins/cc-cmds/orchestrator/liveness.sh	-	634
-file	U49	plugins/cc-cmds/orchestrator/gate.sh	-	146
+file	U49	plugins/cc-cmds/orchestrator/gate.sh	-	148
 file	U49	plugins/cc-cmds/orchestrator/run.sh	-	51
 file	U49	(unpaired)	-	25
 file	U49	tests/fixtures/measure-spawn-count/runs/relay/members.sh	-	18
@@ -2353,7 +2330,7 @@ attr	U49	plugins/cc-cmds/orchestrator/liveness.sh	cc_ci_observed_records	18
 attr	U49	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_result_after_ref	18
 attr	U49	plugins/cc-cmds/orchestrator/liveness.sh	cc__proc_fingerprint_into	16
 attr	U49	(main)	main	15
-attr	U49	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	13
+attr	U49	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	14
 attr	U49	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_poller_live	12
 attr	U49	plugins/cc-cmds/orchestrator/liveness.sh	cc_ci_worktree_head	12
 attr	U49	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_write	11
@@ -2394,6 +2371,7 @@ attr	U49	plugins/cc-cmds/orchestrator/run.sh	rundir_inventory_judge	2
 attr	U49	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_reap	1
 attr	U49	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_ci_segments	1
 attr	U49	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_confirm_names	1
+attr	U49	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_merge_segments	1
 attr	U49	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_recheck_segments	1
 attr	U49	plugins/cc-cmds/orchestrator/gate.sh	gate_wake_open	1
 attr	U49	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_wait_stages	1
@@ -2411,7 +2389,7 @@ attr	U49	plugins/cc-cmds/orchestrator/run.sh	rundir_init	1
 attr	U49	plugins/cc-cmds/orchestrator/run.sh	target_aliases	1
 attr	U49	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	gate_rows	1
 file	U50	plugins/cc-cmds/orchestrator/liveness.sh	-	179
-file	U50	plugins/cc-cmds/orchestrator/gate.sh	-	113
+file	U50	plugins/cc-cmds/orchestrator/gate.sh	-	115
 file	U50	plugins/cc-cmds/orchestrator/run.sh	-	53
 file	U50	tests/fixtures/measure-spawn-count/runs/relay/members.sh	-	19
 file	U50	(main)	-	15
@@ -2425,7 +2403,7 @@ attr	U50	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_defer_clock	35
 attr	U50	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wake_timeout	18
 attr	U50	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_result_after_ref	18
 attr	U50	(main)	main	15
-attr	U50	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	13
+attr	U50	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	14
 attr	U50	tests/fixtures/measure-spawn-count/runs/relay/members.sh	sha	12
 attr	U50	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_write	11
 attr	U50	plugins/cc-cmds/orchestrator/run.sh	check_manifest	11
@@ -2462,6 +2440,7 @@ attr	U50	tests/fixtures/measure-spawn-count/runs/relay/members.sh	live	2
 attr	U50	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_reap	1
 attr	U50	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_ci_segments	1
 attr	U50	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_confirm_names	1
+attr	U50	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_merge_segments	1
 attr	U50	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_recheck_segments	1
 attr	U50	plugins/cc-cmds/orchestrator/gate.sh	gate_wake_open	1
 attr	U50	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_wait_stages	1
@@ -2478,7 +2457,7 @@ attr	U50	plugins/cc-cmds/orchestrator/run.sh	preauth_row_check	1
 attr	U50	plugins/cc-cmds/orchestrator/run.sh	rundir_init	1
 attr	U50	plugins/cc-cmds/orchestrator/run.sh	target_aliases	1
 attr	U50	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	gate_rows	1
-file	U51	plugins/cc-cmds/orchestrator/gate.sh	-	95
+file	U51	plugins/cc-cmds/orchestrator/gate.sh	-	97
 file	U51	plugins/cc-cmds/orchestrator/run.sh	-	51
 file	U51	plugins/cc-cmds/orchestrator/liveness.sh	-	23
 file	U51	tests/fixtures/measure-spawn-count/runs/relay/members.sh	-	19
@@ -2491,9 +2470,9 @@ attr	U51	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_defer_clock	35
 attr	U51	(main)	main	15
 attr	U51	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wake_timeout	15
 attr	U51	tests/fixtures/measure-spawn-count/runs/relay/members.sh	sha	12
+attr	U51	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	11
 attr	U51	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_write	11
 attr	U51	plugins/cc-cmds/orchestrator/run.sh	check_manifest	11
-attr	U51	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	10
 attr	U51	plugins/cc-cmds/orchestrator/liveness.sh	cc__failover_row	10
 attr	U51	plugins/cc-cmds/orchestrator/liveness.sh	cc__memo_capture	10
 attr	U51	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_reset_set	8
@@ -2522,6 +2501,7 @@ attr	U51	tests/fixtures/measure-spawn-count/runs/relay/members.sh	live	2
 attr	U51	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_reap	1
 attr	U51	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_ci_segments	1
 attr	U51	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_confirm_names	1
+attr	U51	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_merge_segments	1
 attr	U51	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_recheck_segments	1
 attr	U51	plugins/cc-cmds/orchestrator/gate.sh	gate_wake_open	1
 attr	U51	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_wait_stages	1
@@ -2538,7 +2518,7 @@ attr	U51	plugins/cc-cmds/orchestrator/run.sh	preauth_row_check	1
 attr	U51	plugins/cc-cmds/orchestrator/run.sh	rundir_init	1
 attr	U51	plugins/cc-cmds/orchestrator/run.sh	target_aliases	1
 attr	U51	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	gate_rows	1
-file	U52	plugins/cc-cmds/orchestrator/gate.sh	-	367
+file	U52	plugins/cc-cmds/orchestrator/gate.sh	-	369
 file	U52	plugins/cc-cmds/orchestrator/liveness.sh	-	296
 file	U52	plugins/cc-cmds/orchestrator/run.sh	-	57
 file	U52	plugins/cc-cmds/orchestrator/ci-signature.sh	-	24
@@ -2558,7 +2538,7 @@ attr	U52	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_defer_clock	35
 attr	U52	plugins/cc-cmds/orchestrator/gate.sh	gate_ci_signature_keep	26
 attr	U52	(main)	main	18
 attr	U52	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_result_after_ref	18
-attr	U52	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	13
+attr	U52	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	14
 attr	U52	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	gate_rows	13
 attr	U52	plugins/cc-cmds/orchestrator/ci-signature.sh	cs_fingerprint	12
 attr	U52	plugins/cc-cmds/orchestrator/ci-signature.sh	cs_sha256	12
@@ -2601,6 +2581,7 @@ attr	U52	tests/fixtures/measure-spawn-count/runs/relay/members.sh	live	2
 attr	U52	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_reap	1
 attr	U52	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_ci_segments	1
 attr	U52	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_confirm_names	1
+attr	U52	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_merge_segments	1
 attr	U52	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_recheck_segments	1
 attr	U52	plugins/cc-cmds/orchestrator/gate.sh	gate_wake_open	1
 attr	U52	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_wait_stages	1
@@ -2616,7 +2597,7 @@ attr	U52	plugins/cc-cmds/orchestrator/run.sh	manifest_targets	1
 attr	U52	plugins/cc-cmds/orchestrator/run.sh	preauth_row_check	1
 attr	U52	plugins/cc-cmds/orchestrator/run.sh	rundir_init	1
 attr	U52	plugins/cc-cmds/orchestrator/run.sh	target_aliases	1
-file	U53	plugins/cc-cmds/orchestrator/gate.sh	-	191
+file	U53	plugins/cc-cmds/orchestrator/gate.sh	-	193
 file	U53	plugins/cc-cmds/orchestrator/liveness.sh	-	170
 file	U53	plugins/cc-cmds/orchestrator/run.sh	-	51
 file	U53	tests/fixtures/measure-spawn-count/runs/relay/members.sh	-	19
@@ -2632,7 +2613,7 @@ attr	U53	plugins/cc-cmds/orchestrator/gate.sh	gate_recheck_next_read	33
 attr	U53	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_result_after_ref	18
 attr	U53	(main)	main	16
 attr	U53	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wake_timeout	15
-attr	U53	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	13
+attr	U53	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	14
 attr	U53	plugins/cc-cmds/orchestrator/gate.sh	gate_stage_result_rows_of	12
 attr	U53	tests/fixtures/measure-spawn-count/runs/relay/members.sh	sha	12
 attr	U53	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_write	11
@@ -2677,6 +2658,7 @@ attr	U53	tests/fixtures/measure-spawn-count/runs/relay/members.sh	live	2
 attr	U53	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_reap	1
 attr	U53	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_ci_segments	1
 attr	U53	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_confirm_names	1
+attr	U53	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_merge_segments	1
 attr	U53	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_recheck_segments	1
 attr	U53	plugins/cc-cmds/orchestrator/gate.sh	gate_wake_open	1
 attr	U53	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_wait_stages	1
@@ -2692,7 +2674,7 @@ attr	U53	plugins/cc-cmds/orchestrator/run.sh	manifest_targets	1
 attr	U53	plugins/cc-cmds/orchestrator/run.sh	preauth_row_check	1
 attr	U53	plugins/cc-cmds/orchestrator/run.sh	rundir_init	1
 attr	U53	plugins/cc-cmds/orchestrator/run.sh	target_aliases	1
-file	U54	plugins/cc-cmds/orchestrator/gate.sh	-	513
+file	U54	plugins/cc-cmds/orchestrator/gate.sh	-	515
 file	U54	plugins/cc-cmds/orchestrator/liveness.sh	-	206
 file	U54	plugins/cc-cmds/orchestrator/run.sh	-	111
 file	U54	plugins/cc-cmds/hooks/enforcement-surfaces.sh	-	64
@@ -2721,7 +2703,7 @@ attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_halt_answered_row	16
 attr	U54	plugins/cc-cmds/orchestrator/run.sh	halt_step_has_prefix	16
 attr	U54	(main)	main	15
 attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_confirm_due	15
-attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	13
+attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	14
 attr	U54	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	gate_rows	13
 attr	U54	(unpaired)	awk	12
 attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_confirm_eligible	12
@@ -2754,7 +2736,7 @@ attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_es	4
 attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_halt_auto_answer_current	4
 attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_halt_record_returned	4
 attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_reattach_last_row	4
-attr	U54	plugins/cc-cmds/orchestrator/liveness.sh	cc__halt_answer_state_of	4
+attr	U54	plugins/cc-cmds/orchestrator/liveness.sh	cc__halt_answer_row_state	4
 attr	U54	plugins/cc-cmds/orchestrator/liveness.sh	cc__halt_auto_next	4
 attr	U54	plugins/cc-cmds/orchestrator/liveness.sh	cc_halt_returned	4
 attr	U54	plugins/cc-cmds/orchestrator/liveness.sh	halt_option_lines	4
@@ -2779,6 +2761,7 @@ attr	U54	tests/fixtures/measure-spawn-count/runs/relay/members.sh	live	2
 attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_reap	1
 attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_ci_segments	1
 attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_confirm_names	1
+attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_merge_segments	1
 attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_recheck_segments	1
 attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_wake_open	1
 attr	U54	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_wait_stages	1
@@ -2795,7 +2778,7 @@ attr	U54	plugins/cc-cmds/orchestrator/run.sh	preauth_row_check	1
 attr	U54	plugins/cc-cmds/orchestrator/run.sh	rundir_init	1
 attr	U54	plugins/cc-cmds/orchestrator/run.sh	target_aliases	1
 file	U55	plugins/cc-cmds/orchestrator/liveness.sh	-	223
-file	U55	plugins/cc-cmds/orchestrator/gate.sh	-	98
+file	U55	plugins/cc-cmds/orchestrator/gate.sh	-	100
 file	U55	plugins/cc-cmds/orchestrator/run.sh	-	51
 file	U55	tests/fixtures/measure-spawn-count/runs/relay/members.sh	-	17
 file	U55	(main)	-	15
@@ -2811,7 +2794,7 @@ attr	U55	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_result_after_ref	18
 attr	U55	plugins/cc-cmds/orchestrator/liveness.sh	cc__proc_fingerprint_into	16
 attr	U55	(main)	main	15
 attr	U55	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wake_timeout	15
-attr	U55	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	13
+attr	U55	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	14
 attr	U55	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_write	11
 attr	U55	plugins/cc-cmds/orchestrator/run.sh	check_manifest	11
 attr	U55	plugins/cc-cmds/orchestrator/liveness.sh	cc__failover_row	10
@@ -2845,6 +2828,7 @@ attr	U55	plugins/cc-cmds/orchestrator/run.sh	rundir_inventory_judge	2
 attr	U55	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_reap	1
 attr	U55	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_ci_segments	1
 attr	U55	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_confirm_names	1
+attr	U55	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_merge_segments	1
 attr	U55	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_recheck_segments	1
 attr	U55	plugins/cc-cmds/orchestrator/gate.sh	gate_wake_open	1
 attr	U55	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_wait_stages	1
@@ -2861,7 +2845,7 @@ attr	U55	plugins/cc-cmds/orchestrator/run.sh	preauth_row_check	1
 attr	U55	plugins/cc-cmds/orchestrator/run.sh	rundir_init	1
 attr	U55	plugins/cc-cmds/orchestrator/run.sh	target_aliases	1
 attr	U55	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	gate_rows	1
-file	U56	plugins/cc-cmds/orchestrator/gate.sh	-	122
+file	U56	plugins/cc-cmds/orchestrator/gate.sh	-	124
 file	U56	plugins/cc-cmds/orchestrator/liveness.sh	-	111
 file	U56	plugins/cc-cmds/orchestrator/run.sh	-	51
 file	U56	(main)	-	17
@@ -2874,7 +2858,7 @@ attr	U56	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_wake_keys	30
 attr	U56	plugins/cc-cmds/orchestrator/gate.sh	gate_recheck_next_read	22
 attr	U56	(main)	main	17
 attr	U56	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_defer_clock	15
-attr	U56	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	12
+attr	U56	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	13
 attr	U56	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_result_after_ref	12
 attr	U56	plugins/cc-cmds/orchestrator/run.sh	check_manifest	11
 attr	U56	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_reset_set	8
@@ -2921,6 +2905,7 @@ attr	U56	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_reap	1
 attr	U56	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_ci_segments	1
 attr	U56	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_confirm_names	1
 attr	U56	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_master_segments	1
+attr	U56	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_merge_segments	1
 attr	U56	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_recheck_segments	1
 attr	U56	plugins/cc-cmds/orchestrator/gate.sh	gate_wake_wait	1
 attr	U56	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_wait_stages	1
@@ -2936,11 +2921,11 @@ attr	U56	plugins/cc-cmds/orchestrator/run.sh	manifest_targets	1
 attr	U56	plugins/cc-cmds/orchestrator/run.sh	preauth_row_check	1
 attr	U56	plugins/cc-cmds/orchestrator/run.sh	rundir_init	1
 attr	U56	plugins/cc-cmds/orchestrator/run.sh	target_aliases	1
-file	U57	plugins/cc-cmds/orchestrator/gate.sh	-	645
+file	U57	plugins/cc-cmds/orchestrator/gate.sh	-	648
 file	U57	plugins/cc-cmds/orchestrator/liveness.sh	-	212
 file	U57	plugins/cc-cmds/orchestrator/run.sh	-	114
 file	U57	plugins/cc-cmds/hooks/enforcement-surfaces.sh	-	112
-file	U57	(unpaired)	-	39
+file	U57	(unpaired)	-	38
 file	U57	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	-	19
 file	U57	(main)	-	15
 file	U57	tests/fixtures/measure-spawn-count/runs/relay/members.sh	-	8
@@ -2948,7 +2933,7 @@ file	U57	plugins/cc-cmds/orchestrator/checks.sh	-	5
 file	U57	plugins/cc-cmds/orchestrator/credentials.sh	-	3
 attr	U57	plugins/cc-cmds/hooks/enforcement-surfaces.sh	es_class_command	112
 attr	U57	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_field	75
-attr	U57	plugins/cc-cmds/orchestrator/gate.sh	gate_halt_confirm_fields	65
+attr	U57	plugins/cc-cmds/orchestrator/gate.sh	gate_halt_confirm_fields	66
 attr	U57	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_defer_clock	50
 attr	U57	plugins/cc-cmds/orchestrator/gate.sh	gate_halt_answer_route	48
 attr	U57	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_wake_keys	45
@@ -2971,8 +2956,8 @@ attr	U57	(main)	main	15
 attr	U57	(unpaired)	awk	15
 attr	U57	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_confirm_due	15
 attr	U57	plugins/cc-cmds/orchestrator/gate.sh	gate_rows_eq_into	15
+attr	U57	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	14
 attr	U57	plugins/cc-cmds/orchestrator/gate.sh	gate_rows_field_eq	14
-attr	U57	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	13
 attr	U57	plugins/cc-cmds/orchestrator/liveness.sh	cc__failover_row	13
 attr	U57	plugins/cc-cmds/orchestrator/liveness.sh	cc__memo_capture	13
 attr	U57	plugins/cc-cmds/orchestrator/gate.sh	gate_confirm_eligible	12
@@ -3005,7 +2990,7 @@ attr	U57	plugins/cc-cmds/orchestrator/run.sh	log	5
 attr	U57	plugins/cc-cmds/orchestrator/gate.sh	gate_halt_auto_answer_current	4
 attr	U57	plugins/cc-cmds/orchestrator/gate.sh	gate_halt_record_returned	4
 attr	U57	plugins/cc-cmds/orchestrator/gate.sh	gate_reattach_last_row	4
-attr	U57	plugins/cc-cmds/orchestrator/liveness.sh	cc__halt_answer_state_of	4
+attr	U57	plugins/cc-cmds/orchestrator/liveness.sh	cc__halt_answer_row_state	4
 attr	U57	plugins/cc-cmds/orchestrator/liveness.sh	cc__halt_auto_next	4
 attr	U57	plugins/cc-cmds/orchestrator/liveness.sh	cc_halt_returned	4
 attr	U57	plugins/cc-cmds/orchestrator/liveness.sh	halt_option_lines	4
@@ -3030,11 +3015,11 @@ attr	U57	plugins/cc-cmds/orchestrator/run.sh	manifest_plan_memo_load	2
 attr	U57	plugins/cc-cmds/orchestrator/run.sh	manifest_snapshot_take	2
 attr	U57	plugins/cc-cmds/orchestrator/run.sh	rundir_inventory_judge	2
 attr	U57	tests/fixtures/measure-spawn-count/runs/relay/members.sh	chained	2
-attr	U57	(unpaired)	sed	1
 attr	U57	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_reap	1
 attr	U57	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_ci_segments	1
 attr	U57	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_confirm_names	1
 attr	U57	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_master_segments	1
+attr	U57	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_merge_segments	1
 attr	U57	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_recheck_segments	1
 attr	U57	plugins/cc-cmds/orchestrator/gate.sh	gate_wake_wait	1
 attr	U57	plugins/cc-cmds/orchestrator/liveness.sh	cc_relay_wait_stages	1
@@ -3134,20 +3119,20 @@ summary	U15	A	상한=35 트리=5c47d3e6(슬라이스C, master 860c74be 와 합�
 summary	U16	A·B	상한=109 트리=85ad455e(슬라이스C, master 4b3add03 와 합침) 호스트=개발(Darwin bash 3.2.57) 반복=109,109,109 런4=109 빠짐=없음 이전=102(트리 5c47d3e6, master 의 run.sh 에 더해진 대상별 적용 매니페스트 검사 apply_rows_of·apply_manifest_form_check·apply_code_row_check·apply_code_rows_check·apply_alias_lines 가 게이트 호출 하나에 7 을 더한다) 사유=스테이지 호출의 게이트는 매니페스트 하나의 자기 런만 읽고, 세션 인덱스는 grep 한 번과 덧붙임만 한다. 스테이지가 아닌 호출의 attention 주기(600초)는 모든 런의 기록을 돌지만 이 측정(u8-caller=stage)과 쌍둥이 범위 밖이다	구조상
 summary	U17	C	상한=53 트리=5c47d3e6(슬라이스C, master 860c74be 와 합침) 호스트=개발(Darwin bash 3.2.57) 반복=53,53,53 런4=53(더한 런 셋의 watch.heartbeat 를 런 루트에 함께 둠, 하트비트는 ls 한 번으로 모아 셸 안에서 센다) 빠짐=없음	성립
 summary	U18	A·B	상한(U18-U16)=45 트리=85ad455e(슬라이스C, master 4b3add03 와 합침) 호스트=개발(Darwin bash 3.2.57) 반복=154,154,154(U16 109,109,109) 런4=154(U16 109) 빠짐=없음 이전=147(U16 102, U16 과 같은 까닭으로 7 이 늘고 상한 45 는 그대로다) 사유=스테이지 호출의 게이트는 매니페스트 하나의 자기 런만 읽고, 세션 인덱스는 grep 한 번과 덧붙임만 한다. 스테이지가 아닌 호출의 attention 주기(600초)는 모든 런의 기록을 돌지만 이 측정(u8-caller=stage)과 쌍둥이 범위 밖이다	구조상
-summary	U19	A·B	상한=193 트리=10140818+호스트 큐 배치 규칙 호스트=개발(Darwin bash 3.2.57) 반복=186,186,186 런4=186 빠짐=없음 호출자=교대(스펙이 CC_PIPELINE_STAGE_ID 를 비움) 상한 출처=이 트리에서 잰 186 에, 리스를 쥔 지 10초가 지나 반납할 때만 남는 소요 시간 기록의 7 을 더한 값. 10초 기준을 0 으로 바꾼 사본에서 193 을 쟀다. 이전 값은 귀속·기준·상한 모두 197(10초 기준이 없던 엔진에서 잰 값), 10140818 을 다시 잰 값 189 늘어난 몫=4(배치 규칙이 acquire 마다 부르는 spot.sh ready: hq_spot_ready 1, spot.sh 의 (main) 3. acquire 는 spot.sh class 를 부르지 않아 그 몫은 없음) 줄어든 몫=7(mktemp 와 mv 를 신호를 막은 서브셸에서 exec 로 돌리면서 바뀐 hq_put·hq_rm·짝 없는 mv 의 6, hq_ticket_put 1) 리스 몫=73(이 트리의 attr U19 행: hostq.sh 의 hq_* 함수 60, gate.sh 의 gate_clause_exec_acquire 3·gate_clause_exec_release 1, spot.sh ready 의 (main) 3, 리스가 들어오며 짝 없는 행에 더해진 hq_rm·hq_store_init·hq_lock 본문의 mkdir 4·rm 2. 짝 없는 bash 1 과 gate_hostq_prefix 1 은 넣지 않음) 목표=118+73=191 이하(186 은 목표 안) 사유=게이트는 매니페스트 하나의 자기 런만 읽고, 세션 인덱스는 grep 한 번과 덧붙임만 한다. 교대 호출로 잰 런 4개 픽스처에서도 셈이 같다	구조상
+summary	U19	A·B	상한=181 트리=10a9e2a8(master b0308658 과 합침) 호스트=개발(Darwin bash 3.2.57) 반복=174,174 이전=상한 193, 실측 186(트리 10140818+호스트 큐 배치 규칙) 빠짐=없음 호출자=교대(스펙이 CC_PIPELINE_STAGE_ID 를 비움) 상한 출처=이 트리에서 잰 174 에, 리스를 쥔 지 10초가 지나 반납할 때만 남는 소요 시간 기록의 7 을 더한 값. 그 7 은 이전 트리에서 10초 기준을 0 으로 바꾼 사본으로 잰 값이고, 기록하는 함수 hq_dur_add 는 그 뒤로 바뀌지 않았다 줄어든 몫=12(hostq.sh 가 시각·설정·부하·입장 순서를 명령 치환 대신 셸 변수로 넘긴다) 사유=게이트는 매니페스트 하나의 자기 런만 읽고, 세션 인덱스는 grep 한 번과 덧붙임만 한다. 교대 호출로 잰 런 4개 픽스처에서도 셈이 같다	구조상
 summary	U20	A·C	상한=3 트리=5c47d3e6(슬라이스C, master 860c74be 와 합침) 호스트=개발(Darwin bash 3.2.57) 반복=3,3,3 런4=3 빠짐=없음 이전=5(트리 6fc9f930+슬라이스A, 반복 5,5,5(54-49), 슬라이스C 의 rekick 대기 한 바퀴 줄임으로 2 작아짐) 사유=인자로 받은 런 id 하나를 세션 인덱스에서 grep 한 번으로 찾고 다른 런을 열지 않는다	구조상
 summary	U21	A·B	상한=3 트리=5c47d3e6(슬라이스C, master 860c74be 와 합침) 호스트=개발(Darwin bash 3.2.57) 반복=3,3,3 런4=3 빠짐=없음 호출자=교대(스펙이 CC_PIPELINE_STAGE_ID 를 비움) 사유=게이트는 매니페스트 하나의 자기 런만 읽고, 세션 인덱스는 grep 한 번과 덧붙임만 한다. 교대 호출로 잰 런 4개 픽스처에서도 셈이 같다	구조상
 summary	U22	A·B	상한=81 트리=5c47d3e6(슬라이스C, master 860c74be 와 합침) 호스트=개발(Darwin bash 3.2.57) 반복=81,81,81 런4=81 빠짐=없음 호출자=교대(스펙이 CC_PIPELINE_STAGE_ID 를 비움) 사유=게이트는 매니페스트 하나의 자기 런만 읽고, 세션 인덱스는 grep 한 번과 덧붙임만 한다. 교대 호출로 잰 런 4개 픽스처에서도 셈이 같다	구조상
-summary	U23	A	상한=30 트리=12a970bd(master 18f32ca4 와 합침) 호스트=개발(Darwin bash 3.2.57) 반복=30,30(둘씩 나란히 한 번, 하나씩 한 번) 이전=31(트리 0276f6fc+증가분 단위) 사유=호스트 큐의 기다림은 큐 디렉터리만 읽고 런을 찾지 않는다	제외
-summary	U24	A	상한=36 트리=12a970bd(master 18f32ca4 와 합침) 호스트=개발(Darwin bash 3.2.57) 반복=36,36(둘씩 나란히 한 번, 하나씩 한 번) 이전=37(트리 0276f6fc+증가분 단위) 사유=호스트 큐의 기다림은 큐 디렉터리만 읽고 런을 찾지 않는다	제외
-summary	U25	A	상한=41 트리=12a970bd(master 18f32ca4 와 합침) 호스트=개발(Darwin bash 3.2.57) 반복=41,41(둘씩 나란히 한 번, 하나씩 한 번) 이전=42(트리 0276f6fc+증가분 단위) 사유=호스트 큐의 기다림은 큐 디렉터리만 읽고 런을 찾지 않는다	제외
-summary	U26	A	상한=7 트리=0276f6fc+증가분 단위 호스트=개발(Darwin bash 3.2.57) 반복=7,7(셋씩 나란히 한 번, 하나씩 한 번) 사유=훅은 자기 스테이지의 로그만 읽고 다른 런을 찾지 않는다	제외
-summary	U27	A	상한=4 트리=0276f6fc+증가분 단위 호스트=개발(Darwin bash 3.2.57) 반복=4,4(셋씩 나란히 한 번, 하나씩 한 번) 사유=검사와 검사 사이의 1초는 런을 읽지 않는다	제외
-summary	U28	A	상한=114 트리=0276f6fc+증가분 단위 호스트=개발(Darwin bash 3.2.57) 반복=114,114(셋씩 나란히 한 번, 하나씩 한 번) 사유=베이스 검사는 끝나지 않은 런을 모아 읽는다. 런 수에 따른 셈은 런 하나인 U28 과 쉰인 U29 의 상한이 따로 잡는다	제외
-summary	U29	A	상한=555 트리=0276f6fc+증가분 단위 호스트=개발(Darwin bash 3.2.57) 반복=555,555(셋씩 나란히 한 번, 하나씩 한 번) 사유=베이스 검사는 끝나지 않은 런을 모아 읽는다. 런 수에 따른 셈은 런 하나인 U28 과 쉰인 U29 의 상한이 따로 잡는다	제외
-summary	U30	A	상한=192 트리=0276f6fc+증가분 단위 호스트=개발(Darwin bash 3.2.57) 반복=192,192(셋씩 나란히 한 번, 하나씩 한 번) 사유=베이스 검사는 끝나지 않은 런을 모아 읽는다. 런 수에 따른 셈은 런 하나인 U28 과 쉰인 U29 의 상한이 따로 잡는다	제외
-summary	U31	A	상한=166 트리=0276f6fc+증가분 단위 호스트=개발(Darwin bash 3.2.57) 반복=166,166(셋씩 나란히 한 번, 하나씩 한 번) 사유=베이스 검사는 끝나지 않은 런을 모아 읽는다. 런 수에 따른 셈은 런 하나인 U28 과 쉰인 U29 의 상한이 따로 잡는다	제외
-summary	U32	A	상한=206 트리=0276f6fc+증가분 단위 호스트=개발(Darwin bash 3.2.57) 반복=206,206(셋씩 나란히 한 번, 하나씩 한 번) 사유=베이스 검사는 끝나지 않은 런을 모아 읽는다. 런 수에 따른 셈은 런 하나인 U28 과 쉰인 U29 의 상한이 따로 잡는다	제외
+summary	U23	A	상한=0 트리=10a9e2a8(master b0308658 과 합침) 호스트=개발(Darwin bash 3.2.57) 반복=0,0 이전=30(트리 12a970bd) 줄어든 몫=30(락 없는 보기는 셸 안에서만 판정하고, 쉬는 동안은 아무도 쓰지 않는 파이프를 시간 제한을 두고 읽는다) 사유=호스트 큐의 기다림은 큐 디렉터리만 읽고 런을 찾지 않는다	제외
+summary	U24	A	상한=2 트리=10a9e2a8(master b0308658 과 합침) 호스트=개발(Darwin bash 3.2.57) 반복=1,1 이전=36(트리 12a970bd) 실측 1 은 부하를 읽는 sysctl 하나 사유=호스트 큐의 기다림은 큐 디렉터리만 읽고 런을 찾지 않는다	제외
+summary	U25	A	상한=4 트리=10a9e2a8(master b0308658 과 합침) 호스트=개발(Darwin bash 3.2.57) 반복=2,2 이전=41(트리 12a970bd) 실측 2 는 진행 줄의 부하를 읽는 sysctl 과 주인들을 한 번에 보는 ps 사유=호스트 큐의 기다림은 큐 디렉터리만 읽고 런을 찾지 않는다	제외
+summary	U26	A	상한=0 트리=10a9e2a8(master b0308658 과 합침) 호스트=개발(Darwin bash 3.2.57) 반복=0,0 이전=7(트리 0276f6fc+증가분 단위) 사유=훅은 자기 스테이지의 로그만 읽고 다른 런을 찾지 않는다	제외
+summary	U27	A	상한=28 트리=10a9e2a8(master b0308658 과 합침) 호스트=개발(Darwin bash 3.2.57) 반복=22,22 이전=28(트리 b0308658) 상한 출처=master 의 값 28 을 그대로 둔다 사유=한 바퀴는 볼 것이 없는 검사 한 번과 한 주기를 쉬는 sleep 하나다. 런 수에 따른 셈은 U28 과 U29 의 상한이 잡는다	제외
+summary	U28	A	상한=100 트리=10a9e2a8(master b0308658 과 합침) 호스트=개발(Darwin bash 3.2.57) 반복=100,100 이전=114(트리 0276f6fc+증가분 단위) 상한 출처=런 하나와 쉰에서 잰 값 중 큰 쪽 100 을 두 단위에 같이 둔다 줄어든 몫=미완 런의 매니페스트와 백로그를 awk 한 번으로 읽고, gh 의 답도 한 번에 읽는다 사유=베이스 검사는 끝나지 않은 런을 모아 읽는다. 런 수에 따른 셈은 런 하나인 U28 과 쉰인 U29 의 상한이 따로 잡는다	제외
+summary	U29	A	상한=100 트리=10a9e2a8(master b0308658 과 합침) 호스트=개발(Darwin bash 3.2.57) 반복=100,100 이전=555(트리 0276f6fc+증가분 단위) 상한 출처=런 하나와 쉰에서 잰 값 중 큰 쪽 100 을 두 단위에 같이 둔다 줄어든 몫=미완 런의 매니페스트와 백로그를 awk 한 번으로 읽고, gh 의 답도 한 번에 읽는다 사유=베이스 검사는 끝나지 않은 런을 모아 읽는다. 런 수에 따른 셈은 런 하나인 U28 과 쉰인 U29 의 상한이 따로 잡는다	제외
+summary	U30	A	상한=100 트리=10a9e2a8(master b0308658 과 합침) 호스트=개발(Darwin bash 3.2.57) 반복=100,100 이전=192(트리 0276f6fc+증가분 단위) 줄어든 몫=미완 런의 매니페스트와 백로그를 awk 한 번으로 읽고, gh 의 답도 한 번에 읽는다 사유=베이스 검사는 끝나지 않은 런을 모아 읽는다. 런 수에 따른 셈은 런 하나인 U28 과 쉰인 U29 의 상한이 따로 잡는다	제외
+summary	U31	A	상한=132 트리=10a9e2a8(master b0308658 과 합침) 호스트=개발(Darwin bash 3.2.57) 반복=132,132 이전=166(트리 0276f6fc+증가분 단위) 줄어든 몫=미완 런의 매니페스트와 백로그를 awk 한 번으로 읽고, gh 의 답도 한 번에 읽는다 사유=베이스 검사는 끝나지 않은 런을 모아 읽는다. 런 수에 따른 셈은 런 하나인 U28 과 쉰인 U29 의 상한이 따로 잡는다	제외
+summary	U32	A	상한=180 트리=10a9e2a8(master b0308658 과 합침) 호스트=개발(Darwin bash 3.2.57) 반복=180,180 이전=206(트리 0276f6fc+증가분 단위) 줄어든 몫=미완 런의 매니페스트와 백로그를 awk 한 번으로 읽고, gh 의 답도 한 번에 읽는다 사유=베이스 검사는 끝나지 않은 런을 모아 읽는다. 런 수에 따른 셈은 런 하나인 U28 과 쉰인 U29 의 상한이 따로 잡는다	제외
 summary	U33	A	상한=146 트리=12a970bd(master 18f32ca4 와 합침) 호스트=개발(Darwin bash 3.2.57) 반복=146,146(둘씩 나란히 한 번, 하나씩 한 번) 이전=145(트리 0276f6fc+증가분 단위) 늘어난 몫=1(CI 대기 시계 cc_ci_wait_clock 이 보류한 push 의 시간을 뺀다) 사유=릴레이는 매니페스트 하나의 자기 런만 읽는다	제외
 summary	U34	A	상한=237 트리=12a970bd(master 18f32ca4 와 합침) 호스트=개발(Darwin bash 3.2.57) 반복=237,237(둘씩 나란히 한 번, 하나씩 한 번) 이전=235(트리 0276f6fc+증가분 단위) 늘어난 몫=2(CI 대기 시계 cc_ci_wait_clock 이 보류한 push 의 시간을 뺀다) 사유=릴레이는 매니페스트 하나의 자기 런만 읽는다	제외
 summary	U35	A	상한=163 트리=12a970bd(master 18f32ca4 와 합침) 호스트=개발(Darwin bash 3.2.57) 반복=163,163(둘씩 나란히 한 번, 하나씩 한 번) 이전=162(트리 0276f6fc+증가분 단위) 늘어난 몫=1(CI 대기 시계 cc_ci_wait_clock 이 보류한 push 의 시간을 뺀다) 사유=릴레이는 매니페스트 하나의 자기 런만 읽는다	제외
@@ -3182,5 +3167,5 @@ summary	메모	-	PATH 대조: U8 을 맨 앞 /bin 강제 PATH 아래와 강제 �
 summary	메모	-	깨우기 FIFO 갈래 gate.sh wait 한 바퀴(U21-fifo, 상한 없음): 트리 f389ae69(슬라이스C) 에서 다시 잼, 트리 5c47d3e6(master 860c74be 와 합침) 에서 다시 재어도 3(55-52, fork 2 exec 1 self 0 bypass 0) —바퀴 경계를 date 대신 ps 스텁 기록으로 고쳤다(게이트 앞부분의 유실 디스패치 정산이 1번, 바퀴마다 시작의 스테이지 생존 판정이 1번씩). 4번째에서 3번째를 뺀 둘째 바퀴 전체는 3(55-52, fork 2 exec 1 self 0 bypass 0)이고, 7번째에서 6번째를 뺀 여섯째 바퀴도 3(67-64)이다. 슬라이스 A 트리의 값은 4(date 경계, 132-128)였고, FIFO 없는 갈래 U21 은 이 트리에서 3	3
 summary	메모	-	118m 단독 소요: test-gate --sections 118m 벽시계 844초(호스트 큐 대기 약 547초 포함, 개발 호스트), 판정 호스트 값은 macOS 레그가 낸다	844초
 summary	메모	-	기준선 pipeline 행의 gate.sh 는 슬라이스 A 트리와 슬라이스 B 트리 c6854456 의 661 이 아니라 그 트리를 master 6dc0d50e 와 합친 트리의 664 다(master 가 베이스 6fc9f930 뒤에 gate.sh 를 고쳐 자리 3개가 늘었고, 시험은 기준선 이하를 단언한다). 합친 트리의 118m 실행 셈과 런 수 쌍둥이는 이 상한으로 통과. 그 뒤 master 가 gate.sh 를 다시 고쳐, 슬라이스C 를 master 860c74be 와 합친 트리 5c47d3e6 의 기준선은 660 이다	660
-summary	메모	-	호스트 큐 대기 루프(측정 단위 밖, hostq.sh 는 고치지 않음, 트리 5c47d3e6): hq_lock 은 327행 시작 시각 읽기 뒤 328행 while 에서 돈다 — 잠금이 남에게 있는 한 바퀴는 mkdir 1, 경과 초의 date 명령 치환 2(fork·exec), sleep 0.2 의 1 로 4 이고, 보유자 토큰이 있으면 그 보유자 생존 확인이 더해진다. hq_wait 는 803행 while 에서 돈다 — 입장 못 한 한 바퀴는 hq_lock·hq_try_admit·hq_unlock 한 번씩, hq_now 명령 치환 한 번, sleep 1 이며, 그 함수들 안의 외부 명령은 U19 귀속의 hq_* 행이 대기 없는 입장 한 번 분을 적는다. U19 는 빈 큐에서 대기 없이 들어가므로 두 루프의 둘째 바퀴부터는 U19 상한 밖이다	-
+summary	메모	-	호스트 큐 대기 루프(트리 10a9e2a8, master b0308658 과 합침): hq_wait 는 2초마다 깨어나고 첫 회차만 락을 잡고 판정한다. 그 뒤의 한 바퀴는 락 없이 hq_look 으로 보고, 들어갈 수 있거나 저장소의 항목이 바뀌었을 때만 hq_lock·hq_try_admit·hq_unlock 을 부른다. 자리가 없는 바퀴는 0(U23), 부하에 막힌 바퀴는 부하를 읽는 1(U24), 1분이 지난 바퀴는 진행 줄의 부하와 주인 확인의 ps 로 2(U25)다. 쉬기는 파이프를 시간 제한을 두고 읽어 0 이고, 파이프를 만들 수 없거나 폴링 간격이 1초 미만이면 sleep 1 이 더해진다. hq_lock 은 잠금이 남에게 있는 한 바퀴에 mkdir 1, 보유자마다 생존 확인, 경과 초의 date, sleep 0.2 를 쓴다. 이 비용은 락을 다시 잡을 때만 든다. U19 는 빈 큐에서 대기 없이 들어가므로 두 루프의 둘째 바퀴부터는 U19 상한 밖이다	-
 summary	메모	-	스테이지가 아닌 호출의 attention 주기: 게이트를 교대·사람이 부를 때 600초마다 한 번 도는 attention 판정은 모든 런의 기록을 돈다. 측정의 호출자 조건은 U8·U11 이 스테이지(CC_PIPELINE_STAGE_ID=S1#1), U12·U19·U21·U22 가 스테이지가 아닌 호출(스펙이 CC_PIPELINE_STAGE_ID 를 비움)이다. 게이트를 부르는 단위의 스펙은 모두 CC_CMDS_ATTENTION=off 와 없는 디렉터리의 CC_CMDS_ATTENTION_ROOT 를 두므로, 스테이지가 아닌 호출의 단위에서도 그 판정은 측정과 런 수 쌍둥이 범위 밖이다	-

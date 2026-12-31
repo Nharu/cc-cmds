@@ -69,7 +69,11 @@ start() {  # start <input> [VAR=value...] — the hook in the background, once i
   hook "$@" >"$c/bg.out" 2>"$c/bg.err" & waiting=$!
   wait_until test -s "$c/tmp/cc-cmds-cache-keepalive/$SAFE/waiter"
 }
-looked() { [ -n "$(find "$c/tmp" -name '.chunk*' -size +0 2>/dev/null)" ]; }
+looked() {  # the half line was read: the hook looked at the log, and the log has not changed since
+  local m
+  m=$(find "$c/tmp" -name '.look.*.tmp' -size +0 2>/dev/null)
+  [ -n "$m" ] && [ "$c/run/log/$STAGE.json" -ot "$m" ]
+}
 finish() { wait "$waiting"; rc=$?; waiting=""; out=$(cat "$c/bg.out"); err=$(cat "$c/bg.err"); }
 say() { printf '%s\n' "$1" >> "$c/run/log/$STAGE.json"; }
 ends() { cut -f2,3 "$c/run/log/$STAGE.keepalive.tsv" 2>/dev/null | tr '\t\n' ': ' | sed 's/ $//'; }
@@ -112,7 +116,7 @@ case "$err" in *"handle it now"*"call no tool"*) ok "2 문면이 받은 결과�
 check "2 기록에 깨움 1 이 남는다" "$(ends)" "깨움:1"
 check "2 기록의 첫 칸은 UTC 시각이다" \
   "$(cut -f1 "$c/run/log/$STAGE.keepalive.tsv" | grep -c -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$')" "1"
-check "2 청크 파일이 남지 않는다" "$(find "$c/tmp" -name '.chunk*' | wc -l | tr -d ' ')" "0"
+check "2 청크·마커·파이프 파일이 남지 않는다" "$(find "$c/tmp" -name '.*.tmp' | wc -l | tr -d ' ')" "0"
 newcase; run "$(input '.background_tasks[0].type = "subagent"')"
 check "2 도는 subagent 작업이 있어도 2 로 끝난다" "$rc" "2"
 newcase; rm -rf "$c/run/log"; run "$(input)"
@@ -216,6 +220,36 @@ check "4 쓰는 중인 완료 줄로는 끝나지 않는다" "$(kill -0 "$waitin
 say "${line#"${line%??????}"}"
 finish
 check "4 나뉘어 쓰인 완료 줄도 다 쓰이면 읽는다" "$rc|$(ends)" "0|완료:0"
+
+# The log's time and the marker's may be equal and the line still be new: the
+# marker is set to a time of its own here, and the log to the same one. The hook
+# waits meanwhile, so the marker is not written again in between.
+newcase; start "$(input)" CC_CMDS_CACHE_KEEPALIVE_PERIOD_SECS=600 CC_CMDS_CACHE_KEEPALIVE_POLL_SECS=2
+wait_until looked
+marker=$(find "$c/tmp" -name '.look.*.tmp')
+say "$(notice t1)"
+touch -t 203001010000.00 "$c/run/log/$STAGE.json" "$marker"
+finish
+check "4 마커와 같은 시각에 쓰인 완료 줄도 읽는다" "$rc|$(ends)" "0|완료:0"
+newcase; start "$(input)" CC_CMDS_CACHE_KEEPALIVE_PERIOD_SECS=600 CC_CMDS_CACHE_KEEPALIVE_POLL_SECS=2
+wait_until looked
+rm -f "$(find "$c/tmp" -name '.look.*.tmp')"; say "$(notice t1)"; touch -t 200001010000.00 "$c/run/log/$STAGE.json"
+finish
+check "4 마커가 없으면 로그를 읽는다" "$rc|$(ends)" "0|완료:0"
+
+# The pause: `sleep` and `mkfifo` are stubs on PATH that note each call.
+stubs() {  # stubs <exit of mkfifo, or `real`>
+  mkdir -p "$c/bin"
+  printf '#!/bin/sh\necho sleep >> "%s/calls"\nexec /bin/sleep "$@"\n' "$c" > "$c/bin/sleep"
+  if [ "$1" != real ]; then printf '#!/bin/sh\nexit %s\n' "$1" > "$c/bin/mkfifo"; chmod +x "$c/bin/mkfifo"; fi
+  chmod +x "$c/bin/sleep"; : > "$c/calls"
+}
+newcase; stubs real
+run "$(input)" CC_CMDS_NOTIFY_PATH_DISABLE_PREPEND=1 PATH="$c/bin:$PATH" CC_CMDS_CACHE_KEEPALIVE_PERIOD_SECS=2
+check "4 멈춤은 sleep 을 띄우지 않는다" "$rc|$(ends)|$(cat "$c/calls")" "2|깨움:1|"
+newcase; stubs 1
+run "$(input)" CC_CMDS_NOTIFY_PATH_DISABLE_PREPEND=1 PATH="$c/bin:$PATH" CC_CMDS_CACHE_KEEPALIVE_PERIOD_SECS=2
+check "4 파이프를 만들 수 없으면 sleep 으로 멈추고 결과는 같다" "$rc|$(ends)|$(sort -u "$c/calls")" "2|깨움:1|sleep"
 
 # --- 5 one waiter per session ---------------------------------------------------
 newcase

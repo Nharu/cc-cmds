@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # check.sh <fleet.sh> <runs> <check runs> <green|red> <pairs> — one base-branch
-# check of the fleet observer, between two pauses of one second.
+# check of the fleet observer, between two pauses of three seconds. The check
+# itself pauses one second at a time while it waits for a read of the remote, so
+# the pauses that bound it have a length no code of the check uses.
 #
 # The backlog holds <runs> dispatched records, each with a manifest of its own,
 # all of the pair `t/front main`; with <pairs> 2 one more names `t/front dev`.
@@ -67,9 +69,10 @@ fi
 . "$engine" master-watch - "$$" none
 trap - EXIT TERM INT
 
-# A read of the remote is polled until its process is gone, and how often is
-# the host's speed. Each read is polled once here: the first look at a pid says
-# it is there, the next waits until it is gone.
+# The wait for a read of the remote ends at the reader's notice, and looks at its
+# process again when a second passes or there is no pipe: how often is the host's
+# speed. Each read is looked at once here: the first look at a pid says it is
+# there, the next waits until it is gone.
 fx_pid=
 cc_pid_exists() {
   case " ${FUNCNAME[*]} " in
@@ -82,11 +85,11 @@ cc_pid_exists() {
   kill -0 "$1" 2>/dev/null
 }
 
-sleep 1
+sleep 3
 ( fleet_master_stage ) &
 wait "$!"
 for ((i = 1; i <= pairs; i++)); do
   [ "$i" = 1 ] && base=main || base=dev
   case "$(< "$pace/master/t__front__$base.json")" in *2026-01-01T00:00:00Z*) : > "$here/not-read" ;; esac
 done
-sleep 1
+sleep 3
