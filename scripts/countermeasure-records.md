@@ -139,6 +139,19 @@
 **상태**: 세션에 로드됨
 **판정**: 미판정
 
+### 이름으로 종료하는 명령 훅
+**종류**: 훅
+**위치**: `plugins/cc-cmds/hooks/process-kill-pretool.sh`
+**막을 사례**: `scripts/test-process-kill-pretool-hook.sh#denied "1 사고 명령은 거부된다"` — 옵션을 패턴 뒤에 둔 `pkill` 이 macOS 에서 사용자의 프로세스 대부분을 종료한 경우를 거부하고 순서를 고친 명령을 안내한다. 이름으로 종료하는 명령에 다른 Claude 세션, 무인 런, 다른 세션의 프로세스, launchd 에이전트가 함께 걸리는 경우도 거부한다
+**이웃 사례**: `scripts/test-process-kill-pretool-hook.sh#quiet "2 자기 세션의 서버만 걸리면 통과한다"` — 자기 세션의 프로세스나 주인을 알 수 없는 프로세스만 걸리는 명령, pid 를 직접 적은 `kill`, `pgrep` 만 있는 명령에는 아무것도 내지 않는다
+**우회 경로**: 스크립트 파일 안의 명령, `ssh`·`adb`·`docker exec` 로 보내는 명령, `xargs pkill`, `find -exec`, `eval`, `trap` 문자열, `ps | grep | awk | xargs kill`, `lsof -t | xargs kill` 은 걸리지 않는다; 조회와 실행 사이에 생긴 프로세스는 판정에 들어가지 않는다; `jq`·`pgrep` 이 없거나 조회가 실패하거나 명령을 나눌 수 없으면 통과한다(어긋난 옵션 순서는 조회가 실패해도 거부한다); 주인을 알 수 없는 프로세스만 걸리면 통과한다; `/clear` 앞에 띄운 자기 프로세스는 다른 세션 것으로 읽혀 거부된다
+**오차단**: 미측정
+**재시도**: 미측정
+**사람 개입**: 미측정
+**유지 보수**: 미측정
+**상태**: 세션에 로드됨
+**판정**: 미판정
+
 ## 대책 아닌 감지 파일
 
 - `plugins/cc-cmds/hooks/active-notify-pretool.sh` — 알림 헬퍼의 디스패처 호출을 스스로 승인할 뿐 어떤 행위도 막지 않는다

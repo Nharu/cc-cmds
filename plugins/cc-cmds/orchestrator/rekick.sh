@@ -344,6 +344,7 @@
 # bytes), which print nothing else.
 #
 #   detect         판정  재킥오프|대기|새 런|없음|진행 중|끝남 대기|완료|지정 불가  [<id>  [<base>]]
+#                  판정  후속 있음  <id>  <이어진 마지막 런>
 #                  판정  후보  <n>
 #                  남은 프로세스  스테이지|감독자|적용|교대|중계|대기 스테이지  <세그먼트|개수|->
 #                  후보  <id>  최신|-  살아 있음|대기|끝남|완료|무효화|판정불가  <대기 원인|->  <킥오프 일시>  <의도 첫 줄>
@@ -781,21 +782,28 @@ rk_visual_notice() {
 }
 
 # rk_approval_carry_notice — one `고지` line per approval a person gave in the
-# previous run that the new run cannot bring in, with the gate's reason
-# (`gate_chain_approval_source`). An approval that comes over is not named, and
+# previous run, or in a run behind it, that the new run cannot bring in, with
+# the gate's reason (`gate_chain_approval_lineage`), and one per class whose
+# search stopped at a link that does not hold. An approval that comes over is
+# not named, and
 # a gate child that could not answer prints nothing: the re-kickoff goes on
 # either way, and the new run's gate judges again.
 rk_approval_carry_notice() {
-  local key out res cls rec why
+  local key out res cls rec why from _
   key=$(manifest_field '요소' '설계 문서')
   case "$key" in ''|'(없음)') return 0 ;; esac
   out=$(rk_gate approval-source "$MANIFEST" "$RK_PREV" "$RK_PRD" "$RK_PL" "$RK_PG" "$RK_TMP/approval.err" \
         "$RK_PREV" "$(rk_doc_path "$key")" -)
-  while IFS="$TAB" read -r res cls rec why; do
+  while IFS="$TAB" read -r res cls rec why from _; do
     [ "$res" = '못 들임' ] || continue
+    case "$rec:$why" in
+      '-:계보 '*)
+        printf '고지\t이전 런 %s 앞의 계보를 따라가지 못해 %s 승인을 더 찾지 않았습니다 — %s\n' "$from" "$cls" "$why"
+        continue ;;
+    esac
     rec=${rec##*/}
     if [ "$rec" = "-" ]; then rec=''; else rec="($rec)"; fi
-    printf '고지\t이전 런 %s 의 %s 승인%s은 새 런으로 이어받지 못합니다 — %s\n' "$RK_PREV" "$cls" "$rec" "$why"
+    printf '고지\t이전 런 %s 의 %s 승인%s은 새 런으로 이어받지 못합니다 — %s\n' "$from" "$cls" "$rec" "$why"
   done <<EOF
 $out
 EOF
@@ -914,7 +922,14 @@ EOF
 #                                     아님 — `gate_segment_dep_park_unmet`:
 #                                     the keys when the segment's last
 #                                     `blocked` row is a dependency park
-#   target-of <seg>                   <target alias> | 미상 —
+#   cone-dep-park <seg>               <predecessor keys, space-joined> | 아님 |
+#                                     미상 — `gate_segment_cone_dep_park_unmet`:
+#                                     the keys when the segment's own cone row
+#                                     of a router run names the predecessors it
+#                                     waits on in `미완 선행`; 미상 when the gate
+#                                     could not tell, a segment only a
+#                                     predecessor's cone holds included
+#   target-of <seg>                  <target alias> | 미상 —
 #                                     `gate_segment_target_alias`
 #   settle-answers                    per clause whose last `종료 절` row is
 #                                     `불가능`, one line
@@ -932,11 +947,13 @@ EOF
 #                                     keyed on no declared clause. A digest
 #                                     that is not 64 hex is `-`
 #   approval-source <run id> <doc> <step id|->
-#                                     per class of approval a person gave in that
-#                                     run, one line — 들임<TAB><부류><TAB>
-#                                     <출처 기록><TAB><출처 줄> or 못 들임<TAB>
-#                                     <부류><TAB><출처 기록|-><TAB><까닭>, the
-#                                     gate's `gate_chain_approval_source`;
+#                                     per approval a person gave in that run or
+#                                     a run behind it, one line of seven cells —
+#                                     들임|못 들임<TAB><부류><TAB><출처 기록|->
+#                                     <TAB><출처 줄 or 까닭><TAB><출처 런><TAB>
+#                                     <화면 목록|-><TAB><경유 기록|->, the gate's
+#                                     `gate_chain_approval_lineage` with no hash
+#                                     to hold that run itself to;
 #                                     nothing when there is none, and 판정불가
 #                                     when any line is not of that shape. The
 #                                     manifest is that run's own, never the
@@ -1041,6 +1058,9 @@ ROWS
       dep-park)
         v=$(gate_segment_dep_park_unmet "$a1" 2>"$err") || rc=$?
         case "$rc" in 0) printf "%s" "$v" ;; 1) printf "아님" ;; *) printf "미상" ;; esac ;;
+      cone-dep-park)
+        v=$(gate_segment_cone_dep_park_unmet "$a1" 2>"$err") || rc=$?
+        case "$rc" in 0) printf "%s" "$v" ;; 1) printf "아님" ;; *) printf "미상" ;; esac ;;
       target-of)
         v=$(gate_segment_target_alias "$a1" 2>"$err")
         if [ -n "$v" ]; then printf "%s" "$v"; else printf "미상"; fi ;;
@@ -1061,7 +1081,7 @@ ROWS
         done ;;
       approval-source)
         printf "approval-source\n"
-        gate_chain_approval_source "$a1" "$a2" "$a3" 2>"$err" ;;
+        gate_chain_approval_lineage "$a1" - - "$a2" "$a3" 2>"$err" ;;
     esac
   ' _ "$g" "$@" 2>/dev/null)
   case "$mode" in
@@ -1142,7 +1162,7 @@ EOF
           esac ;;
         *) out='판정불가' ;;
       esac ;;
-    dep-park)
+    dep-park|cone-dep-park)
       # `아님`, or the unmet predecessors' keys joined by single spaces.
       case "$out" in
         아님) ;;
@@ -1183,21 +1203,18 @@ EOF
         *) out='판정불가' ;;
       esac ;;
     approval-source)
-      # As above: the header, then lines of four cells whose first is one of
-      # the two results, or the whole answer is refused.
+      # As above: the header, then lines of seven cells, none empty, whose first
+      # is one of the two results, or the whole answer is refused.
       case "$out" in
         approval-source) out='' ;;
         approval-source$'\n'*)
           out=${out#approval-source$'\n'}; sa_bad=''
           while IFS= read -r sa_l; do
             x=${sa_l//"$TAB"/}
-            [ $((${#sa_l} - ${#x})) -eq 3 ] || { sa_bad=1; break; }
+            [ $((${#sa_l} - ${#x})) -eq 6 ] || { sa_bad=1; break; }
             case "$x" in *[[:cntrl:]]*) sa_bad=1; break ;; esac
-            IFS="$TAB" read -r a b c d <<EOF
-$sa_l
-EOF
-            [ -n "$b" ] && [ -n "$c" ] && [ -n "$d" ] || { sa_bad=1; break; }
-            case "$a" in 들임|'못 들임') ;; *) sa_bad=1; break ;; esac
+            case "$TAB$sa_l$TAB" in *"$TAB$TAB"*) sa_bad=1; break ;; esac
+            case "$sa_l" in 들임"$TAB"*|'못 들임'"$TAB"*) ;; *) sa_bad=1; break ;; esac
           done <<EOF
 $out
 EOF
@@ -2330,6 +2347,32 @@ EOF
   rk_detect_judge "$rekick_word"
 }
 
+# rk_detect_followup — ends the program with `후속 있음` when a follow-up of
+# RK_PREV has already started, naming the last run of that line: the last write
+# of a re-kickoff refuses a second one, so the person is told before anything is
+# asked. The sibling successor.sh reads it (`followup`, which writes nothing). A
+# call that fails, or an answer of another shape, says nothing and the judgment
+# goes on.
+rk_detect_followup() {
+  local out next last sid="${CLAUDE_CODE_SESSION_ID:-}" idx tail=''
+  out=$(bash "$RK_DIR/successor.sh" followup --source "$RK_PREV" --base "$RK_BASE" < /dev/null 2>/dev/null) || return 0
+  [ -n "$out" ] || return 0
+  next=${out%%"$TAB"*}; last=${out#*"$TAB"}
+  [ "$out" = "$next$TAB$last" ] && rk_id_ok "$next" && rk_id_ok "$last" || return 0
+  idx="${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/session/$sid"
+  if [ -z "$sid" ] || ! grep -qxF -- "$last" "$idx" 2>/dev/null; then
+    tail='. 그 런을 연 세션에서 부르세요'
+  fi
+  printf '판정\t후속 있음\t%s\t%s\n' "$RK_PREV" "$last"
+  if [ "$next" = "$last" ]; then
+    printf '고지\t런 %s 의 후속 %s 가 이미 기동됐습니다. 「다시 %s」 으로 부르세요%s\n' "$RK_PREV" "$next" "$last" "$tail"
+  else
+    printf '고지\t런 %s 의 후속 %s 가 이미 기동됐고 마지막으로 이어진 런은 %s 입니다. 「다시 %s」 으로 부르세요%s\n' \
+      "$RK_PREV" "$next" "$last" "$last" "$tail"
+  fi
+  exit 0
+}
+
 # rk_detect_judge <rekick word 0|1> — the eligibility of the run RK_PREV,
 # RK_BASE and MANIFEST name, once one run is decided; every branch ends the
 # program.
@@ -2342,6 +2385,7 @@ rk_detect_judge() {
   # resumed.
   if [ -n "$RK_PRD" ] && [ -s "$RK_PRD/done" ] && rk_await_live; then rk_detect_ended_wait; fi
   if rk_is_live; then rk_detect_open running; fi
+  rk_detect_followup
 
   # A run that met every termination clause is done, unless a segment it left
   # unmerged still has the open pull request its ledger recorded: that segment
@@ -3309,6 +3353,27 @@ rk_continue_settle_records() {
   awk -F '\t' '$2 == "불가능으로 정산하고 이어 가기" && $3 != "-" { printf "%s\t%s\n", $3, $4 }' <<<"$1"
 }
 
+# rk_dep_preds <key> <err file> — the predecessor keys a parked segment's
+# dependency park waits on (space-joined), `아님` when its park is its own, or
+# `미상`. The driver's dependency park (`dep-park`) is asked first and answers
+# when it is not `아님`. A `세그먼트 park` answer inside the segment's last park
+# stretch is a cause of its own, so it gives `아님` before a router run's cone
+# rows are read (`cone-dep-park`): a predecessor's cone may hold a segment whose
+# park has nothing to do with it. The cone reading itself gives `아님` for every
+# other answer by a person that may have parked the segment — to a question on
+# it, an act's approval included, or to its halt (`보류`, `파킹`, `런 밖에서
+# 처리`, a `외부-보류` route) — by the same gate judgment the segment and cone
+# rows are refused on, and for an act-scope `blocked` row that names the
+# segment. It gives `미상` for a segment only a predecessor's cone holds, with
+# no cone row of its own.
+rk_dep_preds() {
+  local v
+  v=$(rk_gate dep-park "$MANIFEST" "$RK_PREV" "$RK_PRD" "$RK_PL" "$RK_PG" "$2" "$1")
+  if [ "$v" != "아님" ]; then printf '%s' "$v"; return 0; fi
+  if [ -n "$(rk_park_answer_records "$1")" ]; then printf '아님'; return 0; fi
+  rk_gate cone-dep-park "$MANIFEST" "$RK_PREV" "$RK_PRD" "$RK_PL" "$RK_PG" "$2" "$1"
+}
+
 # rk_cause_records <settle-answers output> — the causes a `종료 부류=이어감`
 # run stopped on, one `<종류><TAB><값><TAB><다이제스트|->` line each, each value
 # once. The digest is the sha256 a record had when the person answered it; `-`
@@ -3326,8 +3391,12 @@ rk_continue_settle_records() {
 #                            dependency park from another, asked of a person.
 # A parked segment is one whose last `segment` row is `park`. Its cause is the
 # record its person's `세그먼트 park` answer names (`rk_park_answer_records`);
-# a dependency park (the gate's `dep-park`) has none of its own and stands for
-# its predecessors', which are parked segments counted themselves. With no
+# a dependency park (`rk_dep_preds`) has none of its own and stands for its
+# predecessors', which are parked segments counted themselves. A park a
+# person's answer may have caused is never one. A dependency
+# park is the driver's (`dep-park`), or a router run's (`cone-dep-park`): the
+# segment's own cone names the parked predecessor in `미완 선행`. One a
+# predecessor's cone holds without such a row is `미상`. With no
 # parked segment, the causes are the evidence-request records of the clauses
 # a person last answered `불가능으로 정산하고 이어 가기`; with one, those
 # records are not causes. Nothing printed means the ledger shows no cause, and
@@ -3350,7 +3419,7 @@ EOF
     return 0
   fi
   for key in $parked; do
-    dp=$(rk_gate dep-park "$MANIFEST" "$RK_PREV" "$RK_PRD" "$RK_PL" "$RK_PG" "$err" "$key")
+    dp=$(rk_dep_preds "$key" "$err")
     case "$dp" in
       아님)
         got=$(rk_park_answer_records "$key")
@@ -3380,7 +3449,7 @@ EOF
             case "$seen" in *" $d "*) continue ;; esac
             seen="$seen$d "
             if [ "$(rk_seg_last_state "$d")" != "park" ]; then nonpark=1; continue; fi
-            r=$(rk_gate dep-park "$MANIFEST" "$RK_PREV" "$RK_PRD" "$RK_PL" "$RK_PG" "$err" "$d")
+            r=$(rk_dep_preds "$d" "$err")
             case "$r" in
               아님|미상) given=1 ;;
               *) q="$q $r" ;;

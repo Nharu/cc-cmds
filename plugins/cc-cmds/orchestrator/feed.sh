@@ -560,6 +560,15 @@ project_into() {
       row_field_into c "$row" '층'
       printf -v "$1" '대상 추가 %s · 슬러그 %s · 층 %s' "$a" "$b" "$c"
       ;;
+    '머지 차례')
+      # Only the alert. The line's own movement is history a reader of the ledger
+      # asks for, and most of it is another run's.
+      row_field_into a "$row" '행위'
+      [ "$a" = "알림" ] || return 0
+      row_field_into a "$row" '세그먼트'
+      row_field_into b "$row" '사유'; b=$(clip "$b" 160)
+      printf -v "$1" '머지 거절 지속 · 세그먼트 %s · 마지막 사유 %s' "$a" "$b"
+      ;;
     '자율 승인')
       row_field_into a "$row" 'kind'
       [ "$a" = "judgment" ] || return 0
