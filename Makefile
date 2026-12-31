@@ -623,7 +623,9 @@ ORCH_TESTS := \
 	scripts/test-stage-read-batch-hook.sh \
 	scripts/test-stage-cache-keepalive-hook.sh \
 	scripts/test-stage-foreground-wait-pretool-hook.sh \
+	scripts/test-process-kill-pretool-hook.sh \
 	scripts/test-liveness-agreement.sh \
+	scripts/test-merge-fresh.sh \
 	scripts/test-run-liveness.sh \
 	scripts/test-fleet-census.sh \
 	scripts/test-fleet-close.sh \
@@ -669,10 +671,13 @@ ORCH_TESTS := \
 DARWIN_TESTS := \
 	scripts/test-notify-title-oracle.sh \
 	scripts/test-suite-guard.sh \
-	scripts/test-notify-focus-ax.sh
+	scripts/test-notify-focus-ax.sh \
+	scripts/test-process-kill-pretool-hook.sh
 
 ALL_TESTS := $(NOTIFY_TESTS) $(LINT_TESTS) $(ORCH_TESTS) $(DARWIN_TESTS)
-TEST_GOALS := $(ALL_TESTS:%=run/%)
+# `sort` drops the repeat of a suite that is in two lists: make warns about a
+# target named twice in one rule.
+TEST_GOALS := $(sort $(ALL_TESTS:%=run/%))
 
 .PHONY: $(TEST_GOALS)
 
@@ -1074,6 +1079,11 @@ test-darwin: test-active-notify test-orchestrator \
 #                                 exit-code contract: a real Swift compile and
 #                                 a real binding of the AX and CGS symbols,
 #                                 neither of which ubuntu has.
+#   test-process-kill-pretool-hook.sh
+#                                 the real macOS `pgrep` reading options after
+#                                 the pattern as patterns, which is what the
+#                                 hook's refusal rests on, and the hook's word
+#                                 reading under bash 3.2.
 #   test-measure-spawn-resume.sh  the run count's kept rounds under bash 3.2, the
 #                                 bash every real run of them uses.
 #   test-gate.sh, section 18      the advisory-lock arm, which is darwin-only
