@@ -72,9 +72,11 @@ check() {
   if "$@"; then ok "$name"; else bad "$name"; fi
 }
 
-set_now() { echo "$1" > "$nowf"; }
+# Both are put in place whole: an engine in the background that reads the file
+# while it is empty takes the real clock or the real load instead.
+set_now() { echo "$1" > "$nowf.new" && mv -f "$nowf.new" "$nowf"; }
 now() { cat "$nowf"; }
-set_load() { echo "$1" > "$loadf"; }
+set_load() { echo "$1" > "$loadf.new" && mv -f "$loadf.new" "$loadf"; }
 
 # A fresh store, the default settings, the clock at 1000000 and a light load.
 fresh() {
@@ -2209,7 +2211,7 @@ mbin="$work/mbin"
 mkdir -p "$mbin"
 cat > "$mbin/npm" <<EOF
 #!/bin/sh
-echo \$((\$(cat "$nowf") + \${STUB_SECS:-2})) > "$nowf"
+echo \$((\$(cat "$nowf") + \${STUB_SECS:-2})) > "$nowf.npm" && mv -f "$nowf.npm" "$nowf"
 : > "$work/mbin.ran"
 exit "\${STUB_RC:-1}"
 EOF
@@ -3052,7 +3054,8 @@ sleep 0.5
 [[ "$(tickets) $(nlog run)" == "1 0" ]] && ok "spot: a linux run waits 29 seconds for room here" || bad "spot: a linux run waits 29 seconds for room here" "$(tickets) $(cat "$mk/log")"
 set_now 1000130
 wait_until gone "$bg"
-[[ "$(cat "$work/p30.out")" == remote && "$(lcols 4,5,12)" == "1000100 스팟 스팟-넘침" ]] \
+# The request time is less the real seconds the engine took to get there.
+[[ "$(cat "$work/p30.out")" == remote && "$(lcols 5,12)" == "스팟 스팟-넘침" ]] && in_range "$(scol 4)" 1000000 1000100 \
   && ok "spot: at 30 seconds it is sent" || bad "spot: at 30 seconds it is sent" "$(cat "$work/p30.err") $(starts)"
 drop "$h1"
 
@@ -3136,7 +3139,8 @@ h1=$holder
 set_load 9
 echo 'verdict 안돌았음 - 용량없음 "$id" -' > "$mk/run"
 pbg back --weight 2 --arrived 999000 -- echo mac
-back() { grep -qx 'reason=맥-복귀:용량없음' "$CC_HOSTQ_DIR"/tickets/a-* 2>/dev/null; }
+# The ticket is written before the spot record goes, so both are waited for.
+back() { grep -qx 'reason=맥-복귀:용량없음' "$CC_HOSTQ_DIR"/tickets/a-* 2>/dev/null && clean_spot; }
 wait_until back
 tk=$(cd "$CC_HOSTQ_DIR/tickets" && ls)
 id=$(sed -n 's/^id=//p' "$mk/ran")
