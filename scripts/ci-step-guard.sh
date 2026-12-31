@@ -3,7 +3,7 @@
 #
 #   run: |
 #     . scripts/ci-step-guard.sh
-#     make -j"$(sysctl -n hw.ncpu)" test-darwin-narrow
+#     make -j"$(sysctl -n hw.ncpu)" test-darwin-narrow-rest
 #
 # WHY A SOURCED LINE. The per-suite wrapper (scripts/suite-guard.sh) reaps what
 # a suite leaves when the suite ends. When make itself stalls, nothing after the

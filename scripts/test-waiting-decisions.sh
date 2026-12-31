@@ -159,6 +159,12 @@ halt 'L2#1.md' 'L2#1' 'Step 3 검사' "$OPTS2" '(없음) — 사람만 안다' '
 - 「갑」 — 추천 답: 하나
 둘째   단락입니다.'
 
+# park 된 세그먼트가 다시 돌아 거둬진 근거 요청 — 기록 파일은 남아 있어도 결정이 아니다.
+halt 'shift/clause-C1#1.md' 'clause-C1#1' '교대 정지 — 종료 절 근거' "$OPTS2" '' '' '-'
+row segment "id=S19 | 상태=park"
+row blocked "대상=cc | 스코프=cone | 원인=막힘 | 앵커 세그먼트=clause-C1 | 사유=교대 정지 — 종료 절 근거 | 중단 기록=$RD/halt/shift/clause-C1#1.md | 기록 다이제스트=abc | 자리=종료 절 근거 | 묶인 절=C1,C2 | park 세그먼트=S19"
+row segment "id=S19 | 상태=실행중"
+
 # --- 렌더 전용: 실행 전 파일 목록·sha256·수정 시각 -------------------------------------
 fileset() {
   find "$BASE/docs" "$RD" -type f 2>/dev/null | LC_ALL=C sort | while IFS= read -r f; do
@@ -186,6 +192,7 @@ want=$(printf '%s\n' A-act1 J-pers J-vis J-free B-b1 J-long 'S1#1.md' 'S2#1.md' 
 check "C4: 목록에 오른 결정 집합이 기대 집합과 같다" "$got" "$want"
 check "C4: 닫힌 승인은 목록에 없다" "$(has 'J-closed' "$OUT")" "0"
 check "C4: 답한 정지 기록은 목록에 없다" "$(has 'halt/S3#1.md' "$OUT")" "0"
+check "C4: 세그먼트가 재개돼 거둬진 근거 요청은 목록에 없다" "$(has 'clause-C1#1.md' "$OUT")" "0"
 check "C4: .answer.md 는 결정이 아니다" "$(has 'answer.md' "$OUT")" "0"
 
 # --- C4: 칸 -------------------------------------------------------------------------

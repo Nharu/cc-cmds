@@ -40,7 +40,9 @@ if ! command -v python3 >/dev/null 2>&1; then
   exit 0
 fi
 
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/cc-observer-test.XXXXXX")
+# Without a directory the suite stops here: `cd ""` stays where it is, and the
+# trap below would then remove the directory the suite was started from.
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/cc-observer-test.XXXXXX") || exit 1
 WORK=$(cd "$WORK" && pwd -P)
 S="$WORK/state"
 export XDG_STATE_HOME="$S"
@@ -608,6 +610,111 @@ PY
 )
 check "17 세대 사본에서 도는 관측기가 그 런에 사용 중 표지를 남긴다" \
   "$out" "plugin=예 plugin.g2=예 plugin.g02=아니오"
+
+# 18 — master 작업. 런이 몇이든 주기마다 한 런의 고정 사본에만 `master-once` 를
+# 시키고, 가장 오래전에 시킨 런부터 돌아가며 준다. 시각은 고정한 값을 넘겨 센다.
+MR="$WORK/master-root"; MRR="$MR/cc-cmds/run"; ROOTS="$ROOTS $MR"
+TM="$WORK/tree-m"; make_tree "$TM" 1.0.0
+cp "$ORCH/observer_master.py" "$TM/orchestrator/"
+cat > "$TM/orchestrator/fleet.sh" <<'SH'
+printf '%s %s\n' "$(basename "${0%/plugin/*}")" "$*" >> "$TEST_MASTER_LOG"
+[ ! -e "${0%/plugin/*}/fail" ] || exit 1
+exit 0
+case x in
+    master-once)  : ;;
+esac
+SH
+mkdir -p "$MR/cc-cmds/session"
+for r in ma mb mc mold; do mkdir -p "$MRR/$r/plugin"; cp -R "$TM" "$MRR/$r/plugin/cc-cmds"; done
+printf 'case x in master-watch) : ;; esac\n' > "$MRR/mold/plugin/cc-cmds/orchestrator/fleet.sh"
+export TEST_MASTER_LOG="$WORK/master-once.log"; : > "$TEST_MASTER_LOG"
+out=$(XDG_STATE_HOME="$MR" python3 - "$TM/orchestrator" "$MRR" <<'PY'
+import os, sys, time
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import observer
+import observer_master as m
+
+root, log = sys.argv[2], os.environ["TEST_MASTER_LOG"]
+rds = {n: os.path.join(root, n) for n in ("ma", "mb", "mc")}
+d = observer.Daemon()
+d.mods = {"master": m}
+for n, rd in rds.items():
+    r = observer.Run(rd)
+    r.jobs["master"] = observer.Job(["u-" + n])
+    d.runs[rd] = r
+ctx = observer.Ctx(d, "master")
+
+
+def asked():
+    with open(log) as f:
+        got = [" ".join(x.split()) for x in f]
+    open(log, "w").close()
+    return ",".join(got) or "-"
+
+
+def round_at(now):
+    return [m.tick(ctx, rd, False, now) for rd in rds.values()]
+
+
+t = time.time()
+due = round_at(t)
+print("first=%s" % asked())
+print("due=%s" % ",".join("%g" % (x - t) for x in due))
+round_at(t + m.INTERVAL_S - 1)
+print("early=%s" % asked())
+for i in (1, 2, 3):
+    round_at(t + i * m.INTERVAL_S)
+    print("round%d=%s" % (i, asked()))
+# The run whose turn it is fails: the next run is asked soon, not a period later.
+t += 4 * m.INTERVAL_S
+open(os.path.join(rds["mb"], "fail"), "w").close()
+due = round_at(t)
+print("failed=%s" % asked())
+print("retry=%g" % (min(due) - t))
+round_at(t + m.RETRY_S)
+print("next=%s" % asked())
+os.unlink(os.path.join(rds["mb"], "fail"))
+# A run that ended is let go, and the others are still asked.
+open(os.path.join(rds["ma"], "done"), "w").close()
+round_at(t + m.RETRY_S + m.INTERVAL_S)
+print("ended=%s" % asked())
+d.apply_drops()
+print("held=%s" % ",".join(n for n, rd in rds.items() if rd in d.runs and "master" in d.runs[rd].jobs))
+os.environ["FLEET_MASTER_INTERVAL_TEST_SECONDS"] = "500"
+print("longer=%d" % m._interval())
+os.environ["FLEET_MASTER_INTERVAL_TEST_SECONDS"] = "2"
+print("shorter=%d" % m._interval())
+print("interval=%d" % m.INTERVAL_S)
+print("pidfile=%s" % m.PID_FILE)
+PY
+)
+mv_of() { printf '%s\n' "$out" | sed -n "s/^$1=//p"; }
+check "18 런이 셋이어도 한 주기에 한 런만, 맡길 때의 레인으로 부른다" "$(mv_of first)" "ma master-once u-ma"
+check "18 부른 뒤 다음 볼 시각은 한 주기 뒤다" "$(mv_of due)" "120,120,120"
+check "18 한 주기가 차기 전에는 부르지 않는다" "$(mv_of early)" "-"
+check "18 다음 주기에는 가장 오래전에 부른 런을 부른다" "$(mv_of round1) $(mv_of round2) $(mv_of round3)" \
+  "mb master-once u-mb mc master-once u-mc ma master-once u-ma"
+check "18 실패하면 한 주기를 기다리지 않고 다음 런을 부른다" "$(mv_of failed):$(mv_of retry):$(mv_of next)" \
+  "mb master-once u-mb:10:mc master-once u-mc"
+check "18 끝난 런은 놓고 남은 런을 계속 부른다" "$(mv_of ended):$(mv_of held)" "mb master-once u-mb:mb,mc"
+check "18 시험용 주기 변수는 주기를 줄이기만 한다" "$(mv_of longer):$(mv_of shorter)" "120:2"
+fleet_const() { sed -n "s/^readonly $1=\([0-9]*\).*/\1/p" "$ORCH/fleet.sh"; }
+check "18 작업의 주기가 관측 자식의 주기와 같다" \
+  "$(fleet_const FLEET_MASTER_INTERVAL_SECONDS):$(fleet_const FLEET_MASTER_WATCH_TICK_SECONDS)" "$(mv_of interval):$(mv_of interval)"
+case "$(mv_of pidfile)" in
+  ''|*.pid) bad "18 pid 기록의 이름은 스테이지로 읽히는 .pid 로 끝나지 않는다" "$(mv_of pidfile)" ;;
+  *) ok "18 pid 기록의 이름은 스테이지로 읽히는 .pid 로 끝나지 않는다" ;;
+esac
+XDG_STATE_HOME="$MR" python3 "$TM/orchestrator/observer.py" adopt --run-dir "$MRR/mold" --job master -- u1 2>"$WORK/mold.err"
+check "18 고정 사본의 fleet.sh 가 master-once 를 모르는 런은 맡지 않고 까닭을 남긴다" \
+  "$?:$(grep -c '거절 — 런의 fleet.sh 에 master-once 가 없다' "$WORK/mold.err")" "2:1"
+check "18 맡지 않은 런 때문에 관측기를 띄우지 않는다" "$([ -e "$MR/cc-cmds/observer/record.json" ] && echo 있음 || echo 없음)" 없음
+XDG_STATE_HOME="$MR" python3 "$TM/orchestrator/observer.py" adopt --run-dir "$MRR/mc" --job master -- u1 2>/dev/null
+check "18 새 사본의 런은 맡는다" "$?" 0
+mc_asked() { grep -q '^mc master-once u1$' "$TEST_MASTER_LOG"; }
+if wait_until mc_asked; then ok "18 맡은 데몬이 그 런의 master-once 를 부른다"; else bad "18 맡은 데몬의 호출" "$(cat "$TEST_MASTER_LOG")"; fi
+XDG_STATE_HOME="$MR" python3 "$TM/orchestrator/observer.py" stop
 
 printf '\ntest-observer: %d passed, %d failed\n' "$passed" "$failed"
 [ "$failed" -eq 0 ]

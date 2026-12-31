@@ -33,6 +33,7 @@ Issue nothing when no clause leans on it, or when the record file cannot be read
 | `push원격불일치` | exit 11 on a push of the segment's branch whose remote disagrees with the worktree | never |
 | `도달 거부` | exit 11 on any other act of the segment the segment cannot do without; exit 11 on `act --kind ci-rerun` or `act --kind label-ack` — never a dispatch whose `11` left a `차단=파견 전` row | never |
 | `베이스 해소 한도` | the segment's base cannot be resolved within its bound | never |
+| `재합류 한도` | `다음` reads `재합류 한도`: merges from outside the merge line moved the base under the segment's checks three times, and the gate gave the turn back. Put its `머지 차례` rows reading `행위=재합류` and the last `베이스 판정` row in `관측`. The options are `재시도` and `세그먼트 park`, with no recommendation | never |
 | `워크트리 기록 없음` | 「Merging a segment and recording it」: no recorded worktree, or one the segment did not work in | allowed |
 | `종료 조건 11 판독 불가` | termination condition 11 with the merged tip unreadable, or with a covering review the gate cannot build (`review-line` exit 3). Refused with exit 3 and nothing written once a person's `세그먼트 park` answer and its `park` row stand — condition 11 no longer holds the segment, so go on to the rest of the end procedure | never; a person answers `세그먼트 park` |
 | `대상 훅 거절` | 「Pushing and opening a pull request」: the target's own Bash hook refuses an act the segment cannot do without, and the refusal is not one a commit, a remote read or another spelling moves | never |
@@ -64,6 +65,19 @@ gate.sh act --manifest <매니페스트> --kind shift-halt --target <alias> --se
 ```
 
 The gate makes the key `clause-<id>`, writes `"$CC_PIPELINE_RUN_DIR/halt/shift/clause-<id>#<n>.md"` with the options `근거 제출`, `불가능으로 정산` and `불가능으로 정산하고 이어 가기`, and a cone `blocked` row on that key alone, which holds no segment. It refuses with exit 3 a clause whose last `종료 절` row reads `충족`, `불가능` or `이관`, a clause whose `근거 시점` is `"종단 뒤"` (its refusal points at `act --kind clause -- id=<id> 상태=이관`), a second request on a clause whose earlier request still waits for its answer to be carried out, a clause whose `park 귀결` is not `null` (its refusal points at the `park 귀결 — 중단 답 줄 <n>` settling), and a clause a record's `park 귀결` row names while that record waits for its answer or a person's park answer naming it waits for the `상태=park` row; `절` at any other site, or a segment on this one, is exit 2. The element's `요청` names the open record, and 「Handing on a person's answer to a halt」 item 6 carries out its answer.
+
+**Ask about the clauses a parked segment leaves unmet in one request.** When a segment is parked without a merge — the run parked it, or a person's park answer carried no `귀결 절` for the clause — list every clause that park leaves unmet in one call, with one clause too:
+
+```
+gate.sh act --manifest <매니페스트> --kind shift-halt --target <alias> --segment - \
+  --cutpoint <token> --surface 읽기 --snapshot-digest <H> --site '종료 절 근거' \
+  -- '절=<절 id>,<절 id>' 'park 세그먼트=<세그먼트 id>' \
+     '질문=<그 세그먼트 없이 이 절들의 결과를 남길 수 있는가, 한 줄>' '관측=<park 의 까닭과 읽은 것>'
+```
+
+- **Which clauses.** Those whose `문면` asks for that segment's change, or for a stage or execution only that segment leads to. When you are unsure whether a clause leans on the segment, leave it out and ask about it alone, with no `park 세그먼트`. A clause two parked segments leave unmet goes into the request of the one the ledger parked first.
+- **What the gate does.** It keys the record `clause-<id>` on the first of the clauses in the manifest's order, whatever order you wrote, and puts every clause's id and `문면` in the record; the answer applies to all of them. It checks each clause as above, and one that fails refuses the whole call with exit 3 and nothing written, naming the clause: leave that clause out and call once more. It also refuses with exit 3 a segment that is merged or whose last `상태` is not `park`, and a list too long for one row — split that list into two calls. A list without `park 세그먼트`, an empty item or a clause named twice is exit 2.
+- **A segment that resumes withdraws the request.** Once a later `segment` row gives the segment a `상태` other than `park`, the clauses read `미정산` with `요청` empty, the seat no longer asks, and the gate refuses a late answer. Parking it again does not bring the request back: ask anew when the settling order comes to those clauses. A clause that another segment, still parked, also leaves unmet is asked about once more, in that segment's request.
 
 **A clause bound to `근거 실행=bash scripts/test-gate.sh --sections` lets the suite pick its own sections**, for that shape's execution only; any other shape in the same `근거 실행 목록` runs as bound. Do not run the selector yourself: take `<before>`, the full 40-hex first parent of the merge commit the clause judges (the last merge `clause-exec` checks out when the segment's tree is not fixed), and issue once `act --kind clause-exec --segment - … -- 절=<id> 분리=예 bash scripts/test-gate.sh --sections 선택=<before>`. The checked-out tree's selector picks the sections — all, in lanes, on `전량` or when it cannot judge. Settle `충족` with `근거=실행 A-…` when the row reads `종료 코드=0` and its output holds `test-gate: 선택기 판정 — 돌릴 절 없음` or a total line `test-gate: <n> passed, 0 failed` with `<n>` above 0; a `종료 코드=0` row holding neither does not match: take way 2 of `references/termination.md`.
 

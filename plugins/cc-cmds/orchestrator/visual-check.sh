@@ -50,6 +50,19 @@
 #                      there once and equal are the token-color and
 #                      token-space findings on its content lines dropped;
 #                      external-ref and ban item findings there stay.
+#         font-block   (only with --tokens) the screen's font block, found by
+#                      the token block's line rule with the opening line
+#                      `<style data-cc-fonts>`, against the fingerprint line
+#                      `/* cc-fonts sha256=<64 hex> */` that ends the tokens
+#                      file when fonts are carried: the sha256 of the bytes
+#                      between the two lines. Fingerprint and no block → a
+#                      finding on line 1; other content, or a block with no
+#                      fingerprint → one on the opening line; two or more
+#                      blocks → one on the second opening line.
+#       Every rule but token-block and asset-region reads the screen without
+#       its font bytes — an equal font block as empty lines, any other with the
+#       value after `base64,` dropped — and so does the text of a finding line.
+#       size and system --form read it the same way.
 #         asset-region an asset region of the screen that does not stand. An
 #                      expanded region runs from the raw line whose trimmed
 #                      text is `<!-- cc-asset:<id> 시작 sha256=<64 hex> -->`
@@ -99,6 +112,27 @@
 #       line of --lifts skips that id. The three header lines, prefixed `# `,
 #       state what the check cannot see, which ids were lifted and which
 #       tokens file the token block was compared with.
+#       An item is 표현 (a common look) or 결함 (something that breaks). An id
+#       of the shipped `visual-bans.seed` beside this script takes the seed's
+#       `[표현] `/`[결함] ` mark at the start of its description, any other id
+#       its own line's mark, and an unmarked one is 결함. With --bans and
+#       --lifts together, a `**의도 표현**: <id> — <이유> — 사람|저자 제안`
+#       line of --lifts skips a 표현 id the read list holds, and nothing else.
+#       When --lifts holds at least one line that starts with `**의도 표현**`,
+#       two more header lines follow: `# 의도 통과: <id>(<source>), … | 없음`
+#       and `# 의도 무시: <id>(결함), <id>(목록에 없음), <n>번 줄(꼴 오류), … |
+#       없음`; 판단 ids are reported there too, and an id that is also lifted
+#       is reported as lifted only. A seed id whose pattern in the read list is
+#       one the seed names on an `# 옛 패턴: <id> | <pattern>` line runs with
+#       the seed's current pattern.
+#       With --tokens, the fonts the design system chose are read from
+#       `fonts.json` in the tokens file's directory (`visual-fonts.py
+#       choices`); without --tokens or that file there are none. When there are
+#       any, a last header line `# 글꼴: <family>(<kind>), …` follows, and the
+#       `마크업` items `serif-display` and `mono-label` pass a declaration that
+#       names a chosen serif (monospace) family, the generic `serif`
+#       (`monospace`) after it included: a line is a finding only when it still
+#       matches with those names masked inside that declaration.
 #   size <screen file>
 #       Print the number of start tags (`<` followed by a letter) outside
 #       comments and script.
@@ -220,12 +254,12 @@
 #       Without --owner or --form, print the normalized digest of the repository's
 #       `system.md` — the sha256 of the file with every line that starts with
 #       `**아티팩트**: ` replaced by `**아티팩트**: (미발행)`, every line that
-#       starts with `**확인**: ` or `**계정 캔버스**: ` removed, and every
-#       other byte kept, the final newline or its absence included — or
-#       `(없음)` when there is no `system.md`. A file without an artifact,
-#       confirmation or account canvas line has the same normalized digest as
-#       its whole-file hash, and removing a confirmation or account canvas
-#       line leaves the bytes of the same file without it. This is the value a
+#       starts with `**확인**: `, `**계정 캔버스**: `, `**특징**: ` or
+#       `**의도 표현**: ` removed, and every other byte kept, the final newline
+#       or its absence included — or `(없음)` when there is no `system.md`. A
+#       file without an artifact line or any of those four has the same
+#       normalized digest as its whole-file hash, and removing one of the four
+#       leaves the bytes of the same file without it. This is the value a
 #       sidecar's `**디자인 시스템 sha256**` carries.
 #       With --owner, decide whether `system.md` is this document's. When
 #       `confirm` reads `사람 승인 — 문서 <this document>`, print
@@ -311,7 +345,8 @@
 #       that holds: `다시 묻기 — 기록에 기계 검사 조각 없음` (the record's
 #       `**관측 상세**` has no `기계 검사 sha256=` piece),
 #       `다시 묻기 — 승인이 받지 않는 발견 <rule id>, …` (an `external-ref`,
-#       `token-block`, `token-undefined` or `dc-skeleton` finding),
+#       `token-block`, `font-block`, `token-undefined` or `dc-skeleton`
+#       finding),
 #       `다시 묻기 — 기계 검사 결과가 다르다` (the scan output's sha256 is not
 #       the piece), else `승인 가능 — 기계 검사 결과가 기록과 같다`. Exit 0
 #       approvable, 1 ask again. Writes nothing outside its temporary
@@ -442,8 +477,10 @@
 #       system --owner: not this document's; system
 #       --form: `사이드카 없음` or `형식 어긋남 <screen file>`; stopped:
 #       the block cannot be read
-#   2 — usage error, an unreadable file, a malformed ban list or pattern, a
+#   2 — usage error, an unreadable file, a malformed ban list or pattern,
+#       --bans while the shipped `visual-bans.seed` cannot be read, a
 #       --tokens file that is missing or contains `</style` (any case), a
+#       `fonts.json` beside it that is there but cannot be read (scan), a
 #       screen that ends inside a comment, a tag, a template string or an
 #       unclosed <style>/<script>, or whose CSS or script block comment is
 #       still open at its </style>/</script> or closing attribute quote
@@ -535,8 +572,9 @@ REF_IMPORT="@import[[:space:]]+(\"[^\"]*\"|${SQ}[^${SQ}]*${SQ})"
 # macOS awk aborts with `illegal byte sequence` on a substr that cuts a
 # multi-byte character (Hangul in a string or comment) in half. A character's
 # bytes always land in one stream, so the streams stay valid text.
+# $3 is the screen name an error line shows when $1 is a font_view copy.
 split_streams() {
-  LC_ALL=C awk -v out="$2" -v file="$1" '
+  LC_ALL=C awk -v out="$2" -v file="${3:-$1}" '
     BEGIN { mode = "html"; hc = 0; cc = 0; jc = 0; intag = 0; q = ""; aeq = 0; aval = 0; sattr = 0; cq = ""; jq = ""; tk = 0; lost = "" }
     {
       line = $0; n = length(line); css = ""; mk = ""; js = ""; jline = 0; esc = 0; i = 1
@@ -684,11 +722,176 @@ split_streams() {
   ' "$1"
 }
 
+# font_view <screen file> <tokens file or -> <copy path> <found file> — set
+# FONT_VIEW to the file the other rules read: the screen itself when it holds
+# no font block, else a copy with the same line numbers and no font bytes. One
+# block whose content has the sha256 of the tokens file's fingerprint line (its
+# last line) leaves empty lines; otherwise only the value after `base64,` is
+# dropped, in every block. With a tokens file, the `font-block\t<line>` finding
+# the block draws, if any, is appended to the found file.
+font_view() {
+  local mark='' n o c second same=0
+  FONT_VIEW=$1
+  if [ "$2" != - ]; then
+    mark=$(LC_ALL=C awk '
+      { sub(/\r$/, "") }
+      $0 != "" { l = $0 }
+      END {
+        p = "/* cc-fonts sha256="; v = substr(l, length(p) + 1, 64)
+        if (l == p v " */" && length(v) == 64 && v ~ /^[0-9a-f]+$/) print v
+      }
+    ' "$2")
+  fi
+  : > "$3.body"
+  LC_ALL=C awk -v body="$3.body" '
+    { s = "" }
+    index($0, "<style data-cc-fonts>") || index($0, "</style>") { s = $0; gsub(/^[[:space:]]+|[[:space:]]+$/, "", s) }
+    !inb { if (s == "<style data-cc-fonts>") { inb = 1; at = FNR; bn = 0 }; next }
+    s == "</style>" {
+      inb = 0; k++
+      if (k == 1) { o = at; c = FNR; for (i = 1; i <= bn; i++) print b[i] > body }
+      else if (k == 2) second = at
+      next
+    }
+    k == 0 { b[++bn] = $0 }
+    END { print k + 0, o + 0, c + 0, second + 0 }
+  ' "$1" > "$3.marks"
+  read -r n o c second < "$3.marks"
+  if [ "$n" = 1 ] && [ -n "$mark" ] && [ "$(sha256_of "$3.body")" = "$mark" ]; then same=1; fi
+  if [ "$2" != - ]; then
+    if [ "$n" = 0 ]; then
+      [ -z "$mark" ] || printf 'font-block\t1\n' >> "$4"
+    elif [ "$n" != 1 ]; then
+      printf 'font-block\t%s\n' "$second" >> "$4"
+    elif [ "$same" = 0 ]; then
+      printf 'font-block\t%s\n' "$o" >> "$4"
+    fi
+  fi
+  [ "$n" != 0 ] || return 0
+  FONT_VIEW=$3
+  if [ "$same" = 1 ]; then
+    LC_ALL=C awk -v o="$o" -v c="$c" 'FNR > o + 0 && FNR < c + 0 { print ""; next } { print }' "$1" > "$3"
+    return 0
+  fi
+  # The closing lines are read first, so an opening line with none is no block.
+  LC_ALL=C awk '
+    { s = "" }
+    index($0, "<style data-cc-fonts>") || index($0, "</style>") { s = $0; gsub(/^[[:space:]]+|[[:space:]]+$/, "", s) }
+    NR == FNR {
+      if (!inb) { if (s == "<style data-cc-fonts>") { inb = 1; at = FNR } }
+      else if (s == "</style>") { inb = 0; end[at] = FNR }
+      next
+    }
+    FNR < stop {
+      out = ""; r = $0
+      while ((p = index(r, "base64,")) > 0) {
+        out = out substr(r, 1, p + 6); r = substr(r, p + 7)
+        if (match(r, /^[^)"\047[:space:]]+/)) r = substr(r, RLENGTH + 1)
+      }
+      print out r; next
+    }
+    { if (FNR in end) stop = end[FNR]; print }
+  ' "$1" "$1" > "$3"
+}
+
 # hits <rule> <stream file> <regex> [i] — append `<rule>\t<line>` per match.
 hits() {
   local opt=-nE
   [ "${4:-}" = i ] && opt=-niE
   { grep "$opt" -- "$3" "$2" || true; } | cut -d: -f1 | awk -v r="$1" '{print r "\t" $1}' >> "$FOUND"
+}
+
+# font_hits <rule> <stream file> <regex> <families file> <generic name> —
+# `hits` for a ban item on a kind of font the design system chose. In each
+# `font`/`font-family` declaration whose value holds a chosen family, that
+# family and the generic name are masked inside that value alone, and a line is
+# a match only when it matches both as it stands and masked. A family is masked
+# as a whole list item, so choosing `Georgia` masks no `Georgia Pro`.
+font_hits() {
+  { grep -nE -- "$3" "$2" || true; } | cut -d: -f1 > "$WORK/fhits"
+  [ -s "$WORK/fhits" ] || return 0
+  LC_ALL=C awk -v gen="$5" '
+    # The length of a declaration value at the start of v. It ends at `;`, `}`,
+    # `<`, `>`, the next declaration, or a quote that opens no family name (the
+    # one closing a style attribute).
+    function value_len(v,   i, n, c, j, t) {
+      n = length(v)
+      for (i = 1; i <= n; i++) {
+        c = substr(v, i, 1)
+        if (index(";}<>", c)) return i - 1
+        if (c == "f" && substr(v, i, 40) ~ /^font(-family)?[[:space:]]*:/) return i - 1
+        if (c == "\"" || c == "\047") {
+          j = index(substr(v, i + 1), c); t = substr(v, i + 1, j - 1)
+          if (!j || t ~ /[<>=;{}"\047]/ || (i > 1 && substr(v, i - 1, 1) !~ /[[:space:],(]/)) return i - 1
+          i += j
+        }
+      }
+      return n
+    }
+    function is_size(s) {
+      sub(/^.*[[:space:]]/, "", s)
+      return s ~ /^[.0-9]/ || s ~ /\)$/ || s ~ /^(xx?-small|small|medium|large|x?x?x-large|smaller|larger)$/
+    }
+    # 1 for a chosen family, 2 for the generic name, 0 for any other item; ms
+    # and ml hold the place of the name in the item.
+    function item(it, short,   s, e, c, p, low, nm, l) {
+      sub(/[[:space:]]*![[:space:]]*[Ii][Mm][Pp][Oo][Rr][Tt][Aa][Nn][Tt][[:space:]]*$/, "", it)
+      sub(/[[:space:])]+$/, "", it)
+      s = 1; while (substr(it, s, 1) ~ /[[:space:]]/) s++
+      e = length(it); c = substr(it, e, 1)
+      if (c == "\"" || c == "\047") {
+        for (p = e - 1; p >= s && substr(it, p, 1) != c; p--) ;
+        if (p < s || (p > s && !short)) return 0
+        ms = p + 1; ml = e - p - 1
+        return (tolower(substr(it, ms, ml)) in fam) ? 1 : 0
+      }
+      low = tolower(substr(it, s)); ms = s; ml = length(low)
+      if (low in fam) return 1
+      if (low == gen) return 2
+      if (!short) return 0
+      for (nm in all) {
+        l = length(nm)
+        if (length(low) > l + 1 && substr(low, length(low) - l) == " " nm && is_size(substr(low, 1, length(low) - l - 1))) {
+          ms = e - l + 1; ml = l
+          return (nm in fam) ? 1 : 2
+        }
+      }
+      return 0
+    }
+    function mask(v, short,   n, i, c, q, its, k, cls, at, len, any, out) {
+      n = length(v); k = 1; its[1] = ""; q = ""
+      for (i = 1; i <= n; i++) {
+        c = substr(v, i, 1)
+        if (q != "") { if (c == q) q = "" }
+        else if (c == "\"" || c == "\047") q = c
+        else if (c == ",") { its[++k] = ""; continue }
+        its[k] = its[k] c
+      }
+      for (i = 1; i <= k; i++) { cls[i] = item(its[i], short); at[i] = ms; len[i] = ml; if (cls[i] == 1) any = 1 }
+      if (!any) return v
+      out = ""
+      for (i = 1; i <= k; i++) {
+        if (cls[i]) its[i] = substr(its[i], 1, at[i] - 1) " " substr(its[i], at[i] + len[i])
+        out = out (i > 1 ? "," : "") its[i]
+      }
+      return out
+    }
+    FILENAME == ARGV[1] { fam[tolower($0)] = 1; all[tolower($0)] = 1; next }
+    FILENAME == ARGV[2] { want[$1] = 1; next }
+    FNR == 1 { all[gen] = 1 }
+    !(FNR in want) { print ""; next }
+    {
+      out = ""; r = $0
+      while (match(r, /font(-family)?[[:space:]]*:/)) {
+        short = substr(r, RSTART, 5) != "font-"
+        out = out substr(r, 1, RSTART + RLENGTH - 1); r = substr(r, RSTART + RLENGTH)
+        l = value_len(r); out = out mask(substr(r, 1, l), short); r = substr(r, l + 1)
+      }
+      print out r
+    }
+  ' "$4" "$WORK/fhits" "$2" > "$WORK/masked"
+  { grep -nE -- "$3" "$WORK/masked" || true; } | cut -d: -f1 \
+    | awk -v r="$1" 'NR == FNR { h[$1] = 1; next } $1 in h { print r "\t" $1 }' "$WORK/fhits" - >> "$FOUND"
 }
 
 ext_refs() {
@@ -851,10 +1054,31 @@ asset_regions() {
   done < "$WORK/marks"
 }
 
-# Parse a ban file into "<id>\t<kind>\t<pattern>" lines on stdout; exit 2 on a
-# malformed line or a pattern grep -E cannot read.
+# The shipped ban seed: which ids are 표현, and which patterns it replaced.
+BAN_SEED="$(dirname "${BASH_SOURCE[0]}")/visual-bans.seed"
+
+# seed_line <prefix> — the first line of the shipped seed that starts with
+# <prefix>, or nothing.
+seed_line() {
+  LC_ALL=C awk -v p="$1" 'index($0, p) == 1 { print; exit }' "$BAN_SEED"
+}
+
+# ban_nature <description> <has seed line: 1|0> <seed description> — 표현 or
+# 결함. An id the seed holds takes the seed's mark and the read list's own mark
+# is not looked at; any other id takes its own line's mark; no mark is 결함.
+ban_nature() {
+  local desc=$1
+  [ "$2" = 0 ] || desc=$3
+  case "$desc" in '[표현] '*) echo 표현 ;; *) echo 결함 ;; esac
+}
+
+# Parse a ban file into "<id>\t<kind>\t<nature>\t<pattern>" lines on stdout;
+# exit 2 on a malformed line or a pattern grep -E cannot read. A line of a seed
+# id whose pattern is, byte for byte, one the seed names on an `# 옛 패턴:`
+# line runs with the seed's current pattern; any other pattern is a person's
+# edit and is kept.
 load_bans() {
-  local line id kind rest pat grc lno=0
+  local line id kind rest desc pat sline sdesc has grc lno=0
   while IFS= read -r line || [ -n "$line" ]; do
     lno=$((lno + 1))
     case "$line" in ''|'#'*) continue ;; esac
@@ -863,18 +1087,68 @@ load_bans() {
     esac
     id=${line%%' | '*}; rest=${line#*' | '}
     kind=${rest%%' | '*}; rest=${rest#*' | '}
-    pat=${rest#*' | '}
+    desc=${rest%%' | '*}; pat=${rest#*' | '}
     printf '%s' "$id" | grep -qE '^[a-z0-9][a-z0-9-]*$' \
       || { echo "visual-check.sh: 금지 목록 ${lno}번 줄의 id '${id}' 가 [a-z0-9-] 꼴이 아니다" >&2; exit 2; }
+    sline=$(seed_line "$id | "); has=0; sdesc=''
+    if [ -n "$sline" ]; then
+      has=1; rest=${sline#*' | '}; rest=${rest#*' | '}; sdesc=${rest%%' | '*}
+    fi
     case "$kind" in
-      판단) continue ;;
+      판단) printf '%s\t%s\t%s\t-\n' "$id" "$kind" "$(ban_nature "$desc" "$has" "$sdesc")" ;;
       마크업|스크립트)
+        if [ "$has" = 1 ] && LC_ALL=C grep -qxF -- "# 옛 패턴: ${id} | ${pat}" "$BAN_SEED"; then
+          pat=${rest#*' | '}
+        fi
         grc=0
         grep -E -- "$pat" </dev/null >/dev/null 2>&1 || grc=$?
         [ "$grc" != 2 ] || { echo "visual-check.sh: 금지 목록 ${lno}번 줄(${id})의 패턴이 grep -E 로 읽히지 않는다" >&2; exit 2; }
-        printf '%s\t%s\t%s\n' "$id" "$kind" "$pat"
+        printf '%s\t%s\t%s\t%s\n' "$id" "$kind" "$(ban_nature "$desc" "$has" "$sdesc")" "$pat"
         ;;
       *) echo "visual-check.sh: 금지 목록 ${lno}번 줄의 종류 '${kind}' 는 마크업·스크립트·판단 밖이다" >&2; exit 2 ;;
+    esac
+  done < "$1"
+}
+
+# read_intents <system.md> <parsed ban list> <lifted ids> — read every line
+# that starts with `**의도 표현**` and set INTENT_SEEN (1 when there is one),
+# INTENT_IDS (the ids that pass, space-separated), INTENT_PASS and INTENT_SKIP
+# (the two header values, empty when nothing goes there). A line passes when it
+# reads `**의도 표현**: <id> — <reason> — <source>`, the source `사람` or
+# `저자 제안`, and its id is in the read list as 표현. The source is what
+# follows the last ` — `, so a reason may hold one. An id has one line: a
+# second one is a form error. An id that is lifted too is left to the lift.
+read_intents() {
+  local line rest id src why nature lno=0 seen=' '
+  INTENT_SEEN=0; INTENT_IDS=''; INTENT_PASS=''; INTENT_SKIP=''
+  while IFS= read -r line || [ -n "$line" ]; do
+    lno=$((lno + 1))
+    case "$line" in '**의도 표현**'*) ;; *) continue ;; esac
+    INTENT_SEEN=1; id=''
+    case "$line" in
+      '**의도 표현**: '*' — '*' — '*)
+        rest=${line#'**의도 표현**: '}
+        id=${rest%%' — '*}; rest=${rest#*' — '}
+        src=${rest##*' — '}; why=${rest%' — '*}
+        case "$src" in 사람|'저자 제안') ;; *) id='' ;; esac
+        [ -n "${why//[[:space:]]/}" ] || id=''
+        printf '%s' "$id" | grep -qE '^[a-z0-9][a-z0-9-]*$' || id=''
+        case "$seen" in *" $id "*) id='' ;; esac
+        ;;
+    esac
+    if [ -z "$id" ]; then
+      INTENT_SKIP="${INTENT_SKIP:+$INTENT_SKIP, }${lno}번 줄(꼴 오류)"
+      continue
+    fi
+    seen="$seen$id "
+    case " $3 " in *" $id "*) continue ;; esac
+    nature=$(LC_ALL=C awk -F '\t' -v id="$id" '$1 == id { print $3; exit }' "$2")
+    case "$nature" in
+      표현)
+        INTENT_IDS="${INTENT_IDS:+$INTENT_IDS }$id"
+        INTENT_PASS="${INTENT_PASS:+$INTENT_PASS, }${id}(${src})" ;;
+      결함) INTENT_SKIP="${INTENT_SKIP:+$INTENT_SKIP, }${id}(결함)" ;;
+      *) INTENT_SKIP="${INTENT_SKIP:+$INTENT_SKIP, }${id}(목록에 없음)" ;;
     esac
   done < "$1"
 }
@@ -1012,6 +1286,7 @@ cmd_scan() {
     [ -f "$f" ] || { echo "visual-check.sh scan: 화면 파일이 없다: $f" >&2; exit 2; }
   done
   [ -z "$bans" ] || [ -f "$bans" ] || { echo "visual-check.sh scan: 금지 목록 파일이 없다: $bans" >&2; exit 2; }
+  [ -z "$bans" ] || { [ -f "$BAN_SEED" ] && [ -r "$BAN_SEED" ]; } || { echo "visual-check.sh scan: 금지 목록 씨앗을 읽을 수 없다: $BAN_SEED" >&2; exit 2; }
   [ -z "$lifts" ] || [ -f "$lifts" ] || { echo "visual-check.sh scan: system.md 가 없다: $lifts" >&2; exit 2; }
   if [ -n "$tokens" ]; then
     [ -f "$tokens" ] || { echo "visual-check.sh scan: 토큰 파일이 없다: $tokens" >&2; exit 2; }
@@ -1028,6 +1303,24 @@ cmd_scan() {
   if [ -n "$lifts" ]; then
     lifted=$(sed -nE 's/^\*\*금지 해제\*\*:[[:space:]]*([a-z0-9-]+)[[:space:]]+—.*$/\1/p' "$lifts" | LC_ALL=C sort -u | tr '\n' ' ' | sed 's/ $//')
   fi
+  INTENT_SEEN=0; INTENT_IDS=''
+  if [ -n "$bans" ] && [ -n "$lifts" ]; then
+    read_intents "$lifts" "$banlist" "$lifted"
+  fi
+  # The chosen fonts, `<kind>\t<family>` per line, come from the directory of
+  # the tokens file; a screen's own place never names them.
+  local fontdir fonts=''
+  : > "$WORK/chosen"
+  if [ -n "$tokens" ]; then
+    fontdir=$(dirname "$tokens")
+    if [ -e "$fontdir/fonts.json" ] || [ -L "$fontdir/fonts.json" ]; then
+      python3 -I "$(dirname "${BASH_SOURCE[0]}")/visual-fonts.py" choices "$fontdir" > "$WORK/chosen" 2> "$WORK/chosen.err" \
+        || { echo "visual-check.sh scan: 고른 글꼴을 읽을 수 없다: $(tail -n 1 "$WORK/chosen.err")" >&2; exit 2; }
+      fonts=$(awk -F '\t' '!seen[tolower($2)]++ { printf "%s%s(%s)", (n++ ? ", " : ""), $2, $1 }' "$WORK/chosen")
+    fi
+  fi
+  awk -F '\t' '$1 == "세리프" { print $2 }' "$WORK/chosen" > "$WORK/chosen.serif"
+  awk -F '\t' '$1 == "고정폭" { print $2 }' "$WORK/chosen" > "$WORK/chosen.mono"
 
   echo "# 검사 밖: 계산된 색(스크립트가 실행 중에 값을 이어 만드는 색)은 이 검사가 보지 못한다"
   if [ -n "$lifted" ]; then
@@ -1040,14 +1333,20 @@ cmd_scan() {
   else
     echo "# 토큰 블록: 대조 안 함 (--tokens 없음)"
   fi
+  if [ "$INTENT_SEEN" = 1 ]; then
+    echo "# 의도 통과: ${INTENT_PASS:-없음}"
+    echo "# 의도 무시: ${INTENT_SKIP:-없음}"
+  fi
+  [ -z "$fonts" ] || echo "# 글꼴: $fonts"
 
-  local any=0 s id kind pat bo bc
+  local any=0 s id kind nature pat bo bc
   for f in "${fl[@]}"; do
     s="$WORK/s"
     rm -rf "$s"; mkdir "$s"
     FOUND="$WORK/found"
     : > "$FOUND"
-    split_streams "$f" "$s" || exit 2
+    font_view "$f" "${tokens:--}" "$WORK/view" "$FOUND"
+    split_streams "$FONT_VIEW" "$s" "$f" || exit 2
 
     { grep -nE -- "$CSS_HEX" "$s/css" || true; } | { grep -vE -- "$CSS_SELECTOR" || true; } \
       | cut -d: -f1 | awk '{print "token-color\t" $1}' >> "$FOUND"
@@ -1062,10 +1361,14 @@ cmd_scan() {
     ext_refs "$s/markup"
     hits external-ref "$s/script" "$JS_URL" i
 
-    while IFS="$(printf '\t')" read -r id kind pat; do
-      [ -n "$id" ] || continue
-      case " $lifted " in *" $id "*) continue ;; esac
-      if [ "$kind" = 마크업 ]; then
+    while IFS="$(printf '\t')" read -r id kind nature pat; do
+      [ -n "$id" ] && [ "$kind" != 판단 ] || continue
+      case " $lifted $INTENT_IDS " in *" $id "*) continue ;; esac
+      if [ "$kind:$id" = 마크업:serif-display ] && [ -s "$WORK/chosen.serif" ]; then
+        font_hits "$id" "$s/markup" "$pat" "$WORK/chosen.serif" serif
+      elif [ "$kind:$id" = 마크업:mono-label ] && [ -s "$WORK/chosen.mono" ]; then
+        font_hits "$id" "$s/markup" "$pat" "$WORK/chosen.mono" monospace
+      elif [ "$kind" = 마크업 ]; then
         hits "$id" "$s/markup" "$pat"
       else
         hits "$id" "$s/script" "$pat"
@@ -1105,7 +1408,7 @@ cmd_scan() {
         | awk -F '\t' -v file="$f" '
             NR == FNR { t = $0; gsub(/^[[:space:]]+|[[:space:]]+$/, "", t); src[FNR] = t; next }
             { print $1 " " file ":" $2 " " src[$2] }
-          ' "$f" -
+          ' "$FONT_VIEW" -
     fi
   done
   [ "$any" = 0 ] || exit 1
@@ -1116,7 +1419,8 @@ cmd_size() {
   [ -f "$1" ] || { echo "visual-check.sh size: 화면 파일이 없다: $1" >&2; exit 2; }
   WORK=$(mktemp -d "${TMPDIR:-/tmp}/visual-check.XXXXXX")
   trap 'rm -rf "$WORK"' EXIT
-  split_streams "$1" "$WORK" || exit 2
+  font_view "$1" - "$WORK/view" /dev/null
+  split_streams "$FONT_VIEW" "$WORK" "$1" || exit 2
   { grep -oE '<[A-Za-z]' "$WORK/markup" || true; } | wc -l | tr -d ' '
 }
 
@@ -2186,10 +2490,12 @@ sidecar_field() {
 
 # system_norm_sha <system.md> — the sha256 of the file with every line that
 # starts with `**아티팩트**: ` replaced by `**아티팩트**: (미발행)`, every line
-# that starts with `**확인**: ` or `**계정 캔버스**: ` removed, and every other
-# byte kept. An account canvas line records which account's canvas was last
-# brought to the current tokens, so writing or updating one never moves the
-# digest a sidecar pins. Lines are
+# that starts with `**확인**: `, `**계정 캔버스**: `, `**특징**: ` or
+# `**의도 표현**: ` removed, and every other byte kept. An account canvas line
+# records which account's canvas was last brought to the current tokens, so
+# writing or updating one never moves the digest a sidecar pins. The product
+# feature and the intended looks change no token, so writing one leaves the
+# screens of every other document on the same design system reusable. Lines are
 # joined by the count of lines written, not the input line number, so a
 # removed line leaves the same bytes as a file that never had it. The final
 # newline is reproduced only when the file has one, so BSD and GNU hosts hash
@@ -2201,6 +2507,8 @@ system_norm_sha() {
   LC_ALL=C awk -v nl="$nl" '
     index($0, "**확인**: ") == 1 { next }
     index($0, "**계정 캔버스**: ") == 1 { next }
+    index($0, "**특징**: ") == 1 { next }
+    index($0, "**의도 표현**: ") == 1 { next }
     index($0, "**아티팩트**: ") == 1 { $0 = "**아티팩트**: (미발행)" }
     { if (w > 0) printf "\n"; printf "%s", $0; w++ }
     END { if (w > 0 && nl) printf "\n" }
@@ -2292,7 +2600,8 @@ sidecar_form() {
 # Returns 2 when the screen cannot be parsed.
 screen_has_dc_tag() {
   rm -rf "$2"; mkdir "$2"
-  split_streams "$1" "$2" || return 2
+  font_view "$1" - "$2/view" /dev/null
+  split_streams "$FONT_VIEW" "$2" "$1" || return 2
   LC_ALL=C grep -qiE -e '<x-dc([[:space:]]|/|>)' -e '<x-dc$' "$2/markup"
 }
 
@@ -2607,7 +2916,7 @@ EOF
 # `scan` output header never names the ban list, so a run on the copy is
 # byte-equal to a run on the host path. The verdict is the first that holds:
 # the record carries no `기계 검사 sha256=` piece; the scan holds a finding of a
-# rule the approval never takes (`external-ref`, `token-block`,
+# rule the approval never takes (`external-ref`, `token-block`, `font-block`,
 # `token-undefined`, `dc-skeleton`); the scan output's `scan_sha` differs from the piece; else the
 # result is the one the person answered. Prints the verdict, then
 # `금지 목록 sha256=<hex>`, then `기계 검사 sha256=<hex>`, then the scan output
@@ -2648,7 +2957,7 @@ cmd_approval_rescan() {
   want=$(detail_hex "$detail" '기계 검사 sha256')
   blocked=$(awk '
     /^# / || $0 == "" { next }
-    $1 == "external-ref" || $1 == "token-block" || $1 == "token-undefined" || $1 == "dc-skeleton" {
+    $1 == "external-ref" || $1 == "token-block" || $1 == "font-block" || $1 == "token-undefined" || $1 == "dc-skeleton" {
       if (!seen[$1]++) out = out (out == "" ? "" : ", ") $1
     }
     END { printf "%s", out }

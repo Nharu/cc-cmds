@@ -324,7 +324,7 @@ attr	U11	plugins/cc-cmds/orchestrator/run.sh	manifest_clause_rows_raw	1
 attr	U11	plugins/cc-cmds/orchestrator/run.sh	manifest_clauses	1
 attr	U11	plugins/cc-cmds/orchestrator/run.sh	rundir_init	1
 attr	U11	plugins/cc-cmds/orchestrator/run.sh	warn	1
-file	U12	plugins/cc-cmds/orchestrator/gate.sh	-	211
+file	U12	plugins/cc-cmds/orchestrator/gate.sh	-	214
 file	U12	plugins/cc-cmds/orchestrator/run.sh	-	36
 file	U12	plugins/cc-cmds/orchestrator/plugin-isolation.sh	-	23
 file	U12	(unpaired)	-	16
@@ -337,9 +337,9 @@ attr	U12	plugins/cc-cmds/orchestrator/gate.sh	gate_ledger_zone_rows_into	26
 attr	U12	plugins/cc-cmds/orchestrator/plugin-isolation.sh	pi_filter_keys	18
 attr	U12	plugins/cc-cmds/orchestrator/gate.sh	gate_verb_act	16
 attr	U12	plugins/cc-cmds/orchestrator/gate.sh	gate_settings_key_into	10
+attr	U12	plugins/cc-cmds/orchestrator/gate.sh	gate_record_row	8
 attr	U12	plugins/cc-cmds/orchestrator/gate.sh	gate_argv_visual_helper_write	7
 attr	U12	plugins/cc-cmds/orchestrator/gate.sh	gate_halt_cycle	7
-attr	U12	plugins/cc-cmds/orchestrator/gate.sh	gate_record_row	7
 attr	U12	plugins/cc-cmds/orchestrator/gate.sh	gate_run_scope_step	7
 attr	U12	plugins/cc-cmds/orchestrator/gate.sh	gate_common_git_of_dir_into	6
 attr	U12	plugins/cc-cmds/orchestrator/gate.sh	gate_ledger_warm_raw	6
@@ -387,6 +387,7 @@ attr	U12	plugins/cc-cmds/orchestrator/gate.sh	gate_path_of_some_target	2
 attr	U12	plugins/cc-cmds/orchestrator/gate.sh	gate_plan_skill_step_count	2
 attr	U12	plugins/cc-cmds/orchestrator/gate.sh	gate_plugin_allow_keys	2
 attr	U12	plugins/cc-cmds/orchestrator/gate.sh	gate_run_rules	2
+attr	U12	plugins/cc-cmds/orchestrator/gate.sh	gate_segment_person_park_line	2
 attr	U12	plugins/cc-cmds/orchestrator/gate.sh	gate_segment_worktree_of_target	2
 attr	U12	plugins/cc-cmds/orchestrator/gate.sh	gate_surface_digest_raw	2
 attr	U12	plugins/cc-cmds/orchestrator/liveness.sh	cc__proc_fingerprint_into	2
@@ -3085,7 +3086,7 @@ summary	U8	B	상한=239 트리=5c47d3e6(슬라이스C, master 860c74be 와 합�
 summary	U9	A	상한=1 트리=5c47d3e6(슬라이스C, master 860c74be 와 합침) 호스트=개발(Darwin bash 3.2.57) 반복=1,1,1 런4=1 빠짐=없음 사유=빠른 길은 관측기 facts 만 읽고 세션 인덱스와 런을 읽지 않는다(인덱스에 런 셋을 적어도 같다)	구조상
 summary	U10	A	상한=1 트리=5c47d3e6(슬라이스C, master 860c74be 와 합침) 호스트=개발(Darwin bash 3.2.57) 반복=1,1,1 런4=1 빠짐=없음 사유=빠른 길은 관측기 facts 만 읽고 세션 인덱스와 런을 읽지 않는다(인덱스에 런 셋을 적어도 같다)	구조상
 summary	U11	B	상한=460 트리=5c47d3e6(슬라이스C, master 860c74be 와 합침) 호스트=개발(Darwin bash 3.2.57) 반복=460,460,460 런4=460 빠짐=없음 호출자=스테이지(CC_PIPELINE_STAGE_ID=S1#1) 사유=스테이지 호출의 게이트는 매니페스트 하나의 자기 런만 읽고, 세션 인덱스는 grep 한 번과 덧붙임만 한다. 스테이지가 아닌 호출의 attention 주기(600초)는 모든 런의 기록을 돌지만 이 측정(u8-caller=stage)과 쌍둥이 범위 밖이다	구조상
-summary	U12	B	상한=299 트리=5c47d3e6(슬라이스C, master 860c74be 와 합침) 호스트=개발(Darwin bash 3.2.57) 반복=299,299,299 런4=299 빠짐=없음 호출자=교대(스펙이 CC_PIPELINE_STAGE_ID·CC_PIPELINE_SEGMENT 를 비움, 운영에서 act --kind segment 를 부르는 쪽) 두 호출자 조건=교대 299(이 트리) · 스테이지 303(트리 c6854456 슬라이스B, 반복 303,303,303 런4=303) D=299 b=303(367bc5e0 의 상한, D≤b 라 HOME 돌리기 예외 없음) 목표=452 이하 사유=게이트는 매니페스트 하나의 자기 런만 읽고, 세션 인덱스는 grep 한 번과 덧붙임만 한다. 교대 호출로 잰 런 4개 픽스처에서도 셈이 같다	구조상
+summary	U12	B	상한=302 트리=38a79ed7(master 205c826c 와 합침) 호스트=개발(Darwin bash 3.2.57) 반복=302,302,302(전체 재현·귀속·단위 실행 한 번씩) 런4=302 빠짐=없음 이전=299(트리 5c47d3e6) 늘어난 몫=3(세그먼트 행을 적기 전에 사람이 park 로 답한 세그먼트인지 읽는 gate_segment_person_park_line 2, 그것을 부르는 gate_record_row 1) 호출자=교대(스펙이 CC_PIPELINE_STAGE_ID·CC_PIPELINE_SEGMENT 를 비움, 운영에서 act --kind segment 를 부르는 쪽) 두 호출자 조건=교대 299(트리 5c47d3e6) · 스테이지 303(트리 c6854456 슬라이스B, 반복 303,303,303 런4=303) D=299 b=303(367bc5e0 의 상한, D≤b 라 HOME 돌리기 예외 없음) 목표=452 이하 사유=게이트는 매니페스트 하나의 자기 런만 읽고, 세션 인덱스는 grep 한 번과 덧붙임만 한다. 교대 호출로 잰 런 4개 픽스처에서도 셈이 같다	구조상
 summary	U13	C	상한=34 트리=5c47d3e6(슬라이스C, master 860c74be 와 합침) 호스트=개발(Darwin bash 3.2.57) 반복=34,34,34 런4=34 빠짐=없음 이전=49(트리 6fc9f930+슬라이스A, 런4=70 으로 런 하나에 7 이 늘던 세션 인덱스의 런별 판정의 하위 셸·외부 명령을 슬라이스C 가 셸 안 처리로 바꿈)	성립
 summary	U14	C	상한=86 트리=5c47d3e6(슬라이스C, master 860c74be 와 합침) 호스트=개발(Darwin bash 3.2.57) 반복=86,86,86 런4=86 빠짐=없음 이전=101(트리 6fc9f930+슬라이스A, 런4=122 로 런 하나에 7 이 늘던 세션 인덱스의 런별 판정의 하위 셸·외부 명령을 슬라이스C 가 셸 안 처리로 바꿈)	성립
 summary	U15	A	상한=35 트리=5c47d3e6(슬라이스C, master 860c74be 와 합침) 호스트=개발(Darwin bash 3.2.57) 반복=35,35,35 런4=35 빠짐=없음 사유=notify-focus 는 런을 읽지 않는다	구조상

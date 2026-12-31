@@ -21,6 +21,9 @@
 #     with no file fails, `신규` with no file passes, `레포 기존` without
 #     `--base` fails, and a record holding the visual direction alone with
 #     `레포 기존` and no file fails;
+#   - the reference check: a right `### 레퍼런스` block passes; a missing block,
+#     a missing image, another sha256, no `--base` and a `--base` that is not a
+#     directory fail; `없음` passes without either;
 #   - an argument other than `--base <dir>` after the record exits 2.
 # The earlier cases carry no `**디자인 시스템**` line, so they pass unchanged.
 
@@ -213,6 +216,47 @@ printf '%s\n' '# 파이프라인 런 인터뷰 기록 — 20990101-test' \
   '' '## 시각 방향' '**브랜드**: 없음' '**디자인 시스템**: 레포 기존' > "$base_without/docs/pipeline-run/visual.md"
 expect "시각 방향만 담은 기록도 레포 기존 인데 system.md 가 없으면 실패한다" \
   "$base_without/docs/pipeline-run/visual.md" 1 "가 없다" --base "$base_without"
+
+# The reference check: the sub-block's form is tested with visual-config.sh; here
+# only that its reasons stop the freeze, with and without an interview.
+mkdir -p "$base_with/docs/visual"
+printf 'one' > "$base_with/docs/visual/feature.ref-1.png"
+ref_hash=$(sha256_of "$base_with/docs/visual/feature.ref-1.png")
+
+# ref_section <reference value> [<sha256 of item 1>] — a `## 시각 방향` with that
+# value and, when a hash is given, a `### 레퍼런스` block of one image.
+ref_section() {
+  printf '%s\n' '## 시각 방향' '**브랜드**: 없음' "**레퍼런스**: $1"
+  [[ $# -ge 2 ]] || return 0
+  printf '%s\n' '### 레퍼런스' '```' \
+    "- 1 | 이미지 | docs/visual/feature.ref-1.png | sha256=$2 | https://example.invalid/a" \
+    '  가져올 점: 카드 간격' '  제외할 점: 없음' '```'
+}
+ref_rec="$base_with/docs/pipeline-run/refs.md"
+
+ref_section 'example.invalid' "$ref_hash" > "$ref_rec"
+expect "레퍼런스 블록이 맞으면 통과한다" "$ref_rec" 0 "" --base "$base_with"
+expect "레퍼런스 값이 있는데 --base 가 없으면 실패한다" "$ref_rec" 1 "--base 가 없다"
+expect "레퍼런스 이미지가 --base 아래에 없으면 실패한다" "$ref_rec" 1 "항목 1: 이미지 파일이 없다" --base "$base_without"
+expect "--base 디렉터리가 없으면 통과로 읽지 않는다" "$ref_rec" 1 "레퍼런스 검사를 끝내지 못했다" --base "$tmp/no-such-base"
+
+ref_section 'example.invalid' "$(printf '%064d' 0)" > "$ref_rec"
+expect "레퍼런스 이미지의 sha256 이 다르면 실패한다" "$ref_rec" 1 "항목 1: 이미지의 sha256" --base "$base_with"
+
+ref_section 'example.invalid' > "$ref_rec"
+expect "레퍼런스 값이 있는데 블록이 없으면 실패한다" "$ref_rec" 1 "하위 블록이 없다" --base "$base_with"
+
+ref_section '없음' > "$ref_rec"
+expect "레퍼런스가 없음이면 블록과 --base 없이 통과한다" "$ref_rec" 0 ""
+
+{
+  record "$ref_rec.full" "$KEYLINE
+$GOOD_ITEMS"
+  cat "$ref_rec.full"
+  echo
+  ref_section 'example.invalid'
+} > "$ref_rec"
+expect "인터뷰가 있는 기록도 레퍼런스 블록이 없으면 실패한다" "$ref_rec" 1 "하위 블록이 없다" --base "$base_with"
 
 expect "--base 가 아닌 인자는 2 로 끝난다" "$tmp/ok.md" 2 "usage" --root "$base_with"
 
