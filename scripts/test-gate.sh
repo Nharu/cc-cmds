@@ -18585,7 +18585,7 @@ check "15v: 아무것도 남기지 않은 시각 단계는 공허한 성공이�
 au15_dispatch R15V "$STUB_AU_HOLLOW" visual "$visual15v" --resume sau-hollow
 check "15v: 공허한 성공 시각 단계의 첫 계속이 기동한다" "$rc" "0"
 au15_wait R15V S2V
-if grep -qF '검토 통과로 확정된 시각 사이드카와 시각 종결 문구(시각 디자인을 검토 통과로 확정했습니다.)도, 사람 확인을 기다리는 디자인 시스템과 그 종결 문구(디자인 시스템을 사람 확인으로 넘겼습니다.)도, 정지 기록도 없다' "$RD15V/stub-au-prompt.txt" 2>/dev/null \
+if grep -qF '검토 통과로 확정된 시각 사이드카와 시각 종결 문구(시각 디자인을 검토 통과로 확정했습니다.)도, 사람 확인을 기다리는 디자인 시스템과 그 종결 문구(디자인 시스템을 사람 확인으로 넘겼습니다.)도, 사람 선택을 기다리는 이 런의 방향 후보 셋 이상과 그 종결 문구(방향 후보를 사람 선택으로 넘겼습니다.)도, 정지 기록도 없다' "$RD15V/stub-au-prompt.txt" 2>/dev/null \
    && ! grep -qF '/cc-cmds:' "$RD15V/stub-au-prompt.txt" 2>/dev/null; then
   ok "15v: 시각 단계의 계속은 사이드카와 시각 종결 문구를 이름 대는 계속 메시지를 싣는다"
 else
