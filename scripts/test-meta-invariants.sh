@@ -2737,6 +2737,11 @@ done <<'EOF'
 방향 후보|visual/SKILL.md|with the chosen candidate's `**특징**` and `**의도 표현**` lines moved into it byte for byte
 방향 후보|visual/SKILL.md|a sidecar standing does not keep it from opening
 방향 후보|visual/SKILL.md|No candidates are opened here unless the person answers `방향을 바꿔 다시 생성` after the third failed round
+방향 후보|visual/SKILL.md|make no candidates and leave the candidate record as it is, but still write the answer file
+방향 후보|visual/SKILL.md|Beside a sidecar the question has one more 옵션, `후보 없이 이어 간다`
+방향 후보|visual/SKILL.md|ask nothing about it, open no round and go on without a candidate
+방향 후보|visual/SKILL.md|**When the answer opens a round, write the record's head in the same step as the file**
+방향 후보|visual/SKILL.md|The unattended publish stage does not read the candidate record here: with no `**방향**` line it generates again without a candidate.
 EOF
 # The implementation builds a line the approval kept as the document has it
 # and stops for nothing: no instruction to write the kept-drift stop may come

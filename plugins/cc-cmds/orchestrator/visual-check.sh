@@ -3046,9 +3046,12 @@ direction_files_stand() {
 # direction_load <record> — read the record into DIR_STATE (`후보 상태` value),
 # DIR_RUN, DIR_ROUND, DIR_DS, SEL_ID, SEL_SHA, SEL_CSS, SEL_MD, SEL_ANSWER and
 # SEL_RUN, and its blocks into $WORK/cands. A record that does not stand sets
-# DIR_STATE to `형식 오류 — <reason>` and leaves every other value `없음`.
+# DIR_STATE to `형식 오류 — <reason>` and leaves every other value `없음`. A
+# record at `만드는 중` whose `**대표 화면**` is `(미정)` has opened a round and
+# written none of its candidates: its round is the one after the largest block
+# id, and the design system value it carries is not the blocks' own.
 direction_load() {
-  local rec=$1 owner state fault sels n id c1 c2 c3 c4 base sha css md
+  local rec=$1 owner state fault sels n id c1 c2 c3 c4 base sha css md opened=0 axis_ds
   local re='^\*\*선택\*\*: 후보 ([1-9][0-9]*-[A-Z]) — 화면 sha256 ([0-9a-f]{64}) — tokens\.css sha256 ([0-9a-f]{64}|없음) — 사람 답 ([A-Za-z0-9._#-]+\.md|대화형) — 런 ([^[:space:]]+) — [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z[[:space:]]*$'
   DIR_STATE=없음; DIR_RUN=없음; DIR_ROUND=없음; DIR_DS=없음
   SEL_ID=없음; SEL_SHA=없음; SEL_CSS=없음; SEL_MD=없음; SEL_ANSWER=없음; SEL_RUN=없음
@@ -3063,8 +3066,12 @@ direction_load() {
     *) DIR_STATE="형식 오류 — 상태 값이 아니다: ${state:-(없음)}"; return 0 ;;
   esac
   DIR_DS=$(SIDECAR="$rec" sidecar_field '입력 디자인 시스템')
+  axis_ds=$DIR_DS
+  if [ "$state" = '만드는 중' ] && [ "$(SIDECAR="$rec" sidecar_field '대표 화면')" = '(미정)' ]; then
+    opened=1; axis_ds=''
+  fi
   direction_blocks "$rec" > "$WORK/blocks"
-  fault=$(direction_axis_fault "$WORK/blocks" "$DIR_DS")
+  fault=$(direction_axis_fault "$WORK/blocks" "$axis_ds")
   [ -z "$fault" ] || { DIR_STATE="형식 오류 — ${fault}"; DIR_DS=없음; return 0; }
   sels=$(LC_ALL=C grep -E '^\*\*선택\*\*:' "$rec" || true)
   n=$(printf '%s' "$sels" | grep -c . || true)
@@ -3092,7 +3099,7 @@ direction_load() {
   DIR_STATE=$state
   DIR_RUN=$(SIDECAR="$rec" sidecar_field '런')
   cp "$WORK/blocks" "$WORK/cands"
-  DIR_ROUND=$(awk -F- '$1 + 0 > m { m = $1 + 0 } END { print m ? m : "없음" }' "$WORK/cands")
+  DIR_ROUND=$(awk -F- -v o="$opened" '$1 + 0 > m { m = $1 + 0 } END { m += o; print m ? m : "없음" }' "$WORK/cands")
 }
 
 # direction_shown — the candidates of the current round a person can be shown,
@@ -3133,12 +3140,82 @@ direction_input_text() {
   ' "$1"
 }
 
+# system_in_repo <system.md> — succeed when line 2 is a `cc-visual-system v1`
+# head whose `owner-repo=` resolves to the same physical path as the base. A
+# missing, empty or unresolvable value is another repository's file. The rule is
+# `system_owner_ok` of visual-config.sh.
+system_in_repo() {
+  local head val phys basep
+  head=$(sed -n 2p "$1")
+  case "$head" in '<!-- cc-visual-system v1;'*owner-repo=*) ;; *) return 1 ;; esac
+  val=${head#*owner-repo=}
+  val=${val%%;*}
+  val=${val%-->}
+  val=$(printf '%s\n' "$val" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+  [ -n "$val" ] || return 1
+  phys=$(cd "$val" 2>/dev/null && pwd -P) || return 1
+  basep=$(cd "$BASE" 2>/dev/null && pwd -P) || return 1
+  [ "$phys" = "$basep" ]
+}
+
+# direction_prior_answer <record> <case> — the label of the last `system-mismatch`
+# answer of that case on the record's `**앞선 정지 답**` line, or nothing.
+direction_prior_answer() {
+  SIDECAR="$1" sidecar_field '앞선 정지 답' \
+    | LC_ALL=C awk -v p="system-mismatch · 경우=$2 · " -v q=' · 기록=' '
+        {
+          n = split($0, A, "; ")
+          for (i = 1; i <= n; i++) {
+            if (index(A[i], p) != 1) continue
+            r = substr(A[i], length(p) + 1)
+            if ((k = index(r, q)) > 1) v = substr(r, 1, k - 1)
+          }
+        }
+        END { if (v != "") print v }
+      '
+}
+
+# direction_system_value <record> <interview's 디자인 시스템 line> — this run's
+# design system value, `신규` or `기존`; fails on a line that is neither. It is
+# the generation stage's judgment with the person's earlier stop answers
+# applied, and an answer counts only while the case it answered still holds:
+# `새로 만들어 덮는다` while system.md is another repository's, `신규로 만든다`
+# while the existing system the record names has no system.md, `있는 디자인
+# 시스템을 쓴다` while system.md is this repository's and not this document's.
+# With no such answer `신규` counts as `기존` when the `system --owner` judgment
+# gives the design system to this document.
+direction_system_value() {
+  local rec=$1 line=$2 sys="$BASE/docs/visual-system/system.md" at=없음
+  if [ -f "$sys" ]; then
+    if system_in_repo "$sys"; then at=이레포; else at=다른레포; fi
+  fi
+  case "$line" in *기존|*신규) ;; *) return 1 ;; esac
+  if [ "$at" = 다른레포 ] && [ "$(direction_prior_answer "$rec" 'owner-repo 불일치')" = '새로 만들어 덮는다' ]; then
+    echo 신규; return 0
+  fi
+  case "$line" in
+    *기존)
+      if [ "$at" = 없음 ] && [ "$(direction_prior_answer "$rec" '기존·파일 없음')" = '신규로 만든다' ]; then
+        echo 신규
+      else
+        echo 기존
+      fi ;;
+    *)
+      if system_owner_verdict >/dev/null; then
+        echo 기존
+      elif [ "$at" = 이레포 ] && [ "$(direction_prior_answer "$rec" '신규·다른 문서')" = '있는 디자인 시스템을 쓴다' ]; then
+        echo 기존
+      else
+        echo 신규
+      fi ;;
+  esac
+}
+
 # direction_input_state <record> <input> — `일치`, `다름` or `안 봄`. The
 # document's direction answer file is compared whole. An interview record is not
 # compared with a selection made in an attended call, whose input is a text of
 # another shape. Otherwise it is compared by its requirement text and, apart
-# from it, by its design system value, where `신규` counts as `기존` when the
-# `system --owner` judgment gives the base's design system to this document: a
+# from it, by its design system value (`direction_system_value`): a
 # record made for an existing system does not fit a new one, and a record made
 # for a new one fits an existing system only when that system is the one its
 # own selection made — a person approved it for this document, or its
@@ -3158,11 +3235,7 @@ direction_input_state() {
     on && /^###? / { exit }
     on && index($0, "**디자인 시스템**:") == 1 { sub(/[[:space:]]+$/, ""); print; exit }
   ' "$2")
-  case "$ds" in
-    *기존) ds=기존 ;;
-    *신규) if system_owner_verdict >/dev/null; then ds=기존; else ds=신규; fi ;;
-    *) echo 다름; return 0 ;;
-  esac
+  ds=$(direction_system_value "$1" "$ds") || { echo 다름; return 0; }
   if [ "$ds" != "$DIR_DS" ]; then
     [ "$DIR_DS" = 신규 ] && [ "$SEL_ID" != 없음 ] || { echo 다름; return 0; }
     if [ "$(confirm_state "$BASE/docs/visual-system/system.md")" != "사람 승인 — 문서 ${DOC_KEY}" ]; then

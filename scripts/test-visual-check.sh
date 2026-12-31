@@ -2413,6 +2413,7 @@ dir_reset() {
   rm -f "$DV"/*
   DV_KIND=cc-visual-direction; DV_OWNER=docs/reuse.md; DV_STATE=대기; DV_RUN=$DV_ID
   DV_IN=$(printf 'x' | shasum -a 256 | awk '{print $1}'); DV_DS=신규; DV_SEL=''
+  DV_REP='home — 오래 머무는 화면'; DV_PRIOR=없음
   dv_files 1-A; dv_files 1-B; dv_files 1-C
   DV_BLOCKS=$(dv_block 1-A 두단 촘촘 금액 파랑; dv_block 1-B 한단 느슨 사진 초록; dv_block 1-C 단계 한묶음 제목 노랑)
 }
@@ -2425,9 +2426,9 @@ write_dir() {
     echo "**입력 디자인 시스템**: ${DV_DS}"
     echo "**화면 목록**: home, list"
     echo "**화면 형식**: DC"
-    echo "**대표 화면**: home — 오래 머무는 화면"
+    echo "**대표 화면**: ${DV_REP}"
     echo "**디자인 시스템 처분**: 새로 만든다"
-    echo "**앞선 정지 답**: 없음"
+    echo "**앞선 정지 답**: ${DV_PRIOR}"
     echo "**아티팩트**: (미발행)"
     echo "**반영한 답**: 없음"
     [ -z "$DV_SEL" ] || printf '%s\n' "$DV_SEL"
@@ -2471,6 +2472,20 @@ DV_STATE='만드는 중'
 DV_BLOCKS=$(dv_block 1-A 두단 촘촘 금액 파랑; dv_block 1-B 한단 느슨 사진 초록; dv_block 1-C 단계 한묶음 제목 노랑)
 write_dir
 [ "$(direction | sed -n 1p)|$(dir_line 5)" = "0 후보 상태 만드는 중|후보 없음" ] && pass "direction: 저자를 띄우기 전의 방향 설명만으로도 형식이 선다" || fail "direction 만드는 중 = $(direction)"
+# A round opened with its head alone: the earlier round's standing candidates are
+# not its own, and the design system value on the head is not theirs either.
+opened_case() { # <name> <회차>
+  local got; write_dir; got="$(dir_line 1)|$(dir_line 4)|$(dir_line 5)|$(dir_line 6)"
+  [ "$got" = "후보 상태 만드는 중|회차 $2|후보 없음|선택 없음" ] && pass "direction: $1" || fail "direction $1 = ${got}"
+}
+dir_reset; DV_STATE='만드는 중'; DV_REP='(미정)'
+opened_case "머리만 쓴 새 회차는 다음 번호이고 앞 회차의 후보를 내지 않는다" 2
+DV_DS=기존; DV_BLOCKS=$(dv_block 1-A 두단 촘촘 금액 파랑; dv_block 1-B 한단 촘촘 금액 초록; dv_block 1-C 단계 한묶음 제목 노랑)
+opened_case "머리만 쓴 기존 회차가 앞 신규 회차의 축을 형식 오류로 만들지 않는다" 2
+DV_BLOCKS=''
+opened_case "앞 회차가 없으면 머리만 쓴 회차는 1" 1
+dir_reset; DV_STATE='만드는 중'; write_dir
+[ "$(dir_line 4)|$(dir_line 5)" = "회차 1|후보 1-A, 1-B, 1-C" ] && pass "direction: 대표 화면을 적은 만드는 중 회차는 제 후보를 낸다" || fail "direction 만드는 중 후보 = $(direction)"
 dir_reset; DV_STATE=선택됨; DV_SEL=$(dv_select 1-B); write_dir
 got=$(direction)
 [ "$got" = "0 후보 상태 선택됨
@@ -2642,6 +2657,36 @@ rm -f "$RSC"
 dv_record 신규 나루 fable '# 씨앗'; input_case "이 문서의 디자인 시스템이 아니면 기존 후보에 신규 기록은 다름" 다름
 write_reuse '검토 통과'
 input_case "이 문서의 디자인 시스템이면 기존 후보에 신규 기록도 일치" 일치
+# A person's earlier stop answer decides this run's value while its case holds.
+A_NEW='system-mismatch · 경우=기존·파일 없음 · 신규로 만든다 · 기록=S2V#1.md'
+A_OVER='system-mismatch · 경우=owner-repo 불일치 · 새로 만들어 덮는다 · 기록=S2V#1.md'
+A_USE='system-mismatch · 경우=신규·다른 문서 · 있는 디자인 시스템을 쓴다 · 기록=S2V#2.md'
+A_OTHER='system-mismatch · 경우=신규·다른 문서 · 새로 만들어 덮는다 · 기록=S2V#1.md'
+A_WAIT='system-mismatch · 경우=디자인 시스템 확인 대기 · 확인 대기인 채 화면을 만든다 · 기록=S2V#1.md'
+prior_case() { # <name> <record's value> <interview's value> <answers> <expected>
+  dir_reset; DV_IN=$DV_REQ; DV_DS=$2; DV_PRIOR=$4; write_dir
+  dv_record "$3" 나루 fable '# 씨앗'; input_case "$1" "$5"
+}
+rm -f "$RSYS" "$RSC"
+prior_case "파일이 없어 신규로 만든다고 답했으면 신규 후보에 기존 기록도 일치" 신규 '레포 기존' "$A_NEW" 일치
+prior_case "claude.ai 기존도 같은 답이면 일치" 신규 'claude.ai 기존' "$A_NEW" 일치
+prior_case "파일이 없어도 답이 없으면 신규 후보에 기존 기록은 다름" 신규 '레포 기존' 없음 다름
+prior_case "다른 경우의 답은 파일 없음에 쓰지 않는다" 신규 '레포 기존' "$A_OVER" 다름
+prior_case "있는 디자인 시스템을 쓴다는 답도 파일이 없어졌으면 쓰지 않는다" 기존 신규 "$A_USE" 다름
+write_system
+prior_case "신규로 만든다는 답은 system.md 가 생기면 쓰지 않는다" 신규 '레포 기존' "$A_NEW" 다름
+prior_case "다른 문서의 것을 쓴다고 답했으면 기존 후보에 신규 기록도 일치" 기존 신규 "$A_USE" 일치
+prior_case "여러 답 가운데 그 경우의 답을 읽는다" 기존 신규 "${A_WAIT}; ${A_USE}" 일치
+prior_case "다른 문서의 것을 덮는다고 답했으면 기존 후보에 신규 기록은 다름" 기존 신규 "$A_OTHER" 다름
+prior_case "같은 경우의 답이 둘이면 뒤의 것을 쓴다" 기존 신규 "${A_OTHER}; ${A_USE}" 일치
+prior_case "이 레포의 system.md 에는 owner-repo 답을 쓰지 않는다" 신규 '레포 기존' "$A_OVER" 다름
+mkdir -p "$T/other-repo"
+awk -v r="$T/other-repo" 'NR == 2 { sub(/owner-repo=[^;]*;/, "owner-repo=" r ";") } { print }' "$RSYS" > "$T/rsys.other" && cp "$T/rsys.other" "$RSYS"
+prior_case "다른 레포의 것을 덮는다고 답했으면 신규 후보에 기존 기록도 일치" 신규 '레포 기존' "$A_OVER" 일치
+prior_case "다른 레포의 것에 답이 없으면 신규 후보에 기존 기록은 다름" 신규 '레포 기존' 없음 다름
+prior_case "다른 레포의 것에는 다른 문서 경우의 답을 쓰지 않는다" 기존 신규 "$A_USE" 다름
+write_system; write_reuse '검토 통과'
+prior_case "이 문서의 것이 된 디자인 시스템은 덮는다는 답과 상관없이 기존" 기존 신규 "$A_OTHER" 일치
 # A selection made in an attended call has an input of another shape.
 dir_reset; DV_IN=$DV_REQ; DV_RUN=대화형; DV_STATE=선택됨; DV_SEL=$(dv_select 1-A 대화형 대화형); write_dir
 input_case "대화형에서 고른 선택은 인터뷰 기록과 견주지 않는다" '안 봄'
