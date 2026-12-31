@@ -625,6 +625,7 @@ ORCH_TESTS := \
 	scripts/test-stage-foreground-wait-pretool-hook.sh \
 	scripts/test-process-kill-pretool-hook.sh \
 	scripts/test-liveness-agreement.sh \
+	scripts/test-merge-fresh.sh \
 	scripts/test-run-liveness.sh \
 	scripts/test-fleet-census.sh \
 	scripts/test-fleet-close.sh \

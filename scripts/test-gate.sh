@@ -3231,6 +3231,17 @@ REMOTE="$WORK/remote.git"
 ( git init -q --bare "$REMOTE" \
   && cd "$REPO" && git remote add origin "$REMOTE" \
   && git branch -M main && git push -q origin main ) >/dev/null 2>&1
+# 머지 신선도 가드는 대상 행의 원격 슬러그를 https URL 로 읽어 베이스 끝을 잰다.
+# 기본 픽스처의 두 대상(t/front, t/infra)을 이 베어 원격으로 돌리지 않으면 머지
+# 등급 행위마다 기기 밖의 없는 저장소를 60초 기다린 뒤 판정 미상 으로 거절된다.
+# push 주소는 제자리로 두는 pushInsteadOf 를 함께 건다 — 게이트의 push 원격 대조는
+# `remote get-url --push` 가 돌려준 주소의 슬러그를 보므로, 읽기 쪽 돌리기가 push
+# 주소까지 로컬 경로로 바꾸면 그 슬러그로 미는 push 가 원격 불일치로 막힌다.
+( cd "$REPO" \
+  && git config --add "url.$REMOTE.insteadOf" https://github.com/t/front.git \
+  && git config --add "url.$REMOTE.insteadOf" https://github.com/t/infra.git \
+  && git config "url.https://github.com/t/front.git.pushInsteadOf" https://github.com/t/front.git \
+  && git config "url.https://github.com/t/infra.git.pushInsteadOf" https://github.com/t/infra.git ) >/dev/null 2>&1
 
 WT=$(cd "$REPO" && git rev-parse --show-toplevel)
 CG=$(cd "$REPO" && git rev-parse --path-format=absolute --git-common-dir)
@@ -3801,6 +3812,7 @@ pre_static() {
   # file it scans through a pipe whose reader stops at the first match.
   scanned_files() {
     printf '%s\n' "$GATE" \
+      "$repo_root/plugins/cc-cmds/orchestrator/merge-fresh.sh" \
       "$repo_root/plugins/cc-cmds/orchestrator/worktree-cleanup.sh" \
       "$repo_root/plugins/cc-cmds/orchestrator/attention-round.sh" \
       "$repo_root/plugins/cc-cmds/orchestrator/watch.sh" \
@@ -5979,6 +5991,13 @@ SAPEOF
     mkdir -p "$SA_RUN" && printf '0\n' > "$SA_RUN/ci-layer"
   }
 
+  sa_slug_local() {
+    # sa_slug_local — 대상 행의 원격 슬러그 URL 을 이 픽스처의 베어 원격으로 돌린다.
+    # 머지 신선도 가드는 슬러그의 https URL 로 베이스 팁을 읽으므로, 돌리지 않으면
+    # 모든 머지 등급 행위가 기기 밖의 없는 저장소를 물어 판정 미상 으로 거절된다.
+    ( cd "$SA_REPO" && git config "url.$SA_REMOTE.insteadOf" "https://github.com/t/$SA_ID.git" ) >/dev/null 2>&1
+  }
+
   sa_new() {
     # sa_new <라벨> [상한] [룰설정 줄...] — 자기 저장소·베어 원격·세그먼트
     # 워크트리를 만들고 매니페스트와 인가 기록을 쓴다.
@@ -6011,6 +6030,7 @@ SAPEOF
     ( git init -q --bare "$SA_REMOTE" \
       && cd "$SA_REPO" && git remote add origin "$SA_REMOTE" \
       && git push -q origin main ) >/dev/null 2>&1
+    sa_slug_local
     # 베이스에서 끊는다. 공용 워크트리를 빌려 오면 그 팁이 베이스와 공통 조상이
     # 없어 착지가 애초에 가능하지 않은 상태에서 시작한다.
     ( cd "$SA_REPO" && git worktree add -q -b "$SA_SEGBR" "$SA_SEGWT" main ) >/dev/null 2>&1
@@ -7074,6 +7094,7 @@ pre_sb() {
     SA_LEDGER="$SA_WT/docs/pipeline-run/$SA_ID.md"
     SA_GRANT="$SA_WT/docs/pipeline-grant/$SA_ID.md"
     SA_RUN="$XDG_STATE_HOME/cc-cmds/run/$SA_ID"
+    sa_slug_local
     sa_manifest 선리뷰후머지
     sa_run_reset
   }
@@ -67339,9 +67360,9 @@ case "$(lsr93_hand "$lsr93_l" "$FX_MANIFEST" 이월 '다음 런의 답')" in
   "3|"*"이월 인계를 쓸 수 없습니다 — 런이 이미 끝났습니다"*) ok "95: TH1 끝난 런의 이월 인계는 exit 3 이다" ;;
   *) bad "95 TH1 끝난 런" "$(lsr93_hand "$lsr93_l" "$FX_MANIFEST" 이월 '다음 런의 답')" ;;
 esac
-# 기다릴 것 없는 대기 인계는 이월이 생겨도 거절되고, 문면은 기다릴 수 있는 대상(`CI 대기`·`master 대기`·`재검사 대기` 세그먼트, `리셋 대기` 키, `확인 대기` 기록, 보류한 push)을 모두 적는다.
+# 기다릴 것 없는 대기 인계는 이월이 생겨도 거절되고, 문면은 기다릴 수 있는 대상(`CI 대기`·`master 대기`·`재검사 대기`·`머지 차례 대기` 세그먼트, `리셋 대기` 키, `확인 대기` 기록, 보류한 push)을 모두 적는다.
 case "$(lsr93_hand "$lsr_root/th1/ledger.md" "$FX_MANIFEST" 대기 '기다릴 것')" in
-  "3|"*"nothing to wait on — no live stage or supervisor, no \`CI 대기\`, \`master 대기\` or \`재검사 대기\` segment, no \`리셋 대기\` key, no \`확인 대기\` record and no push held by the CI job budget, so a \`대기\` handoff is refused"*)
+  "3|"*"nothing to wait on — no live stage or supervisor, no \`CI 대기\`, \`master 대기\`, \`재검사 대기\` or \`머지 차례 대기\` segment, no \`리셋 대기\` key, no \`확인 대기\` record and no push held by the CI job budget, so a \`대기\` handoff is refused"*)
     ok "95: TH1 기다릴 것 없는 대기 인계는 기다릴 대상을 모두 적은 문면으로 거절된다" ;;
   *) bad "95 TH1 대기 문면" "$(lsr93_hand "$lsr_root/th1/ledger.md" "$FX_MANIFEST" 대기 '기다릴 것')" ;;
 esac
@@ -68785,9 +68806,9 @@ check "61c: 프로브가 돈 예보 전후로 부모 런 디렉터리 목록이 
   "$(cd "$SA_RUN" && find . | LC_ALL=C sort)" "$c61_ls0"
 
 # (3) 통과할 때 부모의 답은 프로브가 없는 머지의 것과 같다 — 로그 줄을 뺀 문면과 코드.
-# `msg` 에는 경고 줄이 남고 그 줄은 시각을 싣는다. 시각만 지워 비교한다 — 두 예보가
-# 다른 초에 불렸다는 것은 프로브가 바꾼 것이 아니다.
-c61_nots() { printf '%s' "$1" | sed -E 's/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z //g'; }
+# `msg` 에는 경고 줄이 남고 그 줄은 시각을 싣는다. 머지 신선도 예보는 머지할 HEAD 를 싣고,
+# 두 예보는 서로 다른 커밋을 잰다. 그 둘만 지워 비교한다 — 프로브가 바꾼 것이 아니다.
+c61_nots() { printf '%s' "$1" | sed -E -e 's/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z //g' -e 's/ HEAD=[0-9a-f]{40}/ HEAD=-/g'; }
 check "61c: 프로브가 통과한 예보의 문면과 코드가 프로브 없는 예보와 같다" \
   "$rc | $(c61_nots "$msg")" "$c61_rc0 | $(c61_nots "$c61_msg0")"
 
@@ -76985,7 +77006,7 @@ unset -f v88s_ans v88s_cl v88s_settle v88s_kind v88s_two
 
 # ---------------------------------------------------------------------------
 # 88b. 베이스 판정과 해소 — base-check 의 세 판정, 다음 오버레이, 해소 사이클, 상한
-# --- section: 88b | group: ledger_series | covers: gate_base_check_row, gate_base_next, gate_segment_review_next, gate_base_remote_tip, gate_segment_cycle_count, gate_base_resolve_basis_row, gate_record_row | anchors: 88b: 베이스가 리뷰 HEAD 의 조상이면 일치 다, 88b: 같은 R·판정 HEAD·베이스의 둘째 판정은 행을 더 쓰지 않는다, 88b: 원격 팁이 아직 이 저장소에 없으면 rc 3 이다, 88b: 깨끗이 합쳐지는 베이스는 이동 이고 다음은 머지 다, 88b: 충돌한 베이스는 충돌·일반 이고 다음은 베이스 해소 다, 88b: 충돌 행이 넷이면 다음은 베이스 해소 한도 다, 88b: 라우팅 기록이 없는 런은 충돌에도 다음이 머지 다, 88b: 해소 커밋이 선 HEAD 의 다음은 해소 리뷰 다, 88b: 해소 사이클 행이 기록된다, 88b: 해소 사이클 뒤의 다음은 머지 이고 베이스 판정은 일치 다, 88b: 다음이 해소 리뷰 가 아닌 세그먼트의 해소 사이클 행은 rc 3 이다 ---
+# --- section: 88b | group: ledger_series | covers: gate_base_check_row, gate_base_next, gate_segment_review_next, gate_base_remote_tip, gate_segment_cycle_count, gate_base_resolve_basis_row, gate_record_row | anchors: 88b: 베이스가 리뷰 HEAD 의 조상이면 일치 다, 88b: 같은 R·판정 HEAD·베이스의 둘째 판정은 행을 더 쓰지 않는다, 88b: 원격 팁이 아직 이 저장소에 없으면 rc 3 이다, 88b: 깨끗이 합쳐지는 베이스는 이동 이고 다음은 master 재합류 다, 88b: 충돌한 베이스는 충돌·일반 이고 다음은 베이스 해소 다, 88b: 충돌 행이 넷이면 다음은 베이스 해소 한도 다, 88b: 라우팅 기록이 없는 런은 충돌에도 다음이 머지 다, 88b: 해소 커밋이 선 HEAD 의 다음은 해소 리뷰 다, 88b: 해소 사이클 행이 기록된다, 88b: 해소 사이클 뒤의 다음은 머지 이고 베이스 판정은 일치 다, 88b: 다음이 해소 리뷰 가 아닌 세그먼트의 해소 사이클 행은 rc 3 이다 ---
 #
 # 리뷰를 통과한 세그먼트가 베이스와 충돌하면 머지가 거절되고 교대가 이유를 남기지 않고
 # 끝나던 결함을 막는 사슬을 잰다. 원격은 로컬 베어 저장소이고, 저장소 설정의
@@ -77044,9 +77065,9 @@ check "88b: base-check 는 -- 뒤의 인자를 받지 않는다 (rc 2)" \
 T188B=$(up88b b.txt 'b\n' up-clean)
 check "88b: 원격 팁이 아직 이 저장소에 없으면 rc 3 이다" "$(c88b "$L88B")/$(nb88b "$L88B")" "3/1"
 ( cd "$G88B" && git fetch -q origin ) >/dev/null 2>&1
-check "88b: 깨끗이 합쳐지는 베이스는 이동 이고 다음은 머지 다" \
-  "$(c88b "$L88B")|$(lsr_last_fields "$L88B" '베이스 판정' 베이스 판정 부류)|$(q88b "$L88B" gate_segment_review_next S)" \
-  "0|$T188B|이동|-|머지"
+check "88b: 깨끗이 합쳐지는 베이스는 이동 이고 다음은 master 재합류 다" \
+  "$(c88b "$L88B")|$(lsr_last_fields "$L88B" '베이스 판정' 베이스 판정 부류 신선도)|$(q88b "$L88B" gate_segment_review_next S)" \
+  "0|$T188B|이동|-|낡음|master 재합류"
 
 T288B=$(up88b a.txt 'Z\nb\nc\n' up-conflict)
 ( cd "$G88B" && git fetch -q origin ) >/dev/null 2>&1
@@ -77973,9 +77994,24 @@ gj_rec() {  # gj_rec — 마지막 정지 기록의 추천·추천 근거 머리
     "$(sed -n 's/^\*\*추천 근거\*\*: \(기기 사실\):.*/\1/p' "$f")" "$o"
 }
 
-GJ_X=$( ( cd "$SA_REPO" && git checkout -q main && printf 'fix\n' > fix.txt && git add -A && git commit -qm fix \
+# 픽스처의 원격 슬러그에는 릴리스 경로 목록이 없어, 베이스가 움직이면 신선도는 늘 낡음 이고
+# 차례를 쥔 세그먼트의 다음은 낡은 베이스 재합류가 먼저 가져간다. GitHub 충돌 갈래는 베이스가
+# 릴리스 경로만 바꾼 이동에서 닿으므로, 이 절 동안만 이 슬러그의 목록을 베이스의 고침
+# fix.txt 하나로 둔다. 게이트는 같은 셸의 서브셸에서 돌므로 함수 대역이 그대로 닿는다.
+eval "gj_release_paths_orig() $(declare -f merge_fresh_release_paths | tail -n +2)"
+GJ_SLUG=$(printf 't/%s' "$SA_ID" | tr '[:upper:]' '[:lower:]')
+eval "merge_fresh_release_paths() {
+  case \"\$(printf '%s' \"\${1:-}\" | tr '[:upper:]' '[:lower:]')\" in
+    '$GJ_SLUG') printf '%s\n' fix.txt ;;
+    *) gj_release_paths_orig \"\$@\" ;;
+  esac
+}"
+
+# 두 커밋은 바꾼 파일 하나만 담는다 — 메인 워크트리의 매니페스트와 원장까지 담으면 베이스의
+# 고침이 위 목록 밖을 바꿔 낡음 이 되고, gj-y 에서 main 으로 돌아갈 때 그 파일들이 지워진다.
+GJ_X=$( ( cd "$SA_REPO" && git checkout -q main && printf 'fix\n' > fix.txt && git add fix.txt && git commit -qm fix \
           && git push -q origin main && git rev-parse HEAD ) 2>/dev/null)
-GJ_Y=$( ( cd "$SA_REPO" && git checkout -q -b gj-y "$GJ_X" && printf 'other\n' > work.txt && git add -A && git commit -qm y \
+GJ_Y=$( ( cd "$SA_REPO" && git checkout -q -b gj-y "$GJ_X" && printf 'other\n' > work.txt && git add work.txt && git commit -qm y \
           && git push -q origin gj-y && git rev-parse HEAD && git checkout -q main ) 2>/dev/null)
 gj_list "$GJ_SHA"; gj_view DIRTY "$GJ_SHA"
 
@@ -78058,6 +78094,380 @@ check "88h-3: 병합한 HEAD 의 일치 판정은 DIRTY 여도 머지 이고 정
   "$gj_mb|$gj_mrow|$gj_mnext|$rc|$(gj_rec)" \
   "0|일치|$GJ_M|DIRTY|$GJ_M|머지|0|세그먼트 park|기기 사실|합쳤는데도"
 if [ -n "$GJ_PREV_GH" ]; then CC_REMOTE_GH="$GJ_PREV_GH"; export CC_REMOTE_GH; else unset CC_REMOTE_GH; fi
+eval "merge_fresh_release_paths() $(declare -f gj_release_paths_orig | tail -n +2)"
+unset -f gj_release_paths_orig
+
+# ---------------------------------------------------------------------------
+# 88fr. 머지 신선도 가드와 기계 전역 머지 차례 — 낡은 베이스의 거절, 차례 기다림, 재합류 셈, 대기와 깨움
+# --- section: 88fr | group: mf | covers: act, plan, admit, handoff, relay, feed, gate_check_merge_fresh, gate_merge_moves_base, gate_merge_fresh_heads, gate_merge_fresh_judge, gate_merge_fresh_forecast, gate_base_tip, gate_merge_why_fit, gate_merge_turn_enter, gate_merge_turn_next, gate_merge_turn_tally, gate_merge_turn_rejoin_row, gate_merge_turn_settle, gate_merge_turn_settle_why, gate_merge_turn_release_run, gate_merge_unknown_streak, gate_merge_stuck_alert, gate_relay_merge_segments, gate_relay_merge_wake, gate_relay_wake_timeout, gate_refusal_block, merge_fresh_verdict, merge_turn_join, merge_turn_try, merge_turn_release, merge_turn_state | anchors: 88fr: 예보는 낡음 을 찍고 행도 차례도 남기지 않는다, 88fr: 낡은 베이스의 머지는 rc 3 이고 park 도 blocked 행도 없다, 88fr: 거절된 머지는 원격 베이스를 옮기지 않는다, 88fr: 로컬에서 합친 커밋의 베이스 push 는 세그먼트 브랜치 끝으로 판정해 rc 3 이다, 88fr: 같은 커밋의 CI 재실행 뒤에도 낡음 이고 같은 행을 다시 쓰지 않는다, 88fr: 이슈·코멘트·브랜치 push 는 가드에 걸리지 않는다, 88fr: 결속 없는 머지와 push 여럿과 답하지 않는 원격은 미상 으로 rc 3 이다, 88fr: 이어진 미상 셋이면 게이트가 차례와 줄을 놓는다, 88fr: 되풀이 차단이 거절한 머지는 차례도 머지 신선도 행도 남기지 않는다, 88fr: 맨 형태의 머지는 rc 3 이고 차례도 머지 신선도 행도 남기지 않는다, 88fr: 긴 사유는 잘려도 베이스·HEAD·판정·결과는 그대로다, 88fr: 베이스를 합친 머리의 머지는 포함 이고 통과하며 차례를 놓는다, 88fr: 다른 런이 차례를 쥐면 새 머리의 머지는 차례 기다림 으로 거절된다, 88fr: 차례가 풀리면 같은 머지가 통과한다, 88fr: 베이스 끝의 세 갈래는 슬러그·origin·로컬 브랜치다, 88fr: 다음 표의 각 줄이 제 값을 낸다, 88fr: 재합류 셈은 줄 밖 머지만 세고 한도와 셈은 재시도 답이 지운다, 88fr: 차례의 첫 재합류는 대기 중 낡음 이고 그 뒤는 줄 밖 머지 다, 88fr: 미상 거절의 연속은 다른 판정과 인계에서 다시 센다, 88fr: 이어진 거절이 3600초를 넘으면 알림 행 하나만 쓰고 다른 런의 차례가 그 이어짐을 끊는다, 88fr: 진행 채널은 머지 차례 행 가운데 알림 만 싣는다, 88fr: 머지 차례 대기 필드는 꼴·사유·다음 값을 가려 거절한다, 88fr: 길이 상한을 넘는 머지 차례 대기 인계는 거절되고 행이 없다, 88fr: 대기 인계는 줄을 지키고 이월 인계는 줄과 차례를 놓는다, 88fr: 정리는 쥔 차례와 기다리는 항목에 같은 기준을 걸고 드라이버와 다른 런의 항목은 둔다, 88fr: 세그먼트 없는 항목은 쥔 차례와 만료된 자리만 놓는다, 88fr: 릴레이는 차례 상태와 마지막 판정으로 깨움을 가른다, 88fr: 머지 차례를 기다리는 동안 시한은 폴링 간격을 넘지 않는다 ---
+#
+# 세그먼트의 변경은 work.txt, 베이스의 이동은 겹치지 않는 up.txt 다. 낡은 베이스의 머지는
+# 결속된 `gh api … /pulls/1/merge -f sha=…` 이고, 베이스를 담은 머지는 sa_merge 의
+# `git push origin <세그먼트>:main` 이다. 가드는 베이스를 옮기는 행위에만 선다. 차례
+# 디렉터리는 픽스처마다 다른 원격 슬러그 아래라 다른 절의 차례와 섞이지 않는다.
+# ---------------------------------------------------------------------------
+pre_sa
+pre_ledger_series
+sa_new "머지 신선도" 선머지후리뷰
+SA_PREAUTH_EXTRA='gh api'; sa_manifest 선머지후리뷰
+FR_SHA=$(sa_commit '작업')
+sa_seg_row FR 선머지후리뷰
+fr_last() {  # fr_last <계열> <필드…> — 그 계열 마지막 행의 필드 값들을 | 로 잇는다
+  local r f out='' sep=''
+  r=$( { grep "^- \`$1\` " "$SA_LEDGER" || true; } | tail -1); shift
+  for f in "$@"; do out="$out$sep$(sa_field "$r" "$f")"; sep='|'; done
+  printf '%s' "$out"
+}
+fr_n() { { grep -c "^- \`$1\` " "$SA_LEDGER" || true; }; }
+fr_up() {  # fr_up <줄> — 원격 베이스를 겹치지 않는 커밋 하나로 옮기고 그 sha 를 찍는다
+  ( cd "$SA_REPO" && git checkout -q main && printf '%s\n' "$1" >> up.txt && git add up.txt \
+      && git commit -qm "$1" && git push -q origin main && git rev-parse HEAD ) 2>/dev/null
+}
+fr_remote() { git --git-dir="$SA_REMOTE" rev-parse main; }
+fr_sa() {
+  # fr_sa <명령…> — 게이트를 올린 서브셸에서 이 픽스처 런의 원장·매니페스트로 한 명령을 부른다.
+  ( gate_seam_enter; set +e
+    unset CC_PIPELINE_SHIFT_ID CC_PIPELINE_STAGE_ID
+    MANIFEST=$SA_MANIFEST LEDGER=$SA_LEDGER RUN_DIR=$SA_RUN RUN_ID=$SA_ID
+    cd "$SA_WT" && "$@" )
+}
+fr_state() { fr_sa merge_turn_state "$FR_RD" "$SA_ID" FR 2>/dev/null | cut -f1; }
+fr_chk_in() {
+  local c=0
+  GATE_ACT_CWD=$SA_SEGWT
+  cd "$SA_SEGWT" && gate_push_base_updates main "$@" >/dev/null 2>&1
+  if gate_merge_moves_base merge main "$@"; then
+    gate_check_merge_fresh FR main >/dev/null 2>&1 || c=$?
+    printf 'rc=%s' "$c"
+  else
+    printf '안 걸림'
+  fi
+}
+fr_chk() { fr_sa fr_chk_in "$@"; }  # fr_chk <argv…> — 그 행위에 가드가 서는지, 서면 그 rc
+FR_RD=$(fr_sa merge_turn_repo_dir "t/$SA_ID" "$SA_WT")
+FR_PUT=(gh api -X PUT "repos/t/$SA_ID/pulls/1/merge" -f "sha=$FR_SHA")
+
+FR_X=$(fr_up 'base 1')
+fr_r0=$(fr_n '머지 신선도')
+sp_plan FR 머지 "${FR_PUT[@]}"
+case "$msg" in *'머지 신선도 예보: 판정=낡음'*) fr_p=낡음 ;; *) fr_p="없음:$msg" ;; esac
+check "88fr: 예보는 낡음 을 찍고 행도 차례도 남기지 않는다" \
+  "$rc|$fr_p|$(( $(fr_n '머지 신선도') - fr_r0 ))|$(fr_state)" "0|낡음|0|줄 밖"
+
+# 가드는 실행 앞에서 거절하므로 gh 는 불리지 않는다.
+fr_b0=$(fr_n blocked)
+sp_act FR 머지 "${FR_PUT[@]}"
+case "$msg" in *'머지 거절 — 세그먼트 FR'*) fr_m=거절문 ;; *) fr_m="없음:$msg" ;; esac
+check "88fr: 낡은 베이스의 머지는 rc 3 이고 park 도 blocked 행도 없다" \
+  "$rc|$fr_m|$(fr_last '머지 신선도' 판정 차례 결과 HEAD 베이스 경로)|$(( $(fr_n blocked) - fr_b0 ))|$(fr_n park)" \
+  "3|거절문|낡음|쥠|거절|$FR_SHA|$FR_X|라우터|0|0"
+check "88fr: 거절된 머지는 원격 베이스를 옮기지 않는다" "$(fr_remote)" "$FR_X"
+
+# 베이스 뒤에 선 브랜치를 그대로 미는 push 는 git 이 스스로 거절하므로, 낡은 HEAD 를 베이스로
+# 미는 길은 로컬에서 합친 커밋이다. 그 커밋은 늘 베이스를 품지만 검사는 세그먼트 끝에서 돌았다.
+FR_LM=$( ( cd "$SA_REPO" && t=$(git merge-tree --write-tree "$FR_X" "$FR_SHA") \
+           && git commit-tree "$t" -p "$FR_X" -p "$FR_SHA" -m 'merge: local' ) 2>/dev/null)
+fr_c=$(fr_chk git push origin "$FR_LM:main")
+check "88fr: 로컬에서 합친 커밋의 베이스 push 는 세그먼트 브랜치 끝으로 판정해 rc 3 이다" \
+  "${#FR_LM}|$fr_c|$(fr_last '머지 신선도' 판정 HEAD)" "40|rc=3|낡음|$FR_SHA"
+
+fr_r0=$(fr_n '머지 신선도')
+printf -- '- `CI 처분` | 세그먼트=FR | 처분=재실행 | head sha=%s | 기록 시각=%s\n' \
+  "$FR_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$SA_LEDGER"
+fr_c=$(fr_chk "${FR_PUT[@]}")
+check "88fr: 같은 커밋의 CI 재실행 뒤에도 낡음 이고 같은 행을 다시 쓰지 않는다" \
+  "$fr_c|$(fr_last '머지 신선도' 판정)|$(( $(fr_n '머지 신선도') - fr_r0 ))" "rc=3|낡음|0"
+
+fr_c="$(fr_chk gh issue create --title t --body b)/$(fr_chk gh issue comment 5 --body x)"
+fr_c="$fr_c/$(fr_chk gh pr comment 1 --body x)/$(fr_chk git push origin "$SA_SEGBR")"
+check "88fr: 이슈·코멘트·브랜치 push 는 가드에 걸리지 않는다" \
+  "$fr_c|$(( $(fr_n '머지 신선도') - fr_r0 ))" "안 걸림/안 걸림/안 걸림/안 걸림|0"
+
+fr_c1="$(fr_chk gh pr merge 1 --squash)|$(fr_last '머지 신선도' 판정 HEAD 사유)"
+fr_c2="$(fr_chk find . -maxdepth 0 -exec git push origin "$FR_LM:main" \; -exec git push origin "$FR_LM:main" \;)|$(fr_last '머지 신선도' 판정 HEAD)"
+case "$(fr_last '머지 신선도' 사유)" in '한 행위에 push 가 여럿이다'*) fr_c2="$fr_c2|여럿" ;; esac
+fr_s=$(fr_state)
+( cd "$SA_REPO" && git config --unset-all "url.$SA_REMOTE.insteadOf" \
+    && git config "url.$SA_ROOT/none.git.insteadOf" "https://github.com/t/$SA_ID.git" ) >/dev/null 2>&1
+fr_c3="$(fr_chk "${FR_PUT[@]}")|$(fr_last '머지 신선도' 판정 베이스 HEAD)"
+( cd "$SA_REPO" && git config --unset-all "url.$SA_ROOT/none.git.insteadOf" ) >/dev/null 2>&1
+sa_slug_local
+case "$fr_c1" in 'rc=3|미상|미상|결속 없는 머지'*) fr_c1=결속없음 ;; esac
+check "88fr: 결속 없는 머지와 push 여럿과 답하지 않는 원격은 미상 으로 rc 3 이다" \
+  "$fr_c1/$fr_c2/$fr_c3" "결속없음/rc=3|미상|미상|여럿/rc=3|미상|미상|$FR_SHA"
+check "88fr: 이어진 미상 셋이면 게이트가 차례와 줄을 놓는다" \
+  "$fr_s|$(fr_state)|$(fr_last '머지 차례' 행위 사유)" "쥠|줄 밖|놓음|미상 3회"
+
+# 되풀이 차단은 대상 훅이 거절한 같은 행위를 막는다. 그 거절 행을 게이트의 기록자로 써 둔다.
+fr_refused() {
+  local dig
+  dig=$(printf '%s' "$*" | shasum -a 256); dig=${dig%% *}
+  gate_refusal_condition main FR -
+  gate_refusal_row main FR 교대 감쌈 예측 "$dig" "$*" '대상 훅의 거절'
+}
+fr_sa fr_refused "${FR_PUT[@]}" >/dev/null 2>&1
+fr_r0=$(fr_n '머지 신선도'); fr_t0=$(fr_n '머지 차례')
+sp_act FR 머지 "${FR_PUT[@]}"
+case "$msg" in *'refused this act before'*) fr_m=되풀이 ;; *) fr_m="없음:$msg" ;; esac
+check "88fr: 되풀이 차단이 거절한 머지는 차례도 머지 신선도 행도 남기지 않는다" \
+  "$rc|$fr_m|$(( $(fr_n '머지 신선도') - fr_r0 ))|$(( $(fr_n '머지 차례') - fr_t0 ))|$(fr_state)" "3|되풀이|0|0|줄 밖"
+
+# 맨 형태 — 런 훅이 남기는 요청 파일을 그 꼴대로 두고 admit 을 부른다.
+fr_key=$(fr_sa gate_thp thp_key_norm "$SA_ID#1")
+mkdir -p "$SA_RUN/admit/req"
+jq -nc --arg c "${FR_PUT[*]}" --arg d "$SA_WT" --arg w "$SA_ID#1" --argjson t "$(date -u +%s)" \
+  '{id: "R-fr", command_b64: ($c | @base64), cwd: $d, project_dir: $d, caller: $w, tool_use_id: "", recorded: $t}' \
+  > "$SA_RUN/admit/req/$fr_key"
+fr_h=$(SAH)
+CC_PIPELINE_SHIFT_ID="$SA_ID#1" CC_PIPELINE_STAGE_ID='' CC_PIPELINE_SEGMENT='' \
+  sag admit --request last --manifest "$SA_MANIFEST" --target main --segment FR --cutpoint 머지 \
+    --surface 외부상태변경 --reach 협업 --snapshot-digest "$fr_h" --rationale x
+case "$msg" in *'맨 형태로 받지 않습니다'*) fr_m=맨거절 ;; *) fr_m="없음:$msg" ;; esac
+fr_tk=$(ls "$SA_RUN/admit/ticket" 2>/dev/null | wc -l | tr -d ' ')
+check "88fr: 맨 형태의 머지는 rc 3 이고 차례도 머지 신선도 행도 남기지 않는다" \
+  "$rc|$fr_m|$fr_tk|$(( $(fr_n '머지 신선도') - fr_r0 ))|$(( $(fr_n '머지 차례') - fr_t0 ))|$(fr_state)" "3|맨거절|0|0|0|줄 밖"
+
+fr_long() {
+  merge_fresh_verdict() { printf '낡음\t%03000d' 0; }
+  gate_merge_fresh_judge FR main "$SA_WT" "$FR_SHA"
+}
+fr_c=0; fr_sa fr_long >/dev/null 2>&1 || fr_c=$?
+fr_len=$( { grep '^- `머지 신선도` ' "$SA_LEDGER" || true; } | tail -1 | wc -c | tr -d ' ')
+check "88fr: 긴 사유는 잘려도 베이스·HEAD·판정·결과는 그대로다" \
+  "$fr_c|$(fr_last '머지 신선도' 베이스 HEAD 판정 결과)|$(( fr_len > 900 && fr_len <= 1024 ))" \
+  "3|$FR_X|$FR_SHA|낡음|거절|1"
+
+FR_M=$( ( cd "$SA_SEGWT" && git merge -q --no-ff -m 'merge: base' "$FR_X" && git rev-parse HEAD ) 2>/dev/null)
+sa_merge FR
+check "88fr: 베이스를 합친 머리의 머지는 포함 이고 통과하며 차례를 놓는다" \
+  "$rc|$(fr_last '머지 신선도' 판정 차례 결과 HEAD)|$(fr_remote)|$(fr_state)" "0|포함|쥠|통과|$FR_M|$FR_M|줄 밖"
+
+# 차례 기다림 — 선머지후리뷰 의 머지는 리뷰 의무를 내고 다음 머지는 그 의무에 막히므로,
+# 의무가 없는 새 픽스처 런에서 잰다. 그 런의 원격 슬러그가 다르니 차례 디렉터리도 다르다.
+sa_new "머지 차례" 선머지후리뷰
+FR_N=$(sa_commit '작업 2')
+sa_seg_row FR 선머지후리뷰
+FR_RD=$(fr_sa merge_turn_repo_dir "t/$SA_ID" "$SA_WT")
+FR_B=$(fr_remote)
+mkdir -p "$WORK/fr-other-run"
+fr_sa merge_turn_join "$FR_RD" OTHER "$WORK/fr-other-run" X >/dev/null 2>&1 || true
+fr_sa merge_turn_try "$FR_RD" OTHER X >/dev/null 2>&1 || true
+sa_merge FR
+case "$(fr_last '머지 신선도' 사유)" in '차례 기다림 — 앞 1개, OTHER.X;'*) fr_w=기다림사유 ;; *) fr_w="없음:$(fr_last '머지 신선도' 사유) / $msg" ;; esac
+check "88fr: 다른 런이 차례를 쥐면 새 머리의 머지는 차례 기다림 으로 거절된다" \
+  "$rc|$(fr_last '머지 신선도' 판정 차례 결과 HEAD)|$fr_w|$(fr_sa merge_turn_state "$FR_RD" "$SA_ID" FR | cut -f1-2 | tr '\t' ' ')|$(fr_remote)" \
+  "3|포함|없음|거절|$FR_N|기다림사유|기다림 1|$FR_B"
+
+fr_sa merge_turn_release "$FR_RD" OTHER X '픽스처' >/dev/null 2>&1 || true
+sa_merge FR
+check "88fr: 차례가 풀리면 같은 머지가 통과한다" \
+  "$rc|$(fr_last '머지 신선도' 판정 차례 결과)|$(fr_remote)" "0|포함|쥠|통과|$FR_N"
+
+# 베이스 끝의 세 갈래 — 슬러그의 원격, origin, 로컬 브랜치가 서로 다른 커밋을 가리킨다.
+FR_T="$WORK/fr-tip"; rm -rf "$FR_T"; mkdir -p "$FR_T"
+( git init -q --bare "$FR_T/slug.git" && git init -q --bare "$FR_T/origin.git" && git init -q "$FR_T/repo" \
+  && cd "$FR_T/repo" && git config user.email t@example.invalid && git config user.name T \
+  && git config "url.$FR_T/slug.git.insteadOf" https://github.com/t/fr-tip.git \
+  && git commit -q --allow-empty -m one && git branch -M main && git remote add origin "$FR_T/origin.git" \
+  && git push -q origin main && git commit -q --allow-empty -m two \
+  && git push -q "$FR_T/slug.git" main && git commit -q --allow-empty -m three ) >/dev/null 2>&1
+fr_tip() {  # fr_tip <슬러그|""> — 그 슬러그를 단 대상의 베이스 끝
+  FR_SLUG=$1
+  target_field() { case "$2" in '원격 슬러그') printf '%s' "$FR_SLUG" ;; '베이스 브랜치') printf main ;; esac; }
+  base_branch() { printf main; }
+  gate_base_tip main "$FR_T/repo" 2>/dev/null || printf '읽지못함'
+}
+fr_t1=$(fr_sa fr_tip t/fr-tip); fr_t2=$(fr_sa fr_tip '')
+( cd "$FR_T/repo" && git remote remove origin ) >/dev/null 2>&1
+fr_t3=$(fr_sa fr_tip '')
+check "88fr: 베이스 끝의 세 갈래는 슬러그·origin·로컬 브랜치다" "$fr_t1|$fr_t2|$fr_t3" \
+  "$(cd "$FR_T/repo" && printf '%s|%s|%s' "$(git rev-parse main~1)" "$(git rev-parse main~2)" "$(git rev-parse main)")"
+
+# 원장 판독 — 행만 놓고 읽는다. 행의 꼴은 게이트가 쓰는 것과 같다.
+fr_new() { FR_L=$(lsr_ledger "$1"); }
+fr_row() { printf -- '- `%s` | %s\n' "$1" "$2" >> "$FR_L"; }
+fr_turn() { fr_row '머지 차례' "세그먼트=$1 | 레포=r | 행위=$2 | 사유=$3 | 상대=- | 순번=1 | 기록 시각=2026-01-01T00:00:00Z"; }
+fr_mf() { fr_row '머지 신선도' "세그먼트=S | 대상=t | 경로=라우터 | 베이스=b | HEAD=h | 판정=$1 | 차례=$2 | 결과=$3 | 사유=$4 | 기록 시각=$5"; }
+fr_in() { lsr_in Linux "$FR_L" - lsr_rp_in "$FX_MANIFEST" "$@"; }
+
+# 다음 표 — 차례 상태·최신 판정 행·셈·GitHub 재합류를 줄마다 정해 두고 값을 읽는다.
+fr_next_in() {
+  # fr_next_in <차례 상태> <판정> <신선도> <GitHub 재합류 0|1> <표의 값>
+  FR_ST=$1 FR_GH=$4
+  gate_merge_turn_rd_of() { printf x; }
+  merge_turn_state() { printf '%s\t0\t' "$FR_ST"; }
+  gate_segment_worktree() { printf w; }
+  gate_commit_in() { printf '%s' "$2"; }
+  gate_base_github_rejoin_row_due() { [ "$FR_GH" = 1 ]; }
+  gate_merge_turn_next S h "- \`베이스 판정\` | 세그먼트=S | 판정=$2 | 신선도=$3 | 판정 HEAD=h" "$5"
+}
+fr_next() { local v; v=$(fr_in fr_next_in "$@"); printf '%s' "${v:-표의 값}"; }
+fr_new fr-next
+fr_turn S 잡음 -
+fr_nx="$(fr_next 쥠 이동 낡음 0 머지)/$(fr_next 쥠 이동 포함 1 머지)/$(fr_next 기다림 이동 낡음 0 머지)"
+fr_nx="$fr_nx/$(fr_next '줄 밖' 이동 낡음 0 머지)/$(fr_next '잡을 수 있음' 이동 낡음 0 머지)/$(fr_next 쥠 일치 포함 0 머지)/$(fr_next 쥠 이동 낡음 0 'CI 대기')"
+fr_turn S 재합류 '줄 밖 머지'; fr_turn S 재합류 '줄 밖 머지'; fr_turn S 재합류 '줄 밖 머지'
+fr_nx="$fr_nx/$(fr_next 쥠 이동 낡음 0 머지)"
+fr_turn S 놓음 '종결'; fr_turn S 잡음 -
+fr_nx="$fr_nx/$(fr_next 쥠 이동 낡음 0 머지)"
+fr_turn S 놓음 '재합류 한도'
+fr_nx="$fr_nx/$(fr_next '줄 밖' 이동 포함 0 '해소 리뷰')"
+check "88fr: 다음 표의 각 줄이 제 값을 낸다" "$fr_nx" \
+  "master 재합류/master 재합류/머지 차례 대기/표의 값/표의 값/표의 값/표의 값/재합류 한도/master 재합류/재합류 한도"
+
+fr_new fr-tally
+fr_tally() { fr_in gate_merge_turn_tally S | tr '\t' ' '; }
+fr_turn S 잡음 -; fr_turn S 재합류 '대기 중 낡음'; fr_turn T 재합류 '줄 밖 머지'; fr_turn S 재합류 '줄 밖 머지'
+fr_t=$(fr_tally)
+fr_turn S 놓음 '종결'; fr_turn S 잡음 -
+fr_t="$fr_t|$(fr_tally)"
+fr_turn S 재합류 '줄 밖 머지'; fr_turn S 재합류 '줄 밖 머지'; fr_turn S 놓음 '재합류 한도'
+fr_t="$fr_t|$(fr_tally)"
+fr_row '중단 답' '세그먼트=S | 선택지=재시도 | 기록 시각=2026-01-01T00:04:00Z'
+fr_t="$fr_t|$(fr_tally)"
+check "88fr: 재합류 셈은 줄 밖 머지만 세고 한도와 셈은 재시도 답이 지운다" "$fr_t" "1 0 1|1 0 0|3 1 1|0 0 1"
+
+fr_new fr-rejoin
+fr_rj() { gate_merge_turn_rd_of() { printf '%s' "$lsr_root/fr-none"; }; gate_merge_turn_rejoin_row S; }
+fr_turn S 잡음 -
+fr_in fr_rj >/dev/null 2>&1; fr_in fr_rj >/dev/null 2>&1
+check "88fr: 차례의 첫 재합류는 대기 중 낡음 이고 그 뒤는 줄 밖 머지 다" \
+  "$( { grep '| 행위=재합류 ' "$FR_L" || true; } | sed 's/.*| 사유=\([^|]*\) |.*/\1/' | tr '\n' ';')" "대기 중 낡음;줄 밖 머지;"
+
+fr_new fr-streak
+fr_mf 미상 쥠 거절 x 2026-01-01T00:00:00Z; fr_mf 낡음 쥠 거절 x 2026-01-01T00:00:10Z
+fr_mf 미상 쥠 거절 x 2026-01-01T00:01:00Z; fr_mf 미상 쥠 거절 x 2026-01-01T00:02:00Z
+fr_t=$(fr_in gate_merge_unknown_streak S)
+fr_row 'handoff' '사유=대기 | 기록 시각=2026-01-01T00:03:00Z'
+fr_mf 미상 쥠 거절 x 2026-01-01T00:04:00Z
+check "88fr: 미상 거절의 연속은 다른 판정과 인계에서 다시 센다" "$fr_t|$(fr_in gate_merge_unknown_streak S)" "2|1"
+
+fr_new fr-alert
+fr_al() { fr_in gate_merge_stuck_alert S '' >/dev/null 2>&1; { grep -c '| 행위=알림 ' "$FR_L" || true; }; }
+fr_mf 미상 쥠 거절 '첫 사유' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+fr_t=$(fr_al)
+fr_new fr-alert
+fr_mf 미상 쥠 거절 '첫 사유' 2026-01-01T00:00:00Z
+fr_mf 포함 없음 거절 '차례 없음 — 마지막 사유' 2026-01-01T00:01:00Z
+fr_t="$fr_t|$(fr_al)|$(fr_al)|$( { grep '| 행위=알림 ' "$FR_L" || true; } | sed 's/.*| 사유=\([^|]*\) |.*/\1/')"
+fr_new fr-alert2
+fr_mf 미상 쥠 거절 '첫 사유' 2026-01-01T00:00:00Z
+fr_mf 포함 없음 거절 '차례 기다림 — 앞 1개, OTHER.X; x' 2026-01-01T00:01:00Z
+fr_t="$fr_t|$(fr_al)"
+fr_mf 미상 쥠 거절 '새 사유' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+fr_t="$fr_t|$(fr_al)"
+check "88fr: 이어진 거절이 3600초를 넘으면 알림 행 하나만 쓰고 다른 런의 차례가 그 이어짐을 끊는다" \
+  "$fr_t" "0|1|1|차례 없음 — 마지막 사유|0|0"
+
+fr_new fr-feed
+fr_feed() { bash "$repo_root/plugins/cc-cmds/orchestrator/feed.sh" --run-dir "${FR_L%/*}" --ledger "$FR_L" --once --stall 1200 2>&1; }
+fr_feed >/dev/null
+for fr_a in 줄섬 잡음 재합류 놓음 만료 회수; do fr_turn S "$fr_a" '실리지 않을 사유'; done
+fr_f1=$(fr_feed)
+fr_turn S 알림 '마지막 사유'
+fr_f2=$(fr_feed)
+case "$fr_f2" in *'머지 거절 지속 · 세그먼트 S · 마지막 사유 마지막 사유'*) fr_f2=알림줄 ;; esac
+check "88fr: 진행 채널은 머지 차례 행 가운데 알림 만 싣는다" "${fr_f1:-없음}|$fr_f2" "없음|알림줄"
+
+# 인계 필드 — 세그먼트의 다음 값은 대역이 내고, 미상 판정은 원장의 행이 낸다.
+fr_hand_in() {  # fr_hand_in <다음 값> <사유> <덧붙일 필드…>
+  local r=0
+  FR_NX=$1; FR_HW=$2; shift 2
+  gate_segment_ci_next() { printf '%s' "$FR_NX"; }
+  cc_relay_wait_stages() { :; }
+  gate_defer_handoff_unmet() { :; }
+  gate_past_deadline() { return 1; }
+  gate_record_row handoff - infra 교대=1 "사유=$FR_HW" '버린 선택지=-' '막힌 지점=x' '다음 후보=-' "$@" \
+    >/dev/null 2>&1 || r=$?
+  printf '%s' "$r"
+}
+fr_hand() { printf '%s:%s' "$(fr_in fr_hand_in "$@")" "$( { grep -c '^- `handoff` ' "$FR_L" || true; })"; }
+fr_new fr-hand
+fr_t="$(fr_hand '머지 차례 대기' 대기 '머지 차례 대기=A/B')/$(fr_hand '머지 차례 대기' 중단 '머지 차례 대기=A')"
+fr_t="$fr_t/$(fr_hand 리뷰 대기 '머지 차례 대기=S')/$(fr_hand '머지 차례 대기' 대기 '머지 차례 대기=-')"
+fr_t="$fr_t/$(fr_hand '머지 차례 대기' 대기 '머지 차례 대기=A,B')"
+fr_w1=$(fr_in gate_relay_merge_segments)
+fr_mf 미상 쥠 거절 x 2026-01-01T00:00:00Z
+fr_t="$fr_t/$(fr_hand 리뷰 대기 '머지 차례 대기=S')"
+fr_row handoff '교대=2 | 사유=중단 | 기록 시각=2026-01-01T00:01:00Z'
+fr_w2=$(fr_in gate_relay_merge_segments)
+check "88fr: 머지 차례 대기 필드는 꼴·사유·다음 값을 가려 거절한다" \
+  "$fr_t|$fr_w1|${fr_w2:-없음}" "2:0/2:0/3:0/3:0/0:1/0:2|A,B|없음"
+fr_new fr-hand
+fr_ids=$(awk 'BEGIN { for (i = 100; i < 125; i++) printf "%sSEG-%d-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", (i > 100 ? "," : ""), i }')
+check "88fr: 길이 상한을 넘는 머지 차례 대기 인계는 거절되고 행이 없다" \
+  "$(fr_hand '머지 차례 대기' 대기 "머지 차례 대기=$fr_ids")" "2:0"
+
+FR_LRD=$(fr_in merge_turn_repo_dir t/fr-hand "$WT")
+fr_lst() { fr_in merge_turn_state "$FR_LRD" LS "$1" | cut -f1; }
+fr_in merge_turn_join "$FR_LRD" LS "${FR_L%/*}" A >/dev/null 2>&1
+fr_t="$(fr_hand '머지 차례 대기' 대기 '머지 차례 대기=A')|$(fr_lst A)"
+fr_t="$fr_t|$(fr_hand '머지 차례 대기' 이월)|$(fr_lst A)"
+check "88fr: 대기 인계는 줄을 지키고 이월 인계는 줄과 차례를 놓는다" "$fr_t" "0:1|잡을 수 있음|0:2|줄 밖"
+
+# 항목 정리 — 세그먼트마다 다음 값·종결·사람 대기를 대역이 내고, 줄과 쥔 항목은 진짜 상태다.
+fr_new fr-settle
+FR_SRD=$(fr_in merge_turn_repo_dir t/fr-settle "$WT")
+fr_settle_in() {
+  gate_segment_terminal() { [ "$1" = END ]; }
+  gate_merge_turn_person_wait() { [ "$1" = HUM ]; }
+  gate_segment_ci_next() {
+    case "$1" in MRG) printf 머지 ;; WAIT) printf '머지 차례 대기' ;; BASE) printf '베이스 해소' ;; *) printf 리뷰 ;; esac
+  }
+  gate_merge_turn_settle
+}
+fr_line() {  # fr_line <쥘 세그먼트|""> <줄에 설 세그먼트…> — 빈 줄에 그 순서로 세운다
+  local h=$1 s; shift
+  rm -rf "$FR_SRD"
+  for s in "$@"; do fr_in merge_turn_join "$FR_SRD" LS "${FR_L%/*}" "$s"; done >/dev/null 2>&1
+  [ -z "$h" ] || fr_in merge_turn_try "$FR_SRD" LS "$h" >/dev/null 2>&1
+}
+fr_left() { ( LC_ALL=C; cd "$FR_SRD/q" && for f in *; do [ ! -e "$f" ] || printf '%s ' "$f"; done ); }
+fr_why() { { grep '| 행위=놓음 ' "$FR_L" || true; } | sed 's/.*| 세그먼트=\([^|]*\) |.*| 사유=\([^|]*\) |.*/\1:\2/' | tr '\n' ';'; }
+
+fr_line MRG MRG WAIT BASE END HUM DRV
+fr_in merge_turn__set "$FR_SRD/q/LS.DRV" driver_pid "$$" >/dev/null 2>&1
+fr_in merge_turn_join "$FR_SRD" LS2 "${FR_L%/*}" BASE >/dev/null 2>&1
+fr_in fr_settle_in >/dev/null 2>&1
+check "88fr: 정리는 쥔 차례와 기다리는 항목에 같은 기준을 걸고 드라이버와 다른 런의 항목은 둔다" \
+  "$(fr_left)|$(fr_why)" "LS.DRV LS.MRG LS.WAIT LS2.BASE |BASE:다음 베이스 해소;END:종결;HUM:사람 대기;"
+
+fr_new fr-settle
+fr_line '' MRG -
+fr_in fr_settle_in >/dev/null 2>&1; fr_t=$(fr_left)
+fr_in merge_turn__set "$FR_SRD/q/LS.-" expired 1 >/dev/null 2>&1
+fr_in fr_settle_in >/dev/null 2>&1; fr_t="$fr_t|$(fr_left)|$(fr_why)"
+fr_new fr-settle
+fr_line - -
+fr_in fr_settle_in >/dev/null 2>&1
+check "88fr: 세그먼트 없는 항목은 쥔 차례와 만료된 자리만 놓는다" \
+  "$fr_t|$(fr_left)|$(fr_why)" "LS.- LS.MRG |LS.MRG |-:맨 앞에서 잡지 않음;||-:세그먼트 없는 머지 뒤;"
+
+# 릴레이의 깨움 — 인계 시각은 epoch 1767225600 이고, 부르는 시각을 넘겨 준다.
+fr_wake_in() {  # fr_wake_in <차례 상태> <인계 뒤 초>
+  FR_ST=$1
+  gate_merge_turn_rd_of() { printf x; }
+  merge_turn_sweep() { :; }
+  merge_turn_state() { printf '%s\t0\t' "$FR_ST"; }
+  if gate_relay_merge_wake S $((1767225600 + $2)); then printf 깸; else printf 잠; fi
+}
+fr_wake() { fr_in fr_wake_in "$@"; }
+fr_new fr-wake
+fr_row handoff '교대=1 | 사유=대기 | 머지 차례 대기=S | 기록 시각=2026-01-01T00:00:00Z'
+fr_t="$(fr_wake '잡을 수 있음' 10)/$(fr_wake '줄 밖' 10)/$(fr_wake 쥠 10)/$(fr_wake 기다림 9999)"
+fr_t="$fr_t/$(fr_wake '형식 모름' 10)/$(fr_wake '형식 모름' 300)"
+fr_mf 미상 쥠 거절 x 2025-12-31T23:59:00Z
+fr_t="$fr_t|$(fr_wake '잡을 수 있음' 10)/$(fr_wake '줄 밖' 299)/$(fr_wake 쥠 299)/$(fr_wake 기다림 299)"
+fr_t="$fr_t|$(fr_wake '줄 밖' 300)/$(fr_wake 쥠 300)/$(fr_wake '형식 모름' 300)/$(fr_wake 기다림 300)/$(fr_wake 기다림 9999)"
+check "88fr: 릴레이는 차례 상태와 마지막 판정으로 깨움을 가른다" \
+  "$fr_t" "깸/깸/깸/잠/잠/깸|깸/잠/잠/잠|깸/깸/깸/잠/잠"
+fr_wt_in() {  # fr_wt_in <기다리는 세그먼트|""> <인계 뒤 초> — 그 시각의 시한
+  local n=$((1767225600 + $2))
+  GATE_RELAY_W_RESET="" GATE_RELAY_W_CI="" GATE_RELAY_CONFIRM_SET="" GATE_RELAY_SEAT_START=$n GATE_RELAY_W_MERGE=$1
+  gate_relay_wake_timeout "$n"
+}
+check "88fr: 머지 차례를 기다리는 동안 시한은 폴링 간격을 넘지 않는다" \
+  "$(fr_in fr_wt_in S 0)|$(fr_in fr_wt_in S 298)|$(fr_in fr_wt_in '' 0)" "5|2|30"
 
 # ---------------------------------------------------------------------------
 # 88c. 릴리스 메타만의 충돌 — 기대 트리, 고정 도우미, 머지 대조의 메타 해소
@@ -78316,8 +78726,8 @@ cf88c() {
 
 fx88cf frag segfrag88cf up88cf
 check "88c: 조각만 더한 세그먼트는 봇이 릴리스한 베이스와 충돌하지 않아 판정은 이동 이고 해소가 필요 없다" \
-  "$(cf88c)|$(lsr_last_fields "$FL88C" '베이스 판정' 베이스 판정 부류)|$(qf88c gate_segment_review_next S)" \
-  "0|$FT88C|이동|-|CI 대기"
+  "$(cf88c)|$(lsr_last_fields "$FL88C" '베이스 판정' 베이스 판정 부류 신선도)|$(qf88c gate_segment_review_next S)" \
+  "0|$FT88C|이동|-|낡음|master 재합류"
 
 fx88cf old segold88cf up88cf
 check "88c: 기존 방식 세그먼트는 봇이 조립한 머리 항목의 베이스와 릴리스 메타 로 충돌한다" \
@@ -85899,7 +86309,9 @@ rv106_new "스킬 문면 그대로" 직접 허용 "$(printf -- '- `리뷰 PR` | 
     && git push -q origin HEAD:refs/pull/13/head \
     && printf 'p13b\n' >> f.txt && git commit -qam pr13b \
     && git push -q origin HEAD:refs/heads/feat13 && git checkout -q main ) >/dev/null 2>&1
-( cd "$SA_REPO" && git config remote.origin.pushurl "https://github.com/t/$SA_ID.git" ) >/dev/null 2>&1
+# 슬러그 URL 을 베어 원격으로 돌리는 설정은 지운다. 남기면 pushurl 이 로컬 경로로 읽혀 대상과 맞지 않는다.
+( cd "$SA_REPO" && git config remote.origin.pushurl "https://github.com/t/$SA_ID.git" \
+    && git config --unset-all "url.$SA_REMOTE.insteadOf" ) >/dev/null 2>&1
 rv108_w1=$(rv106_wt P1); rv108_w2=$(rv106_wt P2); rv108_w3=$(rv106_wt P3)
 rv108_w4=$(rv106_wt P4); rv108_w5=$(rv106_wt P5); rv108_w6=$(rv106_wt P6)
 rv108_slug=$( ( cd "$SA_WT" && gate_inproc snapshot --manifest "$SA_MANIFEST" 2>/dev/null ) \
@@ -86108,7 +86520,8 @@ check "108: 협업으로 받는 fetch 는 이 런의 리뷰 ref 로만 받는 �
 rv106_new "커밋 id 첫 고정의 재리뷰" 직접 허용 "$(printf -- '- `사전 인가` | 형태=git fetch | 사유=테스트\n- `사전 인가` | 형태=git worktree | 사유=테스트')" 커밋
 ( cd "$SA_REPO" && git checkout -q pr7 && printf 'n1\n' >> a.txt && git commit -qam n1 \
     && git push -q origin HEAD:refs/heads/feat7 && git checkout -q main \
-    && git config remote.origin.pushurl "https://github.com/t/$SA_ID.git" ) >/dev/null 2>&1
+    && git config remote.origin.pushurl "https://github.com/t/$SA_ID.git" \
+    && git config --unset-all "url.$SA_REMOTE.insteadOf" ) >/dev/null 2>&1
 rv108_n1=$(git --git-dir="$SA_REMOTE" rev-parse refs/heads/feat7)
 rv108_pv7() {  # rv108_pv7 <헤드 sha> — gh 대역이 PR 7 에 내는 메타와 pulls API 헤드
   jq -nc --arg h "$1" '{state: "OPEN", isCrossRepository: false, headRefName: "feat7", headRefOid: $h}' \
@@ -89406,7 +89819,7 @@ o110h=$(CC_GATE_LOADAVG="$a110h/low" CC_GATE_LOAD_WAIT_SAMPLE_TEST_SECONDS=1 CC_
   GATE_RELAY_FP=fp; GATE_RELAY_STARTED=""; GATE_RELAY_SEAT_START=$(date -u +%s)
   r=0; gate_relay_wait 2>&1 || r=$?; printf "rc=%s\n" "$r"')
 check "110h: 교대 대기가 재검사 세그먼트를 적고 낮은 부하에서 끝난다" \
-  "$(printf '%s\n' "$o110h" | { grep -c '교대 대기 — .* · 재검사 RF$' || true; })|$(printf '%s\n' "$o110h" | { grep -cF '교대 대기 끝 — 낮은 부하가 3번 이어졌다 (RF)' || true; })|$(printf '%s\n' "$o110h" | tail -1)|$(next110h)" \
+  "$(printf '%s\n' "$o110h" | { grep -cE '교대 대기 — .* · 재검사 RF( · |$)' || true; })|$(printf '%s\n' "$o110h" | { grep -cF '교대 대기 끝 — 낮은 부하가 3번 이어졌다 (RF)' || true; })|$(printf '%s\n' "$o110h" | tail -1)|$(next110h)" \
   "1|1|rc=0|재검사"
 
 # 사람 대기로 세지 않는다 — 고정 그래프 런과 상한 기록은 사람을 기다린다.
