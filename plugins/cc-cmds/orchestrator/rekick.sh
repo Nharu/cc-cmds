@@ -344,6 +344,7 @@
 # bytes), which print nothing else.
 #
 #   detect         판정  재킥오프|대기|새 런|없음|진행 중|끝남 대기|완료|지정 불가  [<id>  [<base>]]
+#                  판정  후속 있음  <id>  <이어진 마지막 런>
 #                  판정  후보  <n>
 #                  남은 프로세스  스테이지|감독자|적용|교대|중계|대기 스테이지  <세그먼트|개수|->
 #                  후보  <id>  최신|-  살아 있음|대기|끝남|완료|무효화|판정불가  <대기 원인|->  <킥오프 일시>  <의도 첫 줄>
@@ -781,21 +782,28 @@ rk_visual_notice() {
 }
 
 # rk_approval_carry_notice — one `고지` line per approval a person gave in the
-# previous run that the new run cannot bring in, with the gate's reason
-# (`gate_chain_approval_source`). An approval that comes over is not named, and
+# previous run, or in a run behind it, that the new run cannot bring in, with
+# the gate's reason (`gate_chain_approval_lineage`), and one per class whose
+# search stopped at a link that does not hold. An approval that comes over is
+# not named, and
 # a gate child that could not answer prints nothing: the re-kickoff goes on
 # either way, and the new run's gate judges again.
 rk_approval_carry_notice() {
-  local key out res cls rec why
+  local key out res cls rec why from _
   key=$(manifest_field '요소' '설계 문서')
   case "$key" in ''|'(없음)') return 0 ;; esac
   out=$(rk_gate approval-source "$MANIFEST" "$RK_PREV" "$RK_PRD" "$RK_PL" "$RK_PG" "$RK_TMP/approval.err" \
         "$RK_PREV" "$(rk_doc_path "$key")" -)
-  while IFS="$TAB" read -r res cls rec why; do
+  while IFS="$TAB" read -r res cls rec why from _; do
     [ "$res" = '못 들임' ] || continue
+    case "$rec:$why" in
+      '-:계보 '*)
+        printf '고지\t이전 런 %s 앞의 계보를 따라가지 못해 %s 승인을 더 찾지 않았습니다 — %s\n' "$from" "$cls" "$why"
+        continue ;;
+    esac
     rec=${rec##*/}
     if [ "$rec" = "-" ]; then rec=''; else rec="($rec)"; fi
-    printf '고지\t이전 런 %s 의 %s 승인%s은 새 런으로 이어받지 못합니다 — %s\n' "$RK_PREV" "$cls" "$rec" "$why"
+    printf '고지\t이전 런 %s 의 %s 승인%s은 새 런으로 이어받지 못합니다 — %s\n' "$from" "$cls" "$rec" "$why"
   done <<EOF
 $out
 EOF
@@ -939,11 +947,13 @@ EOF
 #                                     keyed on no declared clause. A digest
 #                                     that is not 64 hex is `-`
 #   approval-source <run id> <doc> <step id|->
-#                                     per class of approval a person gave in that
-#                                     run, one line — 들임<TAB><부류><TAB>
-#                                     <출처 기록><TAB><출처 줄> or 못 들임<TAB>
-#                                     <부류><TAB><출처 기록|-><TAB><까닭>, the
-#                                     gate's `gate_chain_approval_source`;
+#                                     per approval a person gave in that run or
+#                                     a run behind it, one line of seven cells —
+#                                     들임|못 들임<TAB><부류><TAB><출처 기록|->
+#                                     <TAB><출처 줄 or 까닭><TAB><출처 런><TAB>
+#                                     <화면 목록|-><TAB><경유 기록|->, the gate's
+#                                     `gate_chain_approval_lineage` with no hash
+#                                     to hold that run itself to;
 #                                     nothing when there is none, and 판정불가
 #                                     when any line is not of that shape. The
 #                                     manifest is that run's own, never the
@@ -1071,7 +1081,7 @@ ROWS
         done ;;
       approval-source)
         printf "approval-source\n"
-        gate_chain_approval_source "$a1" "$a2" "$a3" 2>"$err" ;;
+        gate_chain_approval_lineage "$a1" - - "$a2" "$a3" 2>"$err" ;;
     esac
   ' _ "$g" "$@" 2>/dev/null)
   case "$mode" in
@@ -1193,21 +1203,18 @@ EOF
         *) out='판정불가' ;;
       esac ;;
     approval-source)
-      # As above: the header, then lines of four cells whose first is one of
-      # the two results, or the whole answer is refused.
+      # As above: the header, then lines of seven cells, none empty, whose first
+      # is one of the two results, or the whole answer is refused.
       case "$out" in
         approval-source) out='' ;;
         approval-source$'\n'*)
           out=${out#approval-source$'\n'}; sa_bad=''
           while IFS= read -r sa_l; do
             x=${sa_l//"$TAB"/}
-            [ $((${#sa_l} - ${#x})) -eq 3 ] || { sa_bad=1; break; }
+            [ $((${#sa_l} - ${#x})) -eq 6 ] || { sa_bad=1; break; }
             case "$x" in *[[:cntrl:]]*) sa_bad=1; break ;; esac
-            IFS="$TAB" read -r a b c d <<EOF
-$sa_l
-EOF
-            [ -n "$b" ] && [ -n "$c" ] && [ -n "$d" ] || { sa_bad=1; break; }
-            case "$a" in 들임|'못 들임') ;; *) sa_bad=1; break ;; esac
+            case "$TAB$sa_l$TAB" in *"$TAB$TAB"*) sa_bad=1; break ;; esac
+            case "$sa_l" in 들임"$TAB"*|'못 들임'"$TAB"*) ;; *) sa_bad=1; break ;; esac
           done <<EOF
 $out
 EOF
@@ -2340,6 +2347,32 @@ EOF
   rk_detect_judge "$rekick_word"
 }
 
+# rk_detect_followup — ends the program with `후속 있음` when a follow-up of
+# RK_PREV has already started, naming the last run of that line: the last write
+# of a re-kickoff refuses a second one, so the person is told before anything is
+# asked. The sibling successor.sh reads it (`followup`, which writes nothing). A
+# call that fails, or an answer of another shape, says nothing and the judgment
+# goes on.
+rk_detect_followup() {
+  local out next last sid="${CLAUDE_CODE_SESSION_ID:-}" idx tail=''
+  out=$(bash "$RK_DIR/successor.sh" followup --source "$RK_PREV" --base "$RK_BASE" < /dev/null 2>/dev/null) || return 0
+  [ -n "$out" ] || return 0
+  next=${out%%"$TAB"*}; last=${out#*"$TAB"}
+  [ "$out" = "$next$TAB$last" ] && rk_id_ok "$next" && rk_id_ok "$last" || return 0
+  idx="${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/session/$sid"
+  if [ -z "$sid" ] || ! grep -qxF -- "$last" "$idx" 2>/dev/null; then
+    tail='. 그 런을 연 세션에서 부르세요'
+  fi
+  printf '판정\t후속 있음\t%s\t%s\n' "$RK_PREV" "$last"
+  if [ "$next" = "$last" ]; then
+    printf '고지\t런 %s 의 후속 %s 가 이미 기동됐습니다. 「다시 %s」 으로 부르세요%s\n' "$RK_PREV" "$next" "$last" "$tail"
+  else
+    printf '고지\t런 %s 의 후속 %s 가 이미 기동됐고 마지막으로 이어진 런은 %s 입니다. 「다시 %s」 으로 부르세요%s\n' \
+      "$RK_PREV" "$next" "$last" "$last" "$tail"
+  fi
+  exit 0
+}
+
 # rk_detect_judge <rekick word 0|1> — the eligibility of the run RK_PREV,
 # RK_BASE and MANIFEST name, once one run is decided; every branch ends the
 # program.
@@ -2352,6 +2385,7 @@ rk_detect_judge() {
   # resumed.
   if [ -n "$RK_PRD" ] && [ -s "$RK_PRD/done" ] && rk_await_live; then rk_detect_ended_wait; fi
   if rk_is_live; then rk_detect_open running; fi
+  rk_detect_followup
 
   # A run that met every termination clause is done, unless a segment it left
   # unmerged still has the open pull request its ledger recorded: that segment

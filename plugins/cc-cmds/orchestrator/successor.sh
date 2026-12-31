@@ -31,7 +31,7 @@
 # directory, which is reclaimed while the judgment has to stay readable:
 #
 #   applied-at              when this program first ran (UTC ISO), made once, by
-#                           any command but `report`
+#                           any command but `report` and `followup`
 #   last-scan               when the last `scan` ended (UTC ISO)
 #   scan.lock/owner         the one `scan` running on this host: `<pid> <지문>`
 #   <source>/record.json    the record (schema `cc-successor v1`)
@@ -113,6 +113,10 @@
 #   successor.sh session --source <id>
 #   successor.sh report  <원장> <런 id>
 #   successor.sh pending --base <base>
+#   successor.sh followup --source <id> [--base <base>]
+#
+# `followup` prints `<next follow-up><TAB><last run>` along the follow-ups that
+# started, and nothing when none did; it exits 0 either way and writes nothing.
 #
 # Every writer command but `judge` and `scan` also takes `--actor`; without it
 # the actor is the one of the caller's own live claim, else `호스트` when no
@@ -204,8 +208,8 @@ sc_valid_id() {
 
 sc_applied() {
   # sc_applied — make `applied-at` once; the first thing every command but
-  # `report` does. A time that could not be made leaves no file: an empty one
-  # would never be made again.
+  # `report` and `followup` does. A time that could not be made leaves no file:
+  # an empty one would never be made again.
   local f="$SC_ROOT/applied-at" t v
   [ -f "$f" ] && return 0
   v=$(sc_iso "$(sc_now)" 2>/dev/null)
@@ -293,6 +297,37 @@ sc_successor_started() {
   [ -e "$led" ] || return 1
   grep -q '^- `교대 기동` ' "$led" 2>/dev/null || rc=$?
   [ "$rc" != "1" ]
+}
+
+sc_started_followup() {
+  # sc_started_followup <record dir> <base> — print the first commit marker's
+  # follow-up that started; 1 when none did.
+  local f s
+  for f in "$1"/commit.*; do
+    [ -e "$f" ] || continue
+    s=$(sc_field "$f" 후속)
+    if sc_successor_started "$2" "$s"; then printf '%s' "$s"; return 0; fi
+  done
+  return 1
+}
+
+sc_followup_chain() {
+  # sc_followup_chain <run id> <base> — `<next follow-up><TAB><last run>` along
+  # the started follow-ups of that run, 1 when none started. A run already seen
+  # ends the walk. The base of each follow-up is the one its own record holds,
+  # else the one its `ledger-path` names, else the one before it.
+  local id="$1" base="${2%/}" next="" s b seen=" $1 "
+  while s=$(sc_started_followup "$SC_ROOT/$id" "$base"); do
+    sc_valid_id "$s" || break
+    case "$seen" in *" $s "*) break ;; esac
+    seen="$seen$s "; id=$s
+    [ -n "$next" ] || next=$s
+    b=$(sc_rec_get "$id" 베이스)
+    [ -n "$b" ] || b=$(sc_base_of_ledger "$(sed -n '1p' "$SC_RUN_ROOT/$id/ledger-path" 2>/dev/null)") || b=""
+    [ -z "$b" ] || base=${b%/}
+  done
+  [ -n "$next" ] || return 1
+  printf '%s\t%s' "$next" "$id"
 }
 
 # ---------------------------------------------------------------------------
@@ -852,22 +887,16 @@ sc_cmd_commit() {
   # A person's next marker needs every earlier one's follow-up never started,
   # not the largest one's alone: a marker left by a take-over that stopped would
   # otherwise hide a started follow-up behind it.
-  local new="$1" m prev f rc=0
+  local new="$1" m prev rc=0
   sc_valid_id "$new" || sc_usage "--successor 가 런 id 가 아니다: $new"
   sc_identity "$SC_D" "$SC_ARG_ACTOR"
   SC_CLAIM_N=$(sc_own_claim "$SC_D" "$SC_SESSION") || { sc_log "이 세션이 쥔 선점이 없다 — 개설 표지를 만들지 않는다"; return 3; }
   m=$(sc_max_n "$SC_D" commit)
   if [ "$SC_ACTOR" != "사람" ]; then
     [ "$m" = "0" ] || return 3
-  else
-    for f in "$SC_D"/commit.*; do
-      [ -e "$f" ] || continue
-      prev=$(sc_field "$f" 후속)
-      if sc_successor_started "$SC_BASE" "$prev"; then
-        sc_log "앞 개설 표지의 후속 $prev 이 이미 기동됐다 — 새 표지를 만들지 않는다"
-        return 3
-      fi
-    done
+  elif prev=$(sc_started_followup "$SC_D" "$SC_BASE"); then
+    sc_log "앞 개설 표지의 후속 $prev 이 이미 기동됐다 — 새 표지를 만들지 않는다"
+    return 3
   fi
   sc_link_next "$SC_D" commit $((m + 1)) "$(printf '후속\t%s\n행위자\t%s\n세션\t%s\n시각\t%s\n' \
     "$new" "$SC_ACTOR" "$SC_SESSION" "$(sc_iso "$(sc_now)")")" || rc=$?
@@ -1298,8 +1327,8 @@ sc_cmd_session() {
 }
 
 # ---------------------------------------------------------------------------
-# report and pending — `report` writes nothing at all, `pending` nothing but a
-# missing `applied-at`.
+# report, followup and pending — the first two write nothing at all, `pending`
+# nothing but a missing `applied-at`.
 # ---------------------------------------------------------------------------
 
 sc_ledger_end_epoch() {
@@ -1394,6 +1423,23 @@ sc_cmd_report() {
   sc_first_line "$id" "$ledger" "$SC_RUN_ROOT/$id" "$(sc_now)"
 }
 
+sc_cmd_followup() {
+  # The run to re-kick instead of a source whose follow-up started, and nothing
+  # when none did.
+  local c
+  c=$(sc_followup_chain "$SC_SRC" "$SC_BASE") || return 0
+  printf '%s\n' "$c"
+}
+
+sc_reopen_hint() {
+  # sc_reopen_hint <run id> <base> — the tail of a `pending` line whose source
+  # has a started follow-up: a re-kickoff of the source is refused, one of the
+  # last run is not.
+  local c
+  c=$(sc_followup_chain "$1" "$2") || return 0
+  printf ' · 다시 열려면 「다시 %s」' "${c#*"$TAB"}"
+}
+
 sc_cmd_pending() {
   local base="${1%/}" now ap rows="" id f b rd ledger line grp key de why seen=" "
   now=$(sc_now)
@@ -1417,7 +1463,7 @@ sc_cmd_pending() {
       '후속 판정: 대기 끊김'*) grp=2 ;;
       *) grp=3 ;;
     esac
-    rows="$rows$grp$TAB$key$TAB$id$TAB${line#후속 판정: }
+    rows="$rows$grp$TAB$key$TAB$id$TAB${line#후속 판정: }$(sc_reopen_hint "$id" "$base")
 "
   done
   for rd in "$SC_RUN_ROOT"/*; do
@@ -1432,7 +1478,7 @@ sc_cmd_pending() {
     [ -n "$ap" ] && [ "$de" -lt "$ap" ] && continue
     line=$(sc_first_line "$id" "$ledger" "$rd" "$now" | sed -n '1p')
     case "$line" in '후속 판정: 판정 누락'*) ;; *) continue ;; esac
-    rows="${rows}0$TAB$de$TAB$id$TAB${line#후속 판정: }
+    rows="${rows}0$TAB$de$TAB$id$TAB${line#후속 판정: }$(sc_reopen_hint "$id" "$base")
 "
   done
   [ -n "$rows" ] || return 0
@@ -1456,7 +1502,7 @@ sc_main() {
   local cmd="${1:-}" src="" base="" actor="" asked="" timeout="" ground="" question="" succ="" over=0
   [ -n "$cmd" ] || sc_usage "명령이 없다"
   shift
-  [ "$cmd" = "report" ] || sc_applied
+  case "$cmd" in report|followup) ;; *) sc_applied ;; esac
   case "$cmd" in
     report)
       [ $# -eq 2 ] || sc_usage "report <원장> <런 id>"
@@ -1512,6 +1558,7 @@ sc_main() {
       sc_valid_id "$succ" || sc_usage "--successor 가 런 id 가 아니다: $succ"
       sc_cmd_started "$succ" ;;
     session) sc_cmd_session ;;
+    followup) sc_cmd_followup ;;
     *) sc_usage "알 수 없는 명령: $cmd" ;;
   esac
 }
