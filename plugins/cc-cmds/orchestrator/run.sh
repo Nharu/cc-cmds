@@ -19883,26 +19883,54 @@ visual_source_run_state() {
     --ledger "$led" --manifest "$man" 2>/dev/null || return 1
 }
 
-visual_ds_carried_record() {
-  # visual_ds_carried_record <source run id> <record name> — the copy in this
-  # run's `halt/` that a `승인 이월` row brought in for that run's
-  # `디자인-시스템-판정` record of that name. 1 when no such row stands.
+visual_row_via_names() {
+  # visual_row_via_names <ledger row> <run id or empty> <record name> — 0 when
+  # one of the row's `,`-joined `경유 기록` items, the copies the runs in between
+  # made of the row's record, is that file; with a run id, that run's.
+  local v item
+  v=$(visual_row_value "$1" '경유 기록')
+  while [ -n "$v" ]; do
+    item=${v%%,*}
+    case "$v" in *,*) v=${v#*,} ;; *) v='' ;; esac
+    [ "${item##*/}" = "$3" ] || continue
+    [ -n "$2" ] || return 0
+    [ "$item" != "$2/halt/$3" ] || return 0
+  done
+  return 1
+}
+
+visual_ds_carried_row() {
+  # visual_ds_carried_row <run id> <record name> — the last `승인 이월` row that
+  # brought in a `디자인-시스템-판정` approval that run and name stand for: the
+  # record itself, or a copy of it a run in between made (`경유 기록`). 1 when
+  # no such row stands or the copy it names is gone.
   local row f best=''
   [ -n "${1:-}" ] && [ -n "${2:-}" ] && [ -n "${RUN_DIR:-}" ] || return 1
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     [ "$(visual_row_value "$row" '판정 부류')" = '디자인-시스템-판정' ] || continue
     [ "$(visual_row_value "$row" '결과')" = '들임' ] || continue
-    [ "$(visual_row_value "$row" '출처 런')" = "$1" ] || continue
     f=$(visual_row_value "$row" '출처 기록')
-    [ "${f##*/}" = "$2" ] || continue
-    f=$(visual_row_value "$row" '중단 기록')
-    best="$RUN_DIR/halt/${f##*/}"
+    if [ "$(visual_row_value "$row" '출처 런')" != "$1" ] || [ "${f##*/}" != "$2" ]; then
+      visual_row_via_names "$row" "$1" "$2" || continue
+    fi
+    best=$row
   done <<EOF
 $(run_section_rows '승인 이월' 2>/dev/null || true)
 EOF
-  [ -n "$best" ] && [ -f "$best" ] || return 1
+  [ -n "$best" ] || return 1
+  f=$(visual_row_value "$best" '중단 기록')
+  [ -f "$RUN_DIR/halt/${f##*/}" ] || return 1
   printf '%s' "$best"
+}
+
+visual_ds_carried_record() {
+  # visual_ds_carried_record <run id> <record name> — the copy in this run's
+  # `halt/` that the row of `visual_ds_carried_row` names. 1 when there is none.
+  local row f
+  row=$(visual_ds_carried_row "$@") || return 1
+  f=$(visual_row_value "$row" '중단 기록')
+  printf '%s' "$RUN_DIR/halt/${f##*/}"
 }
 
 visual_ds_confirm_provenance() {
@@ -19923,11 +19951,15 @@ visual_ds_confirm_provenance() {
   # The record is this run's own,
   # or the copy of an earlier run's approval that a `승인 이월` row of this run names
   # (`visual_ds_carried_record`). The line's `런` is then that earlier run's id,
-  # the latest record and its answer are read over that run's files
-  # (`visual_source_run_state`), and the palette is read from the copy. The
+  # or a run's in between that had brought the approval in and wrote its own
+  # copy's name (`경유 기록`). Either way
+  # the latest record and its answer are read over the files of the run the
+  # approval was given in, the row's `출처 런`
+  # (`visual_source_run_state`), and compared with the row's `출처 기록`, and the
+  # palette is read from the copy. The
   # refusal stays this run's: the gate does not bring in an approval a refusal
   # of the earlier run had already voided.
-  local sc base sys line src rec rid latest ans tok shown ref st
+  local sc base sys line src rec rid latest ans tok shown ref st want crow
   sc=$(visual_sidecar_path "$1") || { printf '확인 출처 없음 — 설계 문서의 베이스를 풀 수 없다'; return 1; }
   base=${sc%/docs/visual/*}
   sys="$base/docs/visual-system/system.md"
@@ -19947,18 +19979,21 @@ visual_ds_confirm_provenance() {
     printf '확인 출처 없음 — 확인 줄의 런 %s 가 이 런(%s)이 아니다' "${rid:-(없음)}" "${RUN_ID:-(없음)}"
     return 1
   fi
+  want=$src
   if [ "$rid" = "$RUN_ID" ]; then
     rec="${RUN_DIR:-}/halt/$src"
     st=$(visual_run_state "$1" || true)
   else
-    st=$(visual_source_run_state "$1" "$rid" || true)
+    crow=$(visual_ds_carried_row "$rid" "$src" || true)
+    want=$(visual_row_value "$crow" '출처 기록'); want=${want##*/}
+    st=$(visual_source_run_state "$1" "$(visual_row_value "$crow" '출처 런')" || true)
   fi
   if [ -z "${RUN_DIR:-}" ] || ! halt_step_has_prefix "$rec" '디자인-시스템-판정'; then
     printf '확인 출처 없음 — 확인 줄의 사람 답 %s 가 이 런의 디자인-시스템-판정 기록이 아니다' "$src"
     return 1
   fi
   latest=$(printf '%s\n' "$st" | sed -n 's/^디자인-시스템-판정 기록 //p')
-  if [ "$latest" != "$src" ]; then
+  if [ "$latest" != "$want" ]; then
     printf '확인 출처 없음 — 확인 줄의 사람 답 %s 가 가장 마지막 디자인-시스템-판정 기록 %s 이 아니다' "$src" "${latest:-(없음)}"
     return 1
   fi
@@ -20441,9 +20476,10 @@ visual_record_has_name() {
   # visual_record_has_name <halt record> <tail> — 0 when an approval line's
   # ` — 사람 답` tail names that record: its own file name, or, for the copy of
   # an earlier run's record, the name the earlier run gave it, read from the
-  # `출처 기록` of the `중단 답` or `승인 이월` row that names the copy. The stage carrying the
+  # `출처 기록` of the `중단 답` or `승인 이월` row that names the copy, or the name a
+  # run in between gave its own copy, read from that row's `경유 기록`. The stage carrying the
   # answer out writes the copy's name and the earlier run wrote its own, so
-  # this is the one place the two are read as one record; the gate's reflection
+  # this is the one place they are read as one record; the gate's reflection
   # entry reads it too.
   local row f
   [ -n "${1:-}" ] && [ -n "${2:-}" ] || return 1
@@ -20454,6 +20490,7 @@ visual_record_has_name() {
     [ "${f##*/}" = "${1##*/}" ] || continue
     f=$(visual_row_value "$row" '출처 기록')
     [ "${f##*/}" != "$2" ] || return 0
+    if visual_row_via_names "$row" '' "$2"; then return 0; fi
   done <<EOF
 $(visual_person_answer_rows)
 EOF
