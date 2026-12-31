@@ -948,6 +948,9 @@ vc "$H" -- append 'heavy-shadow | 마크업 | 큰 그림자 | box-shadow[[:space
 vc "$H" -- append '- `ticker-tape` | 판단 | 흐르는 띠 장식 | - — 2회 home'
 [ "$RC" = 0 ] && grep -qxF 'ticker-tape | 판단 | 흐르는 띠 장식 | -' "$BF" \
   && pass "append: 사이드카 금지 후보 줄을 금지 줄로 바꿔 덧붙인다" || fail "append 후보 줄 = ${RC} $(cat "$T/err")"
+vc "$H" -- append '- `tilt-card` | 판단 | [표현] 카드를 기울인다 | - — 1회 home'
+[ "$RC" = 0 ] && grep -qxF 'tilt-card | 판단 | [표현] 카드를 기울인다 | -' "$BF" \
+  && pass "append: 성격 표시가 붙은 후보 줄의 표시를 그대로 덧붙인다" || fail "append 표시 있는 후보 = ${RC} $(cat "$T/err")"
 vc "$H" -- append 'heavy-shadow | 판단 | 다시 | -'
 [ "$RC" = 1 ] && grep -q "이미 있다" "$T/err" && pass "append: 같은 id 는 거절" || fail "append 중복 = ${RC}"
 vc "$H" -- append 'x-y | 색 | 종류가 틀림 | -'
@@ -1085,7 +1088,7 @@ polish = fable
 
 ```
 pill-button | 마크업 | 알약 버튼 | border-radius[[:space:]]*:[^;}]*9999px
-cream-background | 판단 | 크림 바탕 | -
+cream-background | 판단 | [표현] 크림 바탕 | -
 ```
 
 ## 다른 절
@@ -1113,12 +1116,14 @@ screen-generate = opus
 polish = fable
 ### 금지 목록
 pill-button | 마크업 | 알약 버튼 | border-radius[[:space:]]*:[^;}]*9999px
-cream-background | 판단 | 크림 바탕 | -
+cream-background | 판단 | [표현] 크림 바탕 | -
 EOF
 [ "$RC" = 0 ] && cmp -s "$T/out" "$T/snap.want" && pass "snapshot: 해시가 맞으면 두 하위 블록 사본" || fail "snapshot 일치 = ${RC} $(cat "$T/out")"
 snap --part bans
 [ "$RC" = 0 ] && [ "$(head -n 1 "$T/out")" = 'pill-button | 마크업 | 알약 버튼 | border-radius[[:space:]]*:[^;}]*9999px' ] \
   && pass "snapshot --part bans 는 금지 목록만" || fail "snapshot --part bans = $(cat "$T/out")"
+grep -qxF 'cream-background | 판단 | [표현] 크림 바탕 | -' "$T/out" \
+  && pass "snapshot --part bans 는 성격 표시를 그대로 낸다" || fail "snapshot --part bans 의 표시 = $(cat "$T/out")"
 write_manifest "docs/pipeline-run/${RUN}.interview.md" "$(printf '%064d' 0)"
 snap
 [ "$RC" = 1 ] && grep -q '^시각 설정 사본 불일치 — 기록의 sha256' "$T/out" && pass "snapshot: 해시 불일치" || fail "snapshot 해시 불일치 = ${RC} $(cat "$T/out")"

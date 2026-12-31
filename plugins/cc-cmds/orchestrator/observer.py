@@ -24,6 +24,12 @@ pid answers mean the same thing to every plugin version, so one observer can
 watch runs pinned at several. Every judgement is made by the run's own pinned
 scripts, which a job module calls through `ctx.call`.
 
+A JOB MODULE is `observer_<job>.py` beside this file. It names its `JOB` and its
+`PID_FILE`, and defines `probes(run)` and `tick(ctx, run, changed, now)`. It may
+define `batch(ctx, runs, now)`, `CALL_TIMEOUT_S`, and `accepts(run)`: a reason
+the job cannot be taken for that run, or None. A module without `accepts` takes
+every run that carries the protocol mark.
+
 WHO WRITES WHAT. The observer writes its own state directory, the `observer.*`
 files and the adopted jobs' pid files inside an adopted run, and the usage mark
 `observer.code-inuse` of the pinned copy it runs from. It never writes a
@@ -95,7 +101,7 @@ BASE_PROBES = ("LEDGER", "halt/", "halt/shift/", "started-at", "done", "ends-on-
                "apply/*.sup.self", "apply/*.sup.self.start")
 # Written by the delegated jobs and by the observer itself on every pass, so they
 # are never a change: passed over by name, as watch.sh passes over them.
-SELF_WRITTEN = ("watch.pid", "checks.pid", "checks.observed")
+SELF_WRITTEN = ("watch.pid", "checks.pid", "checks.observed", "master.observer")
 
 # The input keys each registered kind is computed with. The status line reads
 # `session_id` and `transcript_path` from stdin and these from its environment.
@@ -422,6 +428,17 @@ def load_modules():
             continue
         mods[job] = mod
     return mods
+
+
+def job_refusal(mod, rd):
+    """Why the job module cannot take this run, or None."""
+    fn = getattr(mod, "accepts", None)
+    if not callable(fn):
+        return None
+    try:
+        return fn(rd)
+    except Exception as e:  # noqa: BLE001 — a module that cannot answer refuses
+        return "작업이 답하지 못했다: %s" % e
 
 
 def child_env(extra=None):
@@ -764,6 +781,10 @@ def adopt(argv):
         return 2
     if not protocol_ok(rd):
         sys.stderr.write("observer adopt: 규약 표지가 없거나 모르는 판본\n")
+        return 2
+    why = job_refusal(mods[job], rd)
+    if why is not None:
+        sys.stderr.write("observer adopt: 거절 — %s\n" % why)
         return 2
     if any("\n" in a for a in args):
         sys.stderr.write("observer adopt: 개행이 든 인자\n")
@@ -1210,7 +1231,7 @@ class Daemon:
             return "런 디렉터리가 신뢰 경계 밖이다"
         if not protocol_ok(rd):
             return "규약 표지가 없거나 모르는 판본"
-        return None
+        return job_refusal(self.mods[job], rd)
 
     def apply_drops(self):
         with self.mu:
