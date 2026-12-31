@@ -3172,12 +3172,49 @@ fleet_master_kill_tree() {
   kill "$1" 2>/dev/null || true
 }
 
+fleet_master_cred_read() {
+  # The read-only credential as `cred_readonly_env` prints it, into
+  # FLEET_MASTER_CRED. The variable is never exported: the subshell that runs
+  # `gh` alone exports what is in it.
+  unset FLEET_MASTER_CRED
+  FLEET_MASTER_CRED=""
+  [ -r "$FLEET_DIR/credentials.sh" ] || return 0
+  FLEET_MASTER_CRED=$( ( . "$FLEET_DIR/credentials.sh" && cred_readonly_env ) 2>/dev/null ) || FLEET_MASTER_CRED=""
+}
+
+# A trap that runs inside `read -t` is cut short when the time runs out, and its
+# `exit` is lost. So from fleet_master_sig_hold to fleet_master_sig_free, around
+# such a read, a signal is only kept, and fleet_master_sig_free ends the shell
+# for it. Both belong to a shell whose trap for TERM and INT is `exit 143`. In
+# bash 3.2 a signal in the very instant the time runs out can still be lost, rarely.
+FLEET_MASTER_KEPT=""
+fleet_master_sig_hold() {
+  FLEET_MASTER_KEPT=""
+  trap 'FLEET_MASTER_KEPT=1' TERM INT
+}
+fleet_master_sig_free() {
+  trap 'exit 143' TERM INT
+  [ -z "$FLEET_MASTER_KEPT" ] || exit 143
+}
+
+# The subshell level of a round's own shell, which has that trap. A command
+# substitution inside the round has none, and a signal ends it at once.
+FLEET_MASTER_ROUND_SHELL=""
+
 fleet_master_gh() {
   # fleet_master_gh <out file> api <args…> — one GET into the file, abandoned
   # after FLEET_MASTER_GH_SECONDS (rc 124). Anything but `gh api`, an argument
   # that carries a request body, or a method other than GET is refused before
-  # it runs (rc 2). `FLEET_GH` names the program, for a fixture.
-  local out="$1" a prev="" pid t=0 lim gh="${FLEET_GH:-gh}"
+  # it runs (rc 2). `FLEET_GH` names the program, for a fixture. The credential
+  # is the one fleet_master_stage read for its round; a call outside a round
+  # reads it for itself.
+  #
+  # THE END OF THE READ IS TOLD, NOT POLLED: the subshell writes one line to a
+  # pipe without a name, on descriptor 8, when `gh` is done, and this side waits
+  # for that line one second at a time, looking at each turn whether the
+  # subshell is gone without having written. Without the pipe it looks every
+  # 0.2 seconds.
+  local out="$1" a prev="" pid t=0 lim piped="" rc=0 told="" gh="${FLEET_GH:-gh}"
   shift
   if [ "${1:-}" != api ]; then fleet_log "master: 읽기 래퍼는 gh api 만 부른다 — ${1:-}"; return 2; fi
   for a in "$@"; do
@@ -3192,29 +3229,45 @@ fleet_master_gh() {
     esac
     prev="$a"
   done
+  [ -n "${FLEET_MASTER_CRED+x}" ] || fleet_master_cred_read
+  if mkfifo "$out.done" 2>/dev/null; then
+    if { exec 8<>"$out.done"; } 2>/dev/null; then piped=1; fi
+    rm -f "$out.done"
+  fi
   (
     unset GH_REPO GH_HOST
-    if [ -r "$FLEET_DIR/credentials.sh" ]; then
-      envl=$( ( . "$FLEET_DIR/credentials.sh" && cred_readonly_env ) 2>/dev/null ) || envl=""
-      while IFS= read -r a; do
-        case "$a" in GH_TOKEN=?*|GITHUB_TOKEN=*|GH_CONFIG_DIR=?*) export "${a?}" ;; esac
-      done <<EOF
-$envl
+    while IFS= read -r a; do
+      case "$a" in GH_TOKEN=?*|GITHUB_TOKEN=*|GH_CONFIG_DIR=?*) export "${a?}" ;; esac
+    done <<EOF
+$FLEET_MASTER_CRED
 EOF
-    fi
-    exec "$gh" "$@"
+    rc=0
+    "$gh" "$@" 8>&- || rc=$?
+    [ -z "$piped" ] || printf '\n' >&8 || true
+    exit "$rc"
   ) > "$out" 2>/dev/null &
   pid=$!
-  lim=$(( FLEET_MASTER_GH_SECONDS * 5 ))
+  lim=$FLEET_MASTER_GH_SECONDS
+  [ -n "$piped" ] || lim=$(( lim * 5 ))
   while cc_pid_exists "$pid"; do
     if [ "$t" -ge "$lim" ]; then
       fleet_master_kill_tree "$pid"
       wait "$pid" 2>/dev/null || true
+      [ -z "$piped" ] || exec 8>&-
       return 124
     fi
-    sleep 0.2; t=$(( t + 1 ))
+    if [ -z "$piped" ]; then sleep 0.2
+    elif [ "$FLEET_MASTER_ROUND_SHELL" = "$BASH_SUBSHELL" ]; then
+      fleet_master_sig_hold
+      if read -r -t 1 -u 8 _; then told=1; fi
+      fleet_master_sig_free
+    elif read -r -t 1 -u 8 _; then told=1; fi
+    [ -z "$told" ] || break
+    t=$(( t + 1 ))
   done
-  wait "$pid"
+  wait "$pid" || rc=$?
+  [ -z "$piped" ] || exec 8>&-
+  return "$rc"
 }
 
 fleet_master_obs_json() {
@@ -3242,8 +3295,8 @@ fleet_master_observe_sha() {
   # into a single set judged by the same rules (the first parent of a bot
   # release commit, fleet_master_bot_parent); a failed read of either is
   # `판정 불가`.
-  local slug="$1" h="$2" dl="$3" d="$4" prev="${5:-null}" extra="${6:-}" line cid name concl app durl job s outp p
-  local sigs="" prec="" fc="" fr="" names="" incomplete=""
+  local slug="$1" h="$2" dl="$3" d="$4" prev="${5:-null}" extra="${6:-}" line cid="" name="" app="" durl job s outp p
+  local sigs="" prec="" fc="" fr="" names="" incomplete="" rows="" st=""
   local q='.check_runs[] | [(.id | tostring), .name, (.status // ""), (.conclusion // ""), (.app.slug // ""), (.details_url // "")] | join("\t")'
   fleet_master_in_budget "$dl" || { fleet_master_obs_json '판정 불가' '' '' '' ''; return 0; }
   if ! fleet_master_gh "$d/runs" api --paginate "repos/$slug/commits/$h/check-runs?per_page=100" --jq "$q"; then
@@ -3255,18 +3308,29 @@ fleet_master_observe_sha() {
     fi
     cat "$d/runs.extra" >> "$d/runs"
   fi
-  names=$(cut -f2 "$d/runs")
-  if ! grep -q . "$d/runs" || awk -F'\t' 'NF && $3 != "completed" { f = 1 } END { exit !f }' "$d/runs"; then
-    fleet_master_obs_json '진행 중' '' '' '' '' "$names"; return 0
-  fi
-  # `cut`, never `read`, so an empty field does not shift the ones after it.
+  # One awk reads every check run, so a check costs the same however many there
+  # are. It prints each field on a line of its own behind a letter, so an empty
+  # one does not shift the ones after it: `N` the name of every run, then `I` the
+  # id, `A` the app and `U` the URL of one that failed, and last `S` with 1 when
+  # there are runs and all of them are completed.
+  rows=$(LC_ALL=C awk -F'\t' '
+    $0 == "" { next }
+    { n++; if ($3 != "completed") open = 1; print "N" $2 }
+    $4 != "" && $4 != "success" && $4 != "neutral" && $4 != "skipped" { print "I" $1; print "A" $5; print "U" $6 }
+    END { print "S" ((n && !open) ? 1 : 0) }' "$d/runs") || rows=""
   while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    concl=$(printf '%s' "$line" | cut -f4)
-    case "$concl" in success|neutral|skipped|'') continue ;; esac
-    fc=$(printf '%s\n%s' "$fc" "$(printf '%s' "$line" | cut -f2)")
-    fr=$(printf '%s\n%s' "$fr" "$(printf '%s' "$line" | cut -f1)")
-  done < "$d/runs"
+    case "$line" in
+      N*) name="${line#N}"; names="$names
+$name" ;;
+      I*) fc="$fc
+$name"; fr="$fr
+${line#I}" ;;
+      S*) st="${line#S}" ;;
+    esac
+  done <<EOF
+$rows
+EOF
+  if [ "$st" != 1 ]; then fleet_master_obs_json '진행 중' '' '' '' '' "$names"; return 0; fi
   if [ -z "$fr" ]; then fleet_master_obs_json '초록' '' '' '' '' "$names"; return 0; fi
   if printf '%s' "$prev" | jq -e --arg t "$h" --arg f "$fr" '
        .tip == $t and .state == "빨강"
@@ -3276,16 +3340,18 @@ fleet_master_observe_sha() {
     return 0
   fi
   while IFS= read -r line <&3; do
-    [ -n "$line" ] || continue
+    case "$line" in
+      N*) name="${line#N}"; continue ;;
+      I*) cid="${line#I}"; continue ;;
+      A*) app="${line#A}"; continue ;;
+      U*) durl="${line#U}" ;;
+      *) continue ;;
+    esac
     [ -z "$incomplete" ] || break
-    cid=$(printf '%s' "$line" | cut -f1);    name=$(printf '%s' "$line" | cut -f2)
-    concl=$(printf '%s' "$line" | cut -f4);  app=$(printf '%s' "$line" | cut -f5)
-    durl=$(printf '%s' "$line" | cut -f6)
-    case "$concl" in success|neutral|skipped|'') continue ;; esac
     fleet_master_in_budget "$dl" || { incomplete=1; continue; }
     if [ "$app" != "github-actions" ]; then incomplete=1; continue; fi
-    job=$(printf '%s' "$durl" | sed -n 's#.*/job/\([0-9][0-9]*\).*#\1#p')
-    [ -n "$job" ] || job="$cid"
+    job="$cid"
+    if [[ "$durl" =~ .*/job/([0-9]+) ]]; then job="${BASH_REMATCH[1]}"; fi
     case "$job" in ''|*[!0-9]*) incomplete=1; continue ;; esac
     if ! fleet_master_gh "$d/steps" api "repos/$slug/actions/jobs/$job" \
            --jq '.steps[]? | select(.conclusion == "failure") | .name'; then
@@ -3306,7 +3372,9 @@ fleet_master_observe_sha() {
     if [ -z "$s" ]; then incomplete=1; continue; fi
     sigs=$(printf '%s\n%s' "$sigs" "$s")
     case "$p" in 단언) [ -n "$prec" ] || prec='단언' ;; *) prec='단계' ;; esac
-  done 3< "$d/runs"
+  done 3<<EOF
+$rows
+EOF
   if [ -n "$incomplete" ]; then fleet_master_obs_json '판정 불가' '' '' '' '' "$names"; return 0; fi
   fleet_master_obs_json '빨강' "$prec" "$sigs" "$fc" "$fr" "$names"
 }
@@ -3597,29 +3665,57 @@ fleet_master_pairs() {
   # worktree seen for a pair kept: every target row of the manifest of a
   # pending record, of a dispatched record whose run has not ended, and of a
   # run directory that has not ended and moved within FLEET_LANE_HORIZON_SECONDS.
-  local f="$PACE_ROOT/backlog.jsonl" mans="" m rd mt rid now
+  #
+  # What it starts does not grow with the records or the run directories: one jq
+  # over the backlog, one stat over the directories, one awk over the manifests
+  # and one git per distinct branch.
+  local f="$PACE_ROOT/backlog.jsonl" state="${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/run"
+  local tab=$'\t' nl=$'\n' list="" rows out line m rd mt now k s b w seen good="" bad=""
+  local dirs=()
   now=$(fleet_master_real_now)
   if [ -r "$f" ]; then
+    rows=$(jq -rR --arg v1 "$FLEET_BACKLOG_SCHEMA" --arg v2 "$FLEET_BACKLOG_SCHEMA_V2" 'fromjson? // {} | select((.schema == $v1 or .schema == $v2) and (.status == "pending" or .status == "dispatched")) | .manifest_path // empty' "$f" 2>/dev/null || true)
     while IFS= read -r m; do
-      [ -n "$m" ] && [ -r "$m" ] || continue
-      rid=$(fleet_manifest_field "$m" run-id)
-      [ -z "$rid" ] || [ ! -e "${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/run/$rid/done" ] || continue
-      mans=$(printf '%s\n%s' "$mans" "$m")
+      if [ -n "$m" ] && [ -r "$m" ] && [ ! -d "$m" ]; then list="${list}B$m$nl"; fi
     done <<EOF
-$(jq -rR --arg v1 "$FLEET_BACKLOG_SCHEMA" --arg v2 "$FLEET_BACKLOG_SCHEMA_V2" 'fromjson? // {} | select((.schema == $v1 or .schema == $v2) and (.status == "pending" or .status == "dispatched")) | .manifest_path // empty' "$f" 2>/dev/null)
+$rows
 EOF
   fi
-  for rd in "${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/run"/*; do
-    [ -d "$rd" ] && [ ! -e "$rd/done" ] || continue
-    mt=$(fleet_mtime "$rd")
-    [ -n "$mt" ] && [ $(( now - mt )) -le "$FLEET_LANE_HORIZON_SECONDS" ] || continue
-    m=$(sed -n 's/^manifest=//p' "$rd/seat-call" 2>/dev/null | sed -n '1p' || true)
-    [ -n "$m" ] && [ -r "$m" ] || continue
-    mans=$(printf '%s\n%s' "$mans" "$m")
+  for rd in "$state"/*; do
+    if [ -d "$rd" ] && [ ! -e "$rd/done" ]; then dirs+=("$rd"); fi
   done
-  printf '%s\n' "$mans" | { grep -v '^$' || true; } | while IFS= read -r m; do
-    LC_ALL=C awk -F' [|] ' '
-      index($0, "- `target` ") == 1 {
+  if [ "${#dirs[@]}" -gt 0 ]; then
+    # BSD stat, else GNU stat, whose `-f` prints something else.
+    out=$(stat -f '%m %N' "${dirs[@]}" 2>/dev/null || true)   # lint-bash-portability: disable=stat -f
+    case "$out" in [0-9]*' /'*) ;; *) out=$(stat -c '%Y %n' "${dirs[@]}" 2>/dev/null || true) ;; esac   # lint-bash-portability: disable=stat -c
+    while IFS= read -r line; do
+      mt="${line%% *}"; rd="${line#* }"
+      case "$mt" in ''|*[!0-9]*) continue ;; esac
+      if [ $(( now - mt )) -gt "$FLEET_LANE_HORIZON_SECONDS" ] || [ ! -r "$rd/seat-call" ]; then continue; fi
+      m=""
+      while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in manifest=*) m="${line#manifest=}"; break ;; esac
+      done < "$rd/seat-call"
+      if [ -n "$m" ] && [ -r "$m" ] && [ ! -d "$m" ]; then list="${list}R$m$nl"; fi
+    done <<EOF
+$out
+EOF
+  fi
+  [ -n "$list" ] || return 0
+  # Each manifest is read once however often it is named: its target rows come
+  # out as `<source><run id>`, slug, base and worktree. The run id is the one
+  # fleet_manifest_field reads.
+  rows=$(LC_ALL=C awk -F' [|] ' '
+    $0 == "" || seen[$0]++ { next }
+    {
+      src = substr($0, 1, 1); file = substr($0, 2); id = ""; got = 0; n = 0
+      while ((getline < file) > 0) {
+        if (!got) {
+          v = $0; hit = 0
+          while (match(v, /[ \t\r\f\v;]run-id=/)) { v = substr(v, RSTART + RLENGTH); hit = 1 }
+          if (hit) { got = 1; sub(/;.*/, "", v); sub(/[ \t\r\f\v]+$/, "", v); gsub(/\t/, "?", v); id = v }
+        }
+        if (index($0, "- `target` ") != 1) continue
         s = ""; b = ""; w = ""
         for (i = 2; i <= NF; i++) {
           v = $i
@@ -3627,13 +3723,27 @@ EOF
           else if (sub(/^베이스 브랜치=/, "", v)) b = v
           else if (sub(/^메인 워크트리=/, "", v)) w = v
         }
-        if (s != "" && b != "") printf "%s\t%s\t%s\n", s, b, w
-      }' "$m" 2>/dev/null || true
-  done | while IFS="$(printf '\t')" read -r s b w; do
-    printf '%s' "$s" | grep -qE '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' || continue
-    git check-ref-format --branch "$b" >/dev/null 2>&1 || continue
+        if (b != "" && s ~ /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/) row[++n] = s "\t" b "\t" w
+      }
+      close(file)
+      for (i = 1; i <= n; i++) print src id "\t" row[i]
+    }' <<< "$list" 2>/dev/null) || true
+  seen="$nl"
+  while IFS="$tab" read -r k s b w; do
+    [ -n "$b" ] || continue
+    case "$k" in B?*) [ ! -e "$state/${k#B}/done" ] || continue ;; esac
+    case "$seen" in *"$nl$s$tab$b$nl"*) continue ;; esac
+    case "$bad" in *"$nl$b$nl"*) continue ;; esac
+    case "$good" in
+      *"$nl$b$nl"*) ;;
+      *) if git check-ref-format --branch "$b" >/dev/null 2>&1; then good="$good$nl$b$nl"
+         else bad="$bad$nl$b$nl"; continue; fi ;;
+    esac
+    seen="$seen$s$tab$b$nl"
     printf '%s\t%s\t%s\n' "$s" "$b" "$w"
-  done | awk -F'\t' '!seen[$1 FS $2]++'
+  done <<EOF
+$rows
+EOF
 }
 
 fleet_master_pair() {
@@ -3765,10 +3875,13 @@ fleet_master_stage() {
   # A signal from here on ends the round through `exit`, so the EXIT trap runs.
   trap 'exit 143' TERM INT
   [ -z "$FLEET_MASTER_CUT" ] || exit 143
+  FLEET_MASTER_ROUND_SHELL=$BASH_SUBSHELL
   printf '%s\n' "$$" > "$lockd/pid"
   round=$(fleet_now)
   dl=$(( $(fleet_master_real_now) + FLEET_MASTER_BUDGET_SECONDS ))
   pairs=$(fleet_master_pairs)
+  # The credential is read once for the round, and not without a pair to read.
+  [ -z "$pairs" ] || fleet_master_cred_read
   while IFS="$(printf '\t')" read -r slug base wt <&5; do
     [ -n "$slug" ] || continue
     fleet_master_pair "$slug" "$base" "$wt" "$round" "$dl" || fleet_log "master: $slug $base 관측이 실패했다"

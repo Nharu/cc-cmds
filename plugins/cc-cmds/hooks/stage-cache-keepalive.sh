@@ -36,6 +36,11 @@
 # wake still names the case of a notice that reaches the lead between the last
 # look and the wake: its words tell the lead to handle a result it holds first.
 #
+# A LOOK AT A LOG THAT HAS NOT CHANGED STARTS NO PROCESS. Many leads can wait on
+# one host for hours, so between two looks only the shell itself works: it reads
+# `waiter`, compares the log's time with that of a marker file it writes before
+# each read of the log, and pauses with a timed `read` on a pipe of its own.
+#
 # THE COUNT OF WAKES IN A ROW STARTS AGAIN in a turn this hook did not open,
 # and in a woken turn that started or resumed a task which still runs: that is
 # a new wait. Each wake leaves the end of the log's complete lines in `mark`,
@@ -201,7 +206,15 @@ token="$$-$(date +%s)-${RANDOM}"
 put waiter "$token" || exit 0
 
 chunk="$state_dir/.chunk.$$.tmp"
-trap 'rm -f "$chunk" >/dev/null 2>&1' EXIT
+marker="$state_dir/.look.$$.tmp"
+pipe="$state_dir/.pipe.$$.tmp"
+trap 'rm -f "$chunk" "$marker" "$pipe" >/dev/null 2>&1' EXIT
+
+# Nobody writes to this pipe, so a timed `read` on it is a pause that starts no
+# process. Its name goes at once; where it cannot be made, `sleep` pauses.
+piped=0
+if mkfifo -m 600 "$pipe" 2>/dev/null && { exec 9<>"$pipe"; } 2>/dev/null; then piped=1; fi
+rm -f "$pipe" >/dev/null 2>&1
 
 DONE_PROG='
 fromjson?
@@ -248,17 +261,29 @@ completed() {
           | jq -R -r --argjson ids "$tasks" "$DONE_PROG" 2>/dev/null)" ]
 }
 
+written() {
+  # written — true when the log may have changed since the last look, judged by
+  # its time and the marker's. The marker is written before the log is read, so
+  # a line added after the read is seen the next time. Two equal times say the
+  # log may have changed: on a coarse clock the line can have come after.
+  if [ -e "$marker" ] && [ "$stage_log" -ot "$marker" ]; then return 1; fi
+  { printf '\n' > "$marker"; } 2>/dev/null
+  return 0
+}
+
 if ended_before; then
   note '완료'
   exit 0
 fi
 
 while :; do
-  if [ "$(cat "$state_dir/waiter" 2>/dev/null)" != "$token" ]; then
+  waiter=""
+  { IFS= read -r waiter < "$state_dir/waiter"; } 2>/dev/null
+  if [ "$waiter" != "$token" ]; then
     note '교체'
     exit 0
   fi
-  if completed; then
+  if written && completed; then
     note '완료'
     exit 0
   fi
@@ -272,5 +297,5 @@ while :; do
     printf '%s\n' '[cc-cache-keepalive] If a completion notice or a result of a background task has reached you and is not handled yet, handle it now and go on with the work. Otherwise a background task is still running: call no tool, answer with one word and end the turn.' >&2
     exit 2
   fi
-  sleep "$poll"
+  if [ "$piped" = 1 ]; then read -r -t "$poll" -u 9 _; else sleep "$poll"; fi
 done
