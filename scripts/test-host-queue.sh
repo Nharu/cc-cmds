@@ -8,8 +8,9 @@
 # HOME and the XDG directories moved there too, so no queue, setting or runner
 # of this host is read or touched. The clock and the load average are files
 # the cases write (HOSTQ_TEST_NOW, HOSTQ_TEST_LOAD1); the engine polls every
-# 0.1 seconds. A lease held for a case is owned by a `wait_holder` the case
-# starts and kills. The installer runs with stub `launchctl` and `ps` commands on PATH.
+# 0.1 seconds, and every second in the cases on what ends a wait. A lease held
+# for a case is owned by a `wait_holder` the case starts and kills. The installer
+# runs with stub `launchctl` and `ps` commands on PATH.
 
 set -uo pipefail
 
@@ -616,6 +617,7 @@ set_now 1000200
 bgrun hol1 --weight 4 -- echo big
 x1=$bg
 wait_until is_n tickets 1
+set_now 1000201
 bgrun hol2 --weight 2 -- echo small
 x2=$bg
 wait_until is_n tickets 2
@@ -1271,11 +1273,12 @@ hold --weight 1
 grep -qx 'role=-' "$CC_HOSTQ_DIR"/leases/a-* && ok "acquire: the lease reads role=-" || bad "acquire: the lease reads role=-" "$(cat "$CC_HOSTQ_DIR"/leases/a-*)"
 drop "$holder"
 
-# --- the engine: the naps of a waiting run ----------------------------------------------
+# --- the engine: the pause of a waiting run ----------------------------------------------
 
-# A stand-in `sleep` that writes down each whole-second nap and ends it when the
-# case says so, so the cases hold the order and the sum of the naps and take no
-# time of their own. `<dir>/naps` holds them, `<dir>/go.<n>` ends the n-th.
+# Without its pipe the engine pauses with `sleep`. A stand-in writes down each
+# whole-second pause and ends it when the case says so, so the case holds the
+# lengths of the pauses and takes no time of its own. `<dir>/naps` holds them,
+# `<dir>/go.<n>` ends the n-th.
 napbin="$work/napbin"
 mkdir -p "$napbin"
 real_sleep=$(command -v sleep)
@@ -1287,93 +1290,32 @@ n=\$(wc -l < "\$NAP_DIR/naps" | tr -d ' ')
 i=0
 until [ -e "\$NAP_DIR/go.\$n" ] || [ "\$i" -ge 2400 ]; do "$real_sleep" 0.05; i=\$((i + 1)); done
 EOF
-chmod +x "$napbin/sleep"
+printf '#!/bin/bash\nexit 1\n' > "$napbin/mkfifo"
+chmod +x "$napbin"/*
 napping() { [[ -f "$NAP_DIR/naps" && "$(wc -l < "$NAP_DIR/naps" | tr -d ' ')" == "$1" ]]; }
 naps() { tr '\n' ' ' < "$NAP_DIR/naps"; }
-# Ends nap $1 and waits for the next one.
-nap_next() {
-  : > "$NAP_DIR/go.$1"
-  wait_until napping $(($1 + 1))
-}
-nap_run() {
-  export NAP_DIR="$work/$1.naps"
-  mkdir -p "$NAP_DIR"
-  PATH="$napbin:$PATH" HOSTQ_TEST_POLL=2 bgrun "$1" --weight 4 -- echo in
-  wait_until napping 1
-}
-marks() { count "$CC_HOSTQ_DIR/waits"; }
-# The mark is a whole-second time: the cases put it back past any change.
-age_mark() { touch -t 202001010000 "$CC_HOSTQ_DIR"/waits/*; }
 
-# A lease given back shows in the store.
 fresh
 hold --weight 4
 h1=$holder
-nap_run nap-free
-age_mark
-touch -t 201901010000 "$CC_HOSTQ_DIR/leases" "$CC_HOSTQ_DIR/tickets" "$CC_HOSTQ_DIR/last-admit"
-nap_next 1
-[[ "$(cat "$CC_HOSTQ_DIR"/waits/* | wc -l | tr -d ' ')" == 1 && "$(naps)" == "2 4 " ]] \
-  && ok "naps: a wake that finds no change does not try, and the nap doubles" || bad "naps: a wake that finds no change does not try, and the nap doubles" "$(naps)"
-touch "$CC_HOSTQ_DIR/tickets"
-nap_next 2
-[[ "$(naps)" == "2 4 2 " && "$(leases)" == 1 && "$(tickets)" == 1 ]] \
-  && ok "naps: a change of the tickets brings a try and the first nap again" || bad "naps: a change of the tickets brings a try and the first nap again" "$(naps)"
-age_mark
+export NAP_DIR="$work/naps"
+mkdir -p "$NAP_DIR"
+PATH="$napbin:$PATH" HOSTQ_TEST_POLL="" bgrun nap --weight 4 -- echo in
+wait_until napping 1
+for n in 1 2 3 4 5; do
+  : > "$NAP_DIR/go.$n"
+  wait_until napping $((n + 1))
+done
+[[ "$(naps)" == "2 2 2 2 2 2 " ]] \
+  && ok "pause: each one lasts 2 seconds, however long nothing changes" || bad "pause: each one lasts 2 seconds, however long nothing changes" "$(naps)"
+[[ "$(tickets)" == 1 && ! -e "$CC_HOSTQ_DIR/waits" ]] \
+  && ok "pause: the waiting run keeps nothing in the store but its ticket" || bad "pause: the waiting run keeps nothing in the store but its ticket" "$(ls "$CC_HOSTQ_DIR")"
 bash "$engine" release --owner-pid "$h1" > /dev/null 2>&1
-: > "$NAP_DIR/go.3"
+: > "$NAP_DIR/go.6"
 wait_until gone "$bg"
-[[ "$(cat "$work/nap-free.out")" == in && "$(naps)" == "2 4 2 " ]] \
-  && ok "naps: a place given back is taken at the next wake" || bad "naps: a place given back is taken at the next wake" "$(naps) $(cat "$work/nap-free.out")"
-check "naps: an admitted run leaves no mark" is_n marks 0
-drop "$h1"
-
-# An owner that dies without giving its lease back changes nothing in the store.
-fresh
-hold --weight 4
-h1=$holder
-nap_run nap-dead
-touch -t 201901010000 "$CC_HOSTQ_DIR/leases" "$CC_HOSTQ_DIR/tickets" "$CC_HOSTQ_DIR/last-admit"
-drop "$h1"
-nap_next 1
-nap_next 2
-nap_next 3
-[[ "$(naps)" == "2 4 8 2 " && "$(tickets)" == 1 ]] \
-  && ok "naps: the fourth nap is cut to 16 seconds since the last try" || bad "naps: the fourth nap is cut to 16 seconds since the last try" "$(naps)"
-: > "$NAP_DIR/go.4"
-wait_until gone "$bg"
-[[ "$(cat "$work/nap-dead.out")" == in && "$(naps)" == "2 4 8 2 " ]] \
-  && ok "naps: a place whose owner died is taken 16 seconds after the last try" || bad "naps: a place whose owner died is taken 16 seconds after the last try" "$(naps)"
-
-# After a try that no change brought, one nap of 16 seconds; a waiter killed
-# outright leaves its mark to the next try of another.
-fresh
-hold --weight 4
-h1=$holder
-nap_run nap-long
-nap_long=$bg
-touch -t 201901010000 "$CC_HOSTQ_DIR/leases" "$CC_HOSTQ_DIR/tickets" "$CC_HOSTQ_DIR/last-admit"
-nap_next 1
-nap_next 2
-nap_next 3
-nap_next 4
-[[ "$(naps)" == "2 4 8 2 16 " ]] \
-  && ok "naps: later naps are 16 seconds each" || bad "naps: later naps are 16 seconds each" "$(naps)"
-kill -9 "$nap_long"
-wait "$nap_long" 2>/dev/null
-: > "$NAP_DIR/go.5"
-check "naps: a killed waiter leaves its mark" is_n marks 1
-nap_dead_mark=$(ls "$CC_HOSTQ_DIR/waits")
-bgrun nap-sweep --weight 4 -- echo in
-# The killed waiter's own ticket and mark also make one of each, so its mark must be gone.
-nap_mark_own() {
-  [[ ! -e "$CC_HOSTQ_DIR/waits/$nap_dead_mark" && "$(tickets)" == 1 && "$(marks)" == 1 \
-    && -f "$CC_HOSTQ_DIR/waits/$(ls "$CC_HOSTQ_DIR/tickets")" ]]
-}
-check "naps: the next try of another waiter removes it" wait_until nap_mark_own
-kill -TERM "$bg"
-wait_until gone "$bg"
-check "naps: a waiter ended by a signal leaves no mark" is_n marks 0
+[[ "$(cat "$work/nap.out") $(naps)" == "in 2 2 2 2 2 2 " ]] \
+  && ok "pause: a place given back is taken at the end of the pause" || bad "pause: a place given back is taken at the end of the pause" "$(naps) $(cat "$work/nap.out")"
+unset NAP_DIR
 drop "$h1"
 
 # --- the engine: a run that has ended --------------------------------------------------
@@ -3543,8 +3485,581 @@ rc=$?
 drop "$h1"
 drop "$ohp"
 
+# --- the wait: what brings a waiting engine back ----------------------------------------------
+# The engine looks once a second here and the clock stands still unless the case
+# moves it, so no minute passes by itself: a run that goes in was brought in by a
+# look. Every program the engine calls writes its name and arguments to $evlog
+# first. CC_TEST_HOSTQ_EVENT_ENGINE runs the events against another engine.
+
+evlog="$work/ev.log"
+evbin="$work/evbin"
+evbin0="$work/evbin0"
+mkdir -p "$evbin" "$evbin0" "$work/evtmp"
+for t in awk cat cksum cut date grep head ls mkdir mkfifo mktemp mv od ps rm rmdir sed shasum sleep sort sysctl tail tr uname wc; do
+  real=$(type -P "$t") || continue
+  printf '#!/bin/bash\necho "%s $*" >> "%s"\nexec %s "$@"\n' "$t" "$evlog" "$real" > "$evbin/$t"
+  cp "$evbin/$t" "$evbin0/$t"
+done
+printf '#!/bin/bash\nexit 1\n' > "$evbin0/mkfifo"
+chmod +x "$evbin"/* "$evbin0"/*
+# macOS checks a new executable at its first start, which takes a while: here, not
+# in the first event that is timed.
+for t in "$evbin"/* "$evbin0"/*; do "$t" --version > /dev/null 2>&1 < /dev/null; done
+: > "$evlog"
+
+# ev <tag> <run's arguments>: a run that waits; returns once it stands in line.
+ev() {
+  TMPDIR="$work/evtmp" PATH="${EV_BIN:-$evbin}:$PATH" HOSTQ_TEST_POLL=${EV_POLL:-1} bgrun "$@"
+  wait_until grep -q '^hostq: 줄에 섬' "$work/$1.err"
+}
+ms() { perl -MTime::HiRes=time -e 'printf "%d", time * 1000'; }
+# ev_in <name> <pid> <tag>: that run goes in. The time it took since $t0 is
+# printed, not judged.
+ev_in() {
+  local d end=0
+  wait_until gone "$2" || end=1
+  d=$(($(ms) - t0))
+  if [[ "$end" == 0 && "$(cat "$work/$3.out")" == in ]]; then ok "wait: $1"; else bad "wait: $1" "${d}ms $(cat "$work/$3.err")"; fi
+  echo "  ${d}ms"
+}
+# ev_sent <name> <pid> <tag> <reason>: that run goes to a spot host for the reason;
+# the time is printed as above.
+ev_sent() {
+  local d
+  wait_until gone "$2"
+  d=$(($(ms) - t0))
+  same "wait: $1" "$(cat "$work/$3.out") $(lcols 5,12)" "remote 스팟 $4"
+  echo "  ${d}ms"
+}
+still() { if kill -0 "$2" 2>/dev/null; then ok "wait: $1"; else bad "wait: $1"; fi; }
+let_go() { bash "$engine" release --owner-pid "$1"; }
+# two_held <capacity> <weight> <weight>: two leases, h1 and h2, past the settle time.
+two_held() {
+  fresh
+  printf 'HOSTQ_CAPACITY=%s\n' "$1" > "$conf"
+  hold --weight "$2"
+  h1=$holder
+  set_now 1000100
+  hold --weight "$3"
+  h2=$holder
+  set_now 1000200
+}
+# No spot.sh beside this one: no room is left aside for macos runs.
+engine=${CC_TEST_HOSTQ_EVENT_ENGINE:-$work/plugin0/hostq.sh}
+
+two_held 4 2 2
+ev w1 --weight 1 -- echo in
+sleep 0.5
+n=$(wc -l < "$evlog")
+sleep 3
+same "wait: a waiting engine starts no program and takes no lock while nothing changes" "$(wc -l < "$evlog")" "$n"
+still "it still waits then" "$bg"
+t0=$(ms); let_go "$h2"
+ev_in "a released lease lets it in" "$bg" w1
+drop "$h2"
+drop "$h1"
+
+two_held 4 2 2
+ev w2 --weight 1 -- echo in
+t0=$(ms); drop "$h2"
+ev_in "so does an owner that died without releasing" "$bg" w2
+drop "$h1"
+
+fresh
+hold --weight 1
+set_now 1000100
+set_load 9
+ev w3 --weight 2 -- echo in
+t0=$(ms); set_load 0.5
+ev_in "so does a load that drops" "$bg" w3
+drop "$holder"
+
+fresh
+hold --weight 2
+set_now 1000014
+ev w4 --weight 2 -- echo in
+t0=$(ms); set_now 1000015
+ev_in "so does the end of the settle time" "$bg" w4
+drop "$holder"
+
+fresh
+printf 'HOSTQ_CAPACITY=8\n' > "$conf"
+hold --weight 4
+h1=$holder
+hold --weight 1 --device device:ios:L
+h2=$holder
+set_now 1000100
+set_load 9
+ev w5 --weight 2 -- echo in
+x1=$bg
+set_now 1000101
+ev w6 --weight 1 --device device:ios:L -- echo in
+t0=$(ms); let_go "$h2"
+ev_in "a freed device lets a light run in behind another's heavy one that the load holds back" "$bg" w6
+still "the heavy one waits on" "$x1"
+set_load 0.1
+wait_until gone "$x1"
+drop "$h1"
+drop "$h2"
+
+for how in TERM KILL; do
+  two_held 8 4 2
+  ev w7 --weight 4 -- echo in
+  x1=$bg
+  set_now 1000201
+  ev w8 --weight 2 -- echo in
+  t0=$(ms)
+  if [[ "$how" == KILL ]]; then kill9 "$x1"; else kill -TERM "$x1"; fi
+  ev_in "an earlier waiter that ends by $how lets the next one in" "$bg" w8
+  drop "$h1"
+  drop "$h2"
+done
+
+# The ticket takes longer to remove than the pause lasts, so the time of the pause
+# runs out while the engine is ending. /bin/bash, which on macOS is the 3.2 that
+# cuts a trap short then, runs the engine.
+evslow="$work/evslow"
+mkdir -p "$evslow"
+ln -s /bin/bash "$evslow/bash"
+printf '#!/bin/bash\ncase "$1" in */tickets/*) /bin/sleep 2 ;; esac\nexec %s "$@"\n' "$(type -P mv)" > "$evslow/mv"
+chmod +x "$evslow/mv"
+# ev_end <signal> <ceiling>: sends it to the waiting engine; sets rc to the exit
+# code, `-` when the engine is still there at the ceiling.
+ev_end() {
+  kill "-$1" "$bg"
+  if CC_TEST_WAIT_CEILING=$2 wait_until gone "$bg"; then
+    wait "$bg" 2>/dev/null
+    rc=$?
+  else
+    rc=-
+    kill -KILL "$bg" 2>/dev/null
+  fi
+}
+for how in TERM:143 HUP:129; do
+  two_held 4 2 2
+  EV_BIN="$evslow:$evbin" ev w19 --weight 1 -- echo in
+  sleep 0.5
+  ev_end "${how%:*}" 120
+  same "wait: ${how%:*} in a pause ends the engine for good" "$rc/$(tickets)/$(cat "$work/w19.out")" "${how#*:}/0/"
+  drop "$h1"
+  drop "$h2"
+done
+
+# A caller may send KILL soon after TERM, so the end does not wait for the pause to
+# run out: this one lasts 99 seconds.
+two_held 4 2 2
+EV_POLL=99 EV_BIN="$evslow:$evbin" ev w20 --weight 1 -- echo in
+sleep 0.5
+ev_end TERM 40
+same "wait: TERM ends a long pause at once" "$rc/$(tickets)/$(cat "$work/w20.out")" "143/0/"
+drop "$h1"
+drop "$h2"
+
+two_held 8 4 2
+ev w9 --weight 4 -- sh -c "echo 1 >> '$work/ev-order'; echo in"
+x1=$bg
+set_now 1000201
+ev w10 --weight 2 -- sh -c "echo 2 >> '$work/ev-order'; echo in"
+t0=$(ms); let_go "$h1"; let_go "$h2"
+ev_in "two waiters go in on one change" "$bg" w10
+wait_until gone "$x1"
+same "wait: in the order they came" "$(tr -d '\n' < "$work/ev-order")" 12
+drop "$h1"
+drop "$h2"
+
+two_held 4 2 2
+dur exact 'r|evs' 3
+ev w11 --key 'r|evs' -- echo in
+set_now 1000229
+sleep 1.5
+still "a short run waits 29 seconds" "$bg"
+t0=$(ms); set_now 1000230
+ev_in "at 30 seconds it takes the extra place" "$bg" w11
+drop "$h1"
+drop "$h2"
+
+two_held 8 4 2
+set_now 1000300
+ev w12 --kind 대화형 --weight 4 -- echo in
+x1=$bg
+ev w13 --kind 무인 --weight 2 --arrived 1000200 -- echo in
+set_now 1000800
+sleep 1.5
+still "an unattended run waits behind a blocked interactive one" "$bg"
+t0=$(ms); set_now 1000801
+ev_in "past the age limit it passes that one" "$bg" w13
+drop "$h1"
+drop "$h2"
+wait_until gone "$x1"
+
+# The lease's owner turns into another process with the same pid.
+fresh
+wait_holder > /dev/null 2>&1 &
+h1=$!
+holders+=("$h1")
+OPID=$h1 OFP=$( . "$src/hostq.sh"; hq_fp "$h1" ) lse a-0000999000-1 stay 4
+ev w14 --weight 2 -- echo in
+OPID=$h1 OFP='Thu Jan 1 00:00:00 1970' lse a-0000999000-1 stay 4
+t0=$(ms); set_now 1000060
+ev_in "a lease whose pid is another process by now is freed at the check of the minute" "$bg" w14
+drop "$h1"
+
+two_held 4 2 2
+ev w15 --weight 1 -- echo in
+rm -f "$CC_HOSTQ_DIR"/tickets/*
+wait_until is_n tickets 1 && ok "wait: a ticket that is gone is written again" || bad "wait: a ticket that is gone is written again"
+t0=$(ms); let_go "$h2"
+ev_in "and its run goes in" "$bg" w15
+drop "$h1"
+drop "$h2"
+
+# The pipe of the pause is closed before the command starts.
+fds='for n in 3 4 5 6 7 8 9; do if { : >&$n; } 2>/dev/null; then echo "$n"; fi; done'
+two_held 4 2 2
+ev w16 --weight 1 -- bash -c "$fds"
+let_go "$h2"
+wait_until gone "$bg"
+same "wait: the command holds no descriptor of the wait" "$(cat "$work/w16.out")" "$(bash -c "$fds")"
+drop "$h1"
+drop "$h2"
+same "wait: none of these waits called sleep to pause" "$(grep -cx 'sleep 1' "$evlog")" 0
+
+# Without the pipe, and for a pause under a second, it is `sleep`.
+slept() { [[ "$(grep -cx "sleep $1" "$evlog")" -ge 2 ]]; }
+for s in 1 0.1; do
+  : > "$evlog"
+  two_held 4 2 2
+  if [[ "$s" == 1 ]]; then b=$evbin0; else b=$evbin; fi
+  EV_BIN=$b EV_POLL=$s ev w17 --weight 1 -- echo in
+  wait_until slept "$s" && ok "wait: sleep $s stands in for the pipe" || bad "wait: sleep $s stands in for the pipe" "$(cat "$evlog")"
+  t0=$(ms); let_go "$h2"
+  ev_in "the run goes in all the same ($s)" "$bg" w17
+  drop "$h1"
+  drop "$h2"
+done
+[[ -z "$(ls -d "$work/evtmp"/cc-hostq-wait.* 2>/dev/null)" ]] && ok "wait: no pipe is left behind" || bad "wait: no pipe is left behind"
+
+engine="$pdir/hostq.sh"
+pfresh
+hold --weight 2
+set_now 1000100
+set_load 9
+ev w18 --weight 2 -- echo in
+set_now 1000129
+sleep 1.5
+same "wait: a linux run waits 29 seconds for room" "$(tickets) $(nlog run)" "1 0"
+t0=$(ms); set_now 1000130
+ev_sent "at 30 seconds the look sends it" "$bg" w18 스팟-넘침
+drop "$holder"
+
+# held_by <name> <reason>: what the first blocked ticket waits for right now.
+held_by() {
+  same "wait: $1" "$( . "$engine"; hq_conf_load; hq_decide "$(now)"; printf '%s' "$HQ_WHY" )" "$2"
+}
+
+pfresh
+hold --weight 2
+h1=$holder
+set_now 1000100
+set_load 9
+ev w21 --weight 2 -- echo in
+sleep 1.5
+same "wait: a linux run waits for the load" "$(tickets) $(nlog run)" "1 0"
+t0=$(ms); OPID=$h1 OFP=$( . "$engine"; hq_fp "$h1" ) tkt b-0001000100-1 1000100 macos 2
+ev_sent "a macos ticket that appears sends it" "$bg" w21 스팟-macos
+drop "$h1"
+
+# hand_leases <rule> <weight>: a lease of that rule and a stay one of weight 1, both
+# owned by the living h1.
+hand_leases() {
+  wait_holder > /dev/null 2>&1 &
+  h1=$!
+  holders+=("$h1")
+  OFP=$( . "$engine"; hq_fp "$h1" )
+  OPID=$h1 lse a-0000999000-1 "$1" "$2"
+  OPID=$h1 lse a-0000999000-2 stay 1
+  unset OFP
+}
+
+pfresh
+printf 'HOSTQ_CAPACITY=8\nHOSTQ_MACOS_RESERVE=0\nHOSTQ_LINUX_MAX=1\nHOSTQ_SPOT_AFTER_SECS=100000\n' > "$conf"
+hand_leases linux 2
+ev w22 --weight 2 -- echo in
+held_by "a linux run waits for the number of linux runs here" "맥의 Linux 1/1"
+t0=$(ms); rm -f "$CC_HOSTQ_DIR/leases/a-0000999000-1"
+ev_in "it goes in once that number drops" "$bg" w22
+drop "$h1"
+
+pfresh stay:비밀
+printf 'HOSTQ_CAPACITY=8\nHOSTQ_MACOS_RESERVE=4\n' > "$conf"
+hand_leases stay 3
+ev w23 --weight 2 -- echo in
+held_by "a stay run waits for the share kept for macos runs" "macOS 몫 6/4"
+t0=$(ms); rm -f "$CC_HOSTQ_DIR/leases/a-0000999000-1"
+ev_in "it goes in once that share is free again" "$bg" w23
+drop "$h1"
+
+pfresh
+hold --weight 2
+h1=$holder
+printf '0\n꺼짐\n' > "$mk/ready"
+set_now 1000100
+set_load 9
+ev w24 --weight 2 -- echo in
+set_now 1000130
+wait_until refused && ok "wait: a run that cannot be sent after all waits on as a stay run" || bad "wait: a run that cannot be sent after all waits on as a stay run" "$(cat "$CC_HOSTQ_DIR"/tickets/* "$work/w24.err")"
+still "it is still in line then" "$bg"
+t0=$(ms); let_go "$h1"
+ev_in "and goes in here once there is room" "$bg" w24
+same "wait: nothing was sent, and the start record says why" "$(nlog run) $(lcols 5,6,12)" "0 맥 linux 맥-스팟불가:꺼짐"
+drop "$h1"
+
 cd "$here" || exit 2
 engine="$src/hostq.sh"
+
+# --- the decision against one made by programs --------------------------------------------------
+# Stores made at random, each judged twice: by hq_decide, and by was_decide, which
+# sorts with `sort` and compares the load with `awk`. And whenever the ticket of a
+# waiting engine goes in or is to be sent by the decision under the lock, the look
+# without it must say so.
+
+was_load_ok() {
+  local l
+  l=$(hq_load1)
+  [ -n "$l" ] || return 0
+  awk -v l="$l" -v f="$C_LOAD_FACTOR" -v n="$(hq_ncpu)" 'BEGIN { exit !(l + 0 < f * n) }'
+}
+was_load_line() {
+  awk -v f="$C_LOAD_FACTOR" -v n="$(hq_ncpu)" 'BEGIN { printf "%g", f * n }'
+}
+was_settle_left() {
+  local last=""
+  if [ -f "$HQ_DIR/last-admit" ]; then
+    IFS= read -r last < "$HQ_DIR/last-admit" 2>/dev/null || true
+  fi
+  case "$last" in ''|*[!0-9]*) printf 0; return 0 ;; esac
+  printf '%s' $((C_SETTLE_SECS - ($1 - last)))
+}
+was_ticket_order() {
+  local f nl=$'\n' lines="" name eg
+  for f in "$HQ_DIR"/tickets/[ab]-*; do
+    [ -f "$f" ] || continue
+    hq_rec_read "$f" || continue
+    hq_rule_set ticket
+    name=${f##*/}
+    eg=${name:0:1}
+    if [ "$R_rule" = macos ] || [ $(($1 - R_arrived)) -gt "$C_AGE_SECS" ]; then eg=0; fi
+    lines="$lines$eg $R_arrived $name $R_weight $R_light $R_share $R_short $R_rule $R_reserve $R_linux_max ${R_device:--}$nl"
+  done
+  printf '%s' "$lines" | LC_ALL=C sort -k1,1 -k2,2n -k3,3
+}
+was_decide() {
+  local now=$1 f nl=$'\n' used=0 nlease=0 ldevs="" sorted arr name w d lt ahead=0 mine_seen=0 o
+  local blocked=0 guard=0 fits left why share st taken=0 extra
+  local rule res lmax nmac=0 nlin=0 rest=0 wmac=0 wstay=0 rblocked=0 lblocked=0 held rwhy lwhy
+  HQ_CAND=""
+  HQ_CAND_EXTRA=0
+  HQ_WHY=""
+  HQ_WHY_NAME=""
+  for f in "$HQ_DIR"/leases/[ab]-*; do
+    [ -f "$f" ] || continue
+    hq_rec_read "$f" || continue
+    ldevs="$ldevs$R_device$nl"
+    [ "$R_role" != serve ] || continue
+    if [ "$((10#$R_weight))" -eq 0 ]; then taken=1; continue; fi
+    used=$((used + R_weight))
+    nlease=$((nlease + 1))
+    hq_rule_set lease
+    case "$R_rule" in
+      macos) nmac=$((nmac + 1)) ;;
+      stay) rest=$((rest + R_weight)) ;;
+      linux) rest=$((rest + R_weight)); nlin=$((nlin + 1)) ;;
+    esac
+  done
+  sorted=$(was_ticket_order "$now")
+  HQ_USED=$used
+  while read -r _ _ _ _ _ _ _ rule _; do
+    case "$rule" in
+      macos|old-macos) wmac=$((wmac + 1)) ;;
+      stay|old-stay) wstay=$((wstay + 1)) ;;
+    esac
+  done <<EOF
+$sorted
+EOF
+  HQ_MACOS=0
+  [ $((nmac + wmac)) -eq 0 ] || HQ_MACOS=1
+  while read -r _ arr name w lt share st rule res lmax d; do
+    [ -n "$name" ] || continue
+    if [ "$name" = "$HQ_TICKET" ]; then mine_seen=1; fi
+    [ "$mine_seen" = 1 ] || ahead=$((ahead + 1))
+    [ -z "$HQ_CAND" ] || continue
+    why=""
+    o=""
+    while IFS= read -r o; do
+      [ -n "$o" ] || continue
+      if hq_dev_clash "$d" "$o"; then o=clash; break; fi
+    done <<EOF
+$ldevs
+EOF
+    if [ "$o" = clash ]; then
+      why="장치 $d"
+    elif { [ "$nlease" -eq 0 ] && [ "$rule" != linux ]; } || { [ "$rule" = macos ] && [ "$nmac" -eq 0 ]; }; then
+      HQ_CAND=$name
+    else
+      rwhy=""
+      lwhy=""
+      fits=0
+      [ $((used + w)) -gt "$C_CAPACITY" ] || fits=1
+      if [ "$lt" = 1 ]; then
+        extra=0
+        if [ "$st" = 1 ] && [ "$taken" = 0 ] && [ $((now - arr)) -ge "$HQ_SHORT_WAIT_SECS" ]; then extra=1; fi
+        if [ "$extra" = 1 ] && { [ "$guard" = 1 ] || [ "$fits" = 0 ]; }; then
+          HQ_CAND=$name
+          HQ_CAND_EXTRA=1
+          continue
+        fi
+        [ "$guard" = 0 ] || continue
+      else
+        case "$rule" in
+          macos) held=$blocked ;;
+          linux) held=$((blocked + rblocked + lblocked)) ;;
+          *) held=$((blocked + rblocked)) ;;
+        esac
+        [ "$held" -eq 0 ] || continue
+      fi
+      [ "$fits" = 1 ] || why="무게 $((used + w))/${C_CAPACITY}"
+      if [ "$lt" != 1 ]; then
+        if [ "$nlease" -gt 0 ]; then
+          left=$(was_settle_left "$now")
+          [ "$left" -le 0 ] || why="${why:+$why, }안정 ${left}초 남음"
+          if [ $((used + w)) -gt "$share" ] && ! was_load_ok; then
+            why="${why:+$why, }부하 선 $(was_load_line)"
+          fi
+          if [ "$rule" != macos ] && [ "$res" -gt 0 ] && [ "$rest" -gt 0 ] && [ $((rest + w)) -gt $((C_CAPACITY - res)) ]; then
+            rwhy="macOS 몫 $((rest + w))/$((C_CAPACITY - res))"
+          fi
+        fi
+        if [ "$rule" = linux ]; then
+          [ "$nlin" -lt "$lmax" ] || lwhy="맥의 Linux $nlin/$lmax"
+          [ "$HQ_MACOS" = 0 ] || lwhy="${lwhy:+$lwhy, }macOS 실행 먼저"
+          [ "$wstay" -eq 0 ] || lwhy="${lwhy:+$lwhy, }맥에 남는 실행 먼저"
+        fi
+        if [ "$fits" = 0 ] && [ $((now - arr)) -gt "$C_AGE_SECS" ]; then guard=1; fi
+      fi
+      if [ -z "$why$rwhy$lwhy" ]; then
+        HQ_CAND=$name
+      elif [ "$rule" = linux ]; then
+        lblocked=1
+      elif [ -n "$why" ]; then
+        blocked=1
+      else
+        rblocked=1
+      fi
+      [ -z "$rwhy" ] || why="${why:+$why, }$rwhy"
+      [ -z "$lwhy" ] || why="${why:+$why, }$lwhy"
+    fi
+    if [ -n "$why" ] && [ -z "$HQ_WHY" ]; then
+      HQ_WHY=$why
+      HQ_WHY_NAME=$name
+    fi
+  done <<EOF
+$sorted
+EOF
+  HQ_AHEAD=$ahead
+}
+
+# rnd <word...>: sets RND to one of the words.
+rnd() { shift $((RANDOM % $#)); RND=$1; }
+# rnd_rec <file> <ticket|lease>: a record at random, owned by this shell.
+rnd_rec() {
+  local w d r light=0 rec
+  rnd 0 1 1 2 2 3 4 5; w=$RND
+  rnd - - - - - device:android:e1 'device:ios:X Y' 'device:android:*' device:android:e1,device:ios:Z; d=$RND
+  rnd stay stay linux linux macos old light light; r=$RND
+  rec="pid=$$"$'\n'"fp=x"$'\n'"weight=$w"$'\n'"device=$d"$'\n'
+  rnd 무인 무인 대화형 ci; rec="${rec}kind=$RND"$'\n'"key=k"$'\n'
+  case "$r" in old) ;; light) light=1; rec="${rec}light=1"$'\n'"rule=-"$'\n' ;; *) rec="${rec}light=0"$'\n'"rule=$r"$'\n' ;; esac
+  if [ "$2" = lease ]; then
+    rnd - - - - - - serve; rec="${rec}role=$RND"$'\n'"admitted=999000"$'\n'
+  else
+    rnd 0 2 4 4 6; rec="${rec}arrived=$3"$'\n'"share=$RND"$'\n'
+    rnd 0 2 4; rec="${rec}reserve=$RND"$'\n'
+    rnd 0 1 2 2; rec="${rec}linux_max=$RND"$'\n'
+    [ "$light" = 0 ] || { rnd 0 1; rec="${rec}short=$RND"$'\n'; }
+  fi
+  printf '%s' "$rec" > "$1"
+}
+decision() { printf -v DEC '%s|' "$HQ_CAND" "$HQ_CAND_EXTRA" "$HQ_WHY" "$HQ_WHY_NAME" "$HQ_AHEAD" "$HQ_USED" "$HQ_MACOS"; }
+# rnd_stores <seed> <count>: one line for each store on which the two differ or a
+# look misses, then the counts of tickets that went in, were sent and waited on.
+rnd_stores() {
+  local i n at was order due went=0 sent=0 quiet=0 names nl=$'\n'
+  . "$engine"
+  hq_conf_load
+  HQ_DIR="$work/rnd"
+  mkdir -p "$HQ_DIR/leases" "$HQ_DIR/tickets" "$HQ_DIR/spot"
+  RANDOM=$1
+  for ((i = 1; i <= $2; i++)); do
+    rm -f "$HQ_DIR"/leases/* "$HQ_DIR"/tickets/* "$HQ_DIR/last-admit"
+    rnd 4 6 8 10; C_CAPACITY=$RND
+    rnd 1.5 1.5 1 0.75 2.125; C_LOAD_FACTOR=$RND
+    rnd 0.1 0.1 3 4.00 5.99 6 6.00 6.01 8.499 8.5 9 40; echo "$RND" > "$loadf"
+    rnd 0 1 1 2 2 3 4; n=$RND
+    for ((; n > 0; n--)); do rnd_rec "$HQ_DIR/leases/a-0000999000-$n" lease; done
+    rnd 1 2 3 4 5 6; n=$RND
+    names=()
+    for ((; n > 0; n--)); do
+      rnd 0 1 29 30 31 100 100 599 600 601 5000; at=$((1000000 - RND))
+      rnd a b; f="$RND-000$at-$((RANDOM % 12))"
+      rnd "" "" .1 -2; f="$f$RND"
+      rnd_rec "$HQ_DIR/tickets/$f" ticket "$at"
+      names+=("$f")
+    done
+    rnd none none 999980 999985 999986 999999 1000000 x; [ "$RND" = none ] || echo "$RND" > "$HQ_DIR/last-admit"
+    rnd "${names[@]}"
+    HQ_TICKET=$RND
+    was_decide 1000000
+    # The ticket that goes in is looked at from its own engine.
+    if [ -n "$HQ_CAND" ] && [ $((i % 3)) -ne 0 ]; then HQ_TICKET=$HQ_CAND; was_decide 1000000; fi
+    decision
+    was=$DEC
+    HQ_LOAD1=""
+    hq_decide 1000000
+    decision
+    [ "$DEC" = "$was" ] || echo "store $i: [$DEC], by programs [$was]"
+    order=$(was_ticket_order 1000000)
+    [ "$HQ_ORDER" = "$order$nl" ] || echo "store $i: order [$HQ_ORDER], by programs [$order]"
+    hq_settle_left 1000000
+    [ "$HQ_LEFT" = "$(was_settle_left 1000000)" ] || echo "store $i: settle $HQ_LEFT"
+    hq_rec_read "$HQ_DIR/tickets/$HQ_TICKET"
+    HQ_RULE=${R_rule:--}
+    HQ_ARRIVED=$R_arrived
+    due=0
+    if [ "$HQ_CAND" = "$HQ_TICKET" ]; then
+      due=1
+      went=$((went + 1))
+    elif hq_send_due 1000000; then
+      due=1
+      sent=$((sent + 1))
+    fi
+    HQ_SEEN=$nl
+    HQ_STUCK=$nl
+    hq_scan
+    HQ_LOAD1=""
+    if ! hq_look 1000000 0; then
+      quiet=$((quiet + 1))
+      [ "$due" = 0 ] || echo "store $i: the look misses $HQ_TICKET"
+    fi
+  done
+  echo "counts $went $sent $quiet"
+}
+fresh
+seed=${CC_TEST_HOSTQ_SEED:-$RANDOM}
+echo "  CC_TEST_HOSTQ_SEED=$seed"
+got=$( rnd_stores "$seed" 300 2>&1 )
+read -r _ went sent quiet <<< "$(printf '%s\n' "$got" | tail -n 1)"
+same "decide: 300 random stores are judged as with sort and awk, and no look misses a turn (seed $seed)" "$(printf '%s\n' "$got" | sed '$d')" ""
+[[ "${went:-0}" -ge 30 && "${sent:-0}" -ge 5 && "${quiet:-0}" -ge 30 ]] && ok "decide: those stores hold runs that go in, are sent and wait on" || bad "decide: those stores hold runs that go in, are sent and wait on" "$got"
 
 # --- the runner hooks ----------------------------------------------------------------
 
