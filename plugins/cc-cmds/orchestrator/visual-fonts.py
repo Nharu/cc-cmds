@@ -20,9 +20,11 @@ fingerprint line, the last line of `tokens.css`:
 
 The source is `google`, `pretendard`, `레포:<path below the repository root>`,
 `기기` (a device font, no file) or `없음` (a font a person named that no allowed
-source has). A line of another shape, or with no reason, is no choice and is
-recorded in `missing`. Lines other than `기기` are at most four; a further one
-stays a choice and is recorded in `missing`.
+source has). Blank lines, lines that start with `#` and code fence lines are
+skipped. A line of any other shape, or with no reason, is no choice and is
+recorded in `missing`. A file with no choice line means no font was chosen.
+Lines other than `기기` are at most four; a further one stays a choice and is
+recorded in `missing`.
 
 `fetch` never takes a URL from the author: it builds every URL itself and calls
 curl only for one below the ALLOWED prefixes, with https only, no redirect, at
@@ -58,7 +60,9 @@ has to see: `라이선스 확인 안 됨`, `예약 글꼴 이름`, `받지 못�
 `original` puts the unsubset fonts and their license texts into OUT_DIR for an
 app to carry. A font whose original cannot be had leaves no file there and
 prints `원본 받지 못함\\t<family> <weight>\\t<reason>`; the subset file never
-stands in for it.
+stands in for it. A google or repository font whose bytes are not the recorded
+original is such a font, and so is every font when the record, the files of
+`fonts/` and the fingerprint line of `tokens.css` do not agree.
 
 Exit codes: 0 success (failures of single fonts included), 1 no place for the
 block (`place`), 2 usage or input error.
@@ -194,7 +198,10 @@ def parse_choices(text):
                         "source": clean(source), "reason": clean(reason)})
 
     for line in text.splitlines():
+        if not line.strip() or line.startswith(("#", "```", "~~~")):
+            continue
         if not line.startswith("- "):
+            miss(line, "", "normal", "", "줄 형식이 틀림 — 목록 줄이 아님")
             continue
         cells = [c.strip() for c in line[2:].split("|", 5)]
         if len(cells) != 6:
@@ -880,6 +887,8 @@ def original_of(font, root):
     if not isinstance(path, str) or not path:
         raise FontError("기록에 레포 경로가 없음")
     real, data = repo_font(root, path)
+    if sha256(data) != font.get("sourceSha256"):
+        raise FontError("레포의 파일이 기록한 원본과 다름")
     return os.path.splitext(real)[1].lower(), data
 
 
@@ -889,6 +898,17 @@ def cmd_original(args):
         need_dir(args.repo)
     if os.path.lexists(args.out) and not os.path.isdir(args.out):
         raise InputError(f"{args.out}: 디렉터리가 아님")
+    fonts = record["fonts"] if record else []
+    if fonts:
+        css = read_bytes(os.path.join(args.dir, "tokens.css"))
+        try:
+            matches = fingerprint_of(css) == sha256(block_body(args.dir, record))
+        except InputError:
+            matches = False
+        if not matches:
+            for font in fonts:
+                print(f"원본 받지 못함\t{font['family']} {font['weight']}\t글꼴 기록이 tokens.css 의 지문과 맞지 않음")
+            return 0
 
     def one(font):
         try:
@@ -905,7 +925,7 @@ def cmd_original(args):
             return font, str(exc)
 
     with ThreadPoolExecutor(MAX_FILES) as pool:
-        results = list(pool.map(one, record["fonts"] if record else ()))
+        results = list(pool.map(one, fonts))
     for font, got in results:
         if isinstance(got, str):
             print(f"원본 받지 못함\t{font['family']} {font['weight']}\t{clean(got)}")

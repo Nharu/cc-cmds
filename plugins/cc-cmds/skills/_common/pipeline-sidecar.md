@@ -1374,6 +1374,7 @@ conforming with no migration.
 **특징**: <한 줄> | 저자 제안
 **레퍼런스**: <레포 경로나 공개 URL> | 없음
 **디자인 시스템**: 레포 기존 | claude.ai 기존 | 신규
+**글꼴**: <답의 실질> | 저자가 고른다
 **대상 화면**: <화면 목록> | 설계에 위임
 **플랫폼·뷰포트**: <답의 실질>
 **테마**: <답의 실질>
@@ -1503,6 +1504,9 @@ such as the approval row a provenance check anchors on.
 step it holds the direction the person gave at kickoff, then the sub-blocks.
 `**특징**` is the one line that says what this product makes its feature, or
 `저자 제안` when the person left it to the design system author.
+`**글꼴**` is written only when `**디자인 시스템**` is `신규`: the font families
+or repository font files the person named, or `저자가 고른다` when the person left
+it blank. **A record without the line reads as `저자가 고른다`.**
 `### 의도한 표현` holds the widely used looks the person said they want on
 purpose, one `- <id> — <이유>` line each or the one line `없음`; the `<id>` is a
 표현 item of the ban list, by the reading order of

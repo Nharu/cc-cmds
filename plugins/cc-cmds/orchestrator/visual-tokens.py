@@ -40,8 +40,9 @@ with surrounding blanks removed, inner blanks collapsed and hex colours lower
 case, so a spelling difference is no edit. Names added or removed, and one
 token edited to two values through two styles, are not taken. Neither is a
 changed `type.fonts`, nor, when there is a `fonts.json`, a font family list
-whose first family changed. `fonts.md`, `fonts.json` and the files of `fonts/`
-are copied into DIR with the candidates. It prints
+whose first family changed to one its `choices` do not name. `fonts.md`,
+`fonts.json` and the files of `fonts/` are copied into DIR with the candidates.
+It prints
 `바뀜\t<name>\t<theme>\t<before>\t<after>[\t별칭 풀림]` and
 `안받음\t<name>\t<reason>` lines, or `변경 없음`. A canvas file the shape table
 cannot read prints `회수 판독 실패` and exits 1 with nothing written. No
@@ -856,7 +857,9 @@ def cmd_takeback(args):
                 out_lines.append(f"바뀜\t{name}\t{DEFAULT_THEME}\t{old}\t{new}")
             else:
                 if label == "type.families" and model.font_record is not None \
-                        and first_family(old) != first_family(new):
+                        and first_family(old) != first_family(new) \
+                        and first_family(new) not in {" ".join(c["family"].split()).lower()
+                                                      for c in model.font_record["choices"]}:
                     refuse(name, R_FIRST_FAMILY)
                     continue
                 text = new.strip()
