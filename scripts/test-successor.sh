@@ -11,8 +11,8 @@
 # (`CC_SYSCTL_TEST_VALUES`) and the clock (`SUCCESSOR_NOW_EPOCH`).
 #
 # What is asserted, and why each is its own check:
-#   applied-at           — made once, by the first command but `report`, which
-#                          writes nothing
+#   applied-at           — made once, by the first command but `report` and
+#                          `followup`, which write nothing
 #   transition table     — every row of the table, for every actor
 #   seat liveness        — the shell reading agrees with `SeatTable` of
 #                          dashboard_read.py on one spool fixture
@@ -40,7 +40,11 @@
 #                          time on the host and not again within the dispatch
 #                          interval; a settled run is not read until one of its
 #                          files changes
-#   pending              — order, the 14-day window, the cut at five
+#   pending              — order, the 14-day window, the cut at five, and the
+#                          run to re-kick on the line of a source whose
+#                          follow-up started
+#   followup             — nothing, one step and two, a marker whose follow-up
+#                          never started, a loop, a follow-up under another base
 #
 # Usage: bash scripts/test-successor.sh
 
@@ -738,6 +742,8 @@ scan5() { XDG_STATE_HOME="$WORK/state5" sc scan >/dev/null 2>&1; }
 judged() { sed -n 's/^rekick judge --prev \([^ ]*\) .*/\1/p' "$TEST_LOG" | tr '\n' ' '; }
 run5() { mkrun2 "$1" "gone-$1"; : > "$RUNS2/$1/host-started"; mkdir -p "$RUNS2/$1/log"; }
 aged() { touch -t 202601010000 "$@"; }   # past the two seconds a skip record waits
+# Not past them, however long the lines before the scan took: the time is ahead.
+just_changed() { touch -t 203801010000 "$@"; }
 
 check "scan: 최근성 간격은 파견 주기와 같다" \
   "$(sed -n 's/^SC_SCAN_INTERVAL=\([0-9]*\).*/\1/p' "$SC")" \
@@ -797,6 +803,7 @@ printf '# 매니페스트\n' > "$BASE/docs/pipeline-run/$U7.plan.md"
 skips() { ( cd "$RUNS2" && ls -d ./*/log/successor-scan.skip 2>/dev/null ) | sed 's|^\./[0-9]*-0000000\([^/]*\)/.*|\1|' | tr '\n' ' '; }
 rescan() { rm -f "$SROOT/last-scan"; scan5; }
 rm -f "$RUNS2"/*/log/successor-scan.skip
+just_changed "$RUNS2"/*/done
 rescan
 check "scan: 방금 바뀐 파일이 있는 런에는 건너뜀 기록을 쓰지 않는다" "$(skips)" ""
 aged "$SROOT/applied-at" "$RUNS2"/*/done "$RUNS2"/*/ledger-path "$BASE"/docs/pipeline-run/20261205-*.plan.md "$SROOT"/20261205-*/record.json
@@ -859,6 +866,74 @@ prec 20261210-000000a8 $((NOW - 800)) '판정 누락' '' '좌석 생존'
 out=$(sc pending --base "$PB" 2>/dev/null)
 check "pending: 다섯 건을 넘으면 네 건과 외 n건" "$(printf '%s\n' "$out" | wc -l | tr -d ' ')/$(printf '%s\n' "$out" | tail -1)" "5/외 2건"
 check "pending: 다른 베이스의 기록은 보이지 않는다" "$(sc pending --base "$WORK/other" 2>/dev/null | wc -l | tr -d ' ')" "0"
+
+# ---------------------------------------------------------------------------
+# followup — the run to re-kick instead of a source whose follow-up started,
+# and the tail `pending` puts on the line of such a source.
+# ---------------------------------------------------------------------------
+FB="$WORK/fbase"; mkdir -p "$FB/docs/pipeline-run"
+fup() { sc followup --source "$1" --base "${2:-$FB}" 2>/dev/null; printf '%s' "$?"; }
+mark() {  # mark <run> <n> <follow-up> — that run's n-th commit marker
+  mkdir -p "$SROOT/$1"
+  printf '후속\t%s\n행위자\t사람\n세션\tp\n' "$3" > "$SROOT/$1/commit.$2"
+}
+begun() { printf -- '- `교대 기동` | 서수=1\n' > "${2:-$FB}/docs/pipeline-run/$1.md"; }
+F1=20261211-000000f1; F2=20261211-000000f2; F3=20261211-000000f3
+check "followup: 개설 표지가 없으면 빈 출력과 0" "$(fup "$F1")" "0"
+mark "$F1" 1 "$F2"
+check "followup: 표지는 있으나 기동되지 않은 후속은 이름 대지 않는다" "$(fup "$F1")" "0"
+begun "$F2"
+check "followup: 기동된 후속 하나면 다음과 마지막이 같다" "$(fup "$F1")" "$F2$TAB$F2
+0"
+mark "$F1" 2 20261211-000000ff
+check "followup: 더 새 표지의 후속이 기동되지 않았으면 기동된 것을 이름 댄다" "$(fup "$F1")" "$F2$TAB$F2
+0"
+mark "$F2" 1 "$F3"; begun "$F3"
+check "followup: 두 단이면 바로 다음 후속과 마지막 런" "$(fup "$F1")" "$F2$TAB$F3
+0"
+mark "$F3" 1 "$F1"; begun "$F1"
+check "followup: 이미 지난 런을 만나면 그 앞에서 멈춘다" "$(fup "$F1")" "$F2$TAB$F3
+0"
+rm -f "$SROOT/$F3/commit.1" "$FB/docs/pipeline-run/$F1.md"
+
+# The last run stands under another base, which the middle run's ledger-path names.
+FB2="$WORK/fbase2"; mkdir -p "$FB2/docs/pipeline-run" "$RUNS/$F2"
+rm -f "$FB/docs/pipeline-run/$F3.md"; begun "$F3" "$FB2"
+check "followup: 이 베이스에 원장이 없는 후속은 기동된 것이 아니다" "$(fup "$F1")" "$F2$TAB$F2
+0"
+begun "$F2" "$FB2"; printf '%s\n' "$FB2/docs/pipeline-run/$F2.md" > "$RUNS/$F2/ledger-path"
+check "followup: 다음 단은 그 후속의 ledger-path 가 가리키는 베이스에서 찾는다" "$(fup "$F1")" "$F2$TAB$F3
+0"
+rm -rf "${RUNS:?}/$F2"; rm -f "$FB2/docs/pipeline-run/"*.md; begun "$F3"
+
+check "followup: applied-at 을 만들지 않는다" \
+  "$(FLEET_PACE_ROOT="$WORK/pace-none" fup "$F1")/$([ -e "$WORK/pace-none" ] && echo y || echo n)" "0/n"
+rk_out 허용
+out=$(CLAUDE_CODE_SESSION_ID=person-f1 sc judge --source "$F1" --base "$FB" --actor 사람 >/dev/null 2>&1
+      CLAUDE_CODE_SESSION_ID=person-f1 sc commit --source "$F1" --successor 20261211-000000fe --base "$FB" 2>&1; printf '%s' "$?")
+check "commit 사람: 기동된 후속이 있을 때의 거절 문구와 종료 코드" "$out" \
+  "successor.sh: 앞 개설 표지의 후속 $F2 이 이미 기동됐다 — 새 표지를 만들지 않는다
+3"
+
+PB=$FB
+prec "$F1" $((NOW - 700)) '판정 누락' '' '좌석 생존'
+prec 20261211-000000f9 $((NOW - 600)) '대기 중' '사람 답' ''
+check "pending: 기동된 후속이 있는 원천의 줄에만 다시 열 마지막 런을 붙이고 순서는 그대로다" \
+  "$(sc pending --base "$FB" 2>/dev/null)" \
+  "- $F1 — 판정 누락 — 좌석 생존 · 다시 열려면 「다시 ${F3}」
+- 20261211-000000f9 — 대기 중 — 사람 답 · 물음"
+check "report: 다시 열 런을 붙이지 않는다" "$(sc report "$FB/docs/pipeline-run/$F1.md" "$F1" 2>/dev/null)" \
+  "후속 판정: 판정 누락 — 좌석 생존"
+
+# A source with a run directory and no record is listed by the second pass.
+rm -f "$SROOT/$F1/record.json" "$SROOT/20261211-000000f9/record.json"
+mkdir -p "$RUNS/$F1"; printf '%s\n' "$FB/docs/pipeline-run/$F1.md" > "$RUNS/$F1/ledger-path"
+printf '%s 종료\n' "$(iso $((NOW - 3600)))" > "$RUNS/$F1/done"
+printf '# 매니페스트\n- `재킥오프` | 연쇄 상한=3\n' > "$FB/docs/pipeline-run/$F1.plan.md"
+case "$(sc pending --base "$FB" 2>/dev/null)" in
+  "- $F1 — 판정 누락 — 판정 기록 없음"*" · 다시 열려면 「다시 ${F3}」") ok "pending: 기록 없는 원천의 줄에도 다시 열 마지막 런을 붙인다" ;;
+  *) bad "pending: 기록 없는 원천의 줄에도 다시 열 마지막 런을 붙인다" "$(sc pending --base "$FB" 2>/dev/null)" ;;
+esac
 
 printf '\n%d passed, %d failed\n' "$passed" "$failed"
 [ "$failed" = "0" ]
