@@ -742,6 +742,8 @@ scan5() { XDG_STATE_HOME="$WORK/state5" sc scan >/dev/null 2>&1; }
 judged() { sed -n 's/^rekick judge --prev \([^ ]*\) .*/\1/p' "$TEST_LOG" | tr '\n' ' '; }
 run5() { mkrun2 "$1" "gone-$1"; : > "$RUNS2/$1/host-started"; mkdir -p "$RUNS2/$1/log"; }
 aged() { touch -t 202601010000 "$@"; }   # past the two seconds a skip record waits
+# Not past them, however long the lines before the scan took: the time is ahead.
+just_changed() { touch -t 203801010000 "$@"; }
 
 check "scan: 최근성 간격은 파견 주기와 같다" \
   "$(sed -n 's/^SC_SCAN_INTERVAL=\([0-9]*\).*/\1/p' "$SC")" \
@@ -801,6 +803,7 @@ printf '# 매니페스트\n' > "$BASE/docs/pipeline-run/$U7.plan.md"
 skips() { ( cd "$RUNS2" && ls -d ./*/log/successor-scan.skip 2>/dev/null ) | sed 's|^\./[0-9]*-0000000\([^/]*\)/.*|\1|' | tr '\n' ' '; }
 rescan() { rm -f "$SROOT/last-scan"; scan5; }
 rm -f "$RUNS2"/*/log/successor-scan.skip
+just_changed "$RUNS2"/*/done
 rescan
 check "scan: 방금 바뀐 파일이 있는 런에는 건너뜀 기록을 쓰지 않는다" "$(skips)" ""
 aged "$SROOT/applied-at" "$RUNS2"/*/done "$RUNS2"/*/ledger-path "$BASE"/docs/pipeline-run/20261205-*.plan.md "$SROOT"/20261205-*/record.json
