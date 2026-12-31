@@ -1224,8 +1224,8 @@ done
 # The literals below are what the re-attachment needs to be issued at all and
 # issued safely: the cut classes — `한도 종료` among them, which qualifies on its
 # class alone — and the envelope that tells a limit crash filed `크래시` from a
-# broken stage, the session-started probe, the attempt cap, the reset-time
-# hold, the flag itself, and the continuation prompt — which must be one string
+# broken stage, the session-started probe, the attempt cap, the hold on a
+# parked segment, the reset-time hold, the flag itself, and the continuation prompt — which must be one string
 # in both copies, since a slash command in its place restarts the skill.
 # A crash whose row reads `일시 원인=예` — a dropped connection or a server
 # error — qualifies too, on the shift's own turn as the evidence the connection
@@ -1255,6 +1255,7 @@ for pair in "리드:$AP_ROUTER" "교대:$RS_CORPUS"; do
     '"session_id":"<세션 id>"' \
     'Four or more means the original and three re-attachments all ended cut' \
     'and only a cut adds to this count' \
+    'Its segment is not parked, or a later answer lifted the park.' \
     'A limit must have cleared first.' \
     '`종단 부류=크래시` and `일시 원인=예`' \
     '`일시 원인=예`**, whatever the stage kind' \

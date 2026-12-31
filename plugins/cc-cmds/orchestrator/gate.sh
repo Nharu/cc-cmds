@@ -39248,11 +39248,52 @@ gate_segment_lead_fix_after_last_cycle() {
   [ "$(gate_report_count "$(gate_segment_review_walk "$1")" '리드 수정 뒤')" = "1" ]
 }
 
+gate_segment_park_stands() {
+  # gate_segment_park_stands <segment> — true when the segment is parked and no
+  # later answer lifted the park. Its `상태=park` rows and its answers a park
+  # carries out (`gate_halt_answer_is_park`) set the park, any other answer of
+  # the key lifts it, and the last of them in ledger order decides.
+  #
+  # EVERY ANSWER OF THE KEY IS READ, whichever record it answers and whether or
+  # not it is spent. The park can answer a shift's stop rather than the cut
+  # stage's own, and the row of the session an answer resumed spends that
+  # answer without parking the segment again. Another state of the segment does
+  # not lift the park: `gate_segment_terminal` holds for `머지됨` too, and stays
+  # true after an answer that lifts the park.
+  local row stands=0
+  while IFS= read -r row; do
+    case "$row" in
+      '- `segment` '*)
+        [ "$(gate_row_field "$row" 'id')" = "$1" ] || continue
+        [ "$(gate_row_field "$row" '상태')" = "park" ] || continue
+        stands=1 ;;
+      '- `중단 답` '*)
+        [ "$(gate_row_field "$row" '세그먼트')" = "$1" ] || continue
+        if gate_halt_answer_is_park "$1" "$(gate_row_field "$row" '중단 기록')" \
+             "$(gate_row_field "$row" '스킬')" "$(gate_row_field "$row" '선택지')" \
+             "$(gate_row_field "$row" '라우팅')"; then
+          stands=1
+        else
+          stands=0
+        fi ;;
+    esac
+  done <<EOF
+$( { grep -E '^- `(segment|중단 답)` ' "$LEDGER" 2>/dev/null || true; } )
+EOF
+  [ "$stands" = "1" ]
+}
+
 gate_lead_fix_reattach() {
   # gate_lead_fix_reattach <segment> — true when `--resume` names the session of
-  # the lead fix the segment's last cycle sent, and that lead fix did not end
-  # `정상 완료`: its row follows the last cycle row and is the segment's last
-  # settled `stage-result` row, attempts that died before a session passed over.
+  # the lead fix the segment's last cycle sent, that lead fix did not end
+  # `정상 완료`, and the segment is not parked (`gate_segment_park_stands`): its
+  # row follows the last cycle row and is the segment's last settled
+  # `stage-result` row, attempts that died before a session passed over.
+  #
+  # A PARKED SEGMENT'S LEAD FIX STAYS DOWN. A stop that leaves no `stage-result`
+  # row can park the segment after its lead fix was cut, and the cut row is then
+  # still the last one: without this check the session would go on committing to
+  # a branch a person put down.
   #
   # A RE-ATTACHMENT IS NOT A SECOND LEAD FIX. A lead fix's own row turns `다음`
   # to the re-check whatever it ended as, so the `다음` check alone refuses the
@@ -39265,7 +39306,8 @@ gate_lead_fix_reattach() {
   row=$(gate_stage_last_settled_row "$1")
   [ "$(gate_row_field "$row" '종류')" = "lead-fix" ] || return 1
   [ "$(gate_row_field "$row" '세션 id')" = "$GATE_RESUME" ] || return 1
-  [ "$(gate_row_field "$row" '종단 부류')" != "정상 완료" ]
+  [ "$(gate_row_field "$row" '종단 부류')" != "정상 완료" ] || return 1
+  ! gate_segment_park_stands "$1"
 }
 
 gate_lead_fix_next_refuse() {
@@ -68771,7 +68813,7 @@ gate_verb_act() {
     # round: once a lead-fix row stands, whatever it ended as, `다음` is the
     # re-check, and a second lead fix waits for that review to ask for it. The
     # re-attachment of that lead fix's own unfinished session is not a second
-    # one and passes (`gate_lead_fix_reattach`). A
+    # one and passes unless the segment is parked (`gate_lead_fix_reattach`). A
     # re-convergence whose prompt carries the scope `설계 수준 잔여 <report>` is
     # dispatched only while `다음` is `재수렴`, and on the report of the last
     # cycle, the one whose design-level items it reads. A review dispatch
