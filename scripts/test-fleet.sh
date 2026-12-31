@@ -64,7 +64,7 @@
 #           processes for each record, no program more for more records, run
 #           directories or check runs, one read of the remote and how its end is
 #           learned, the credential read once a round, and an observer child that
-#           starts nothing between two checks
+#           starts one `sleep` between two checks and ends with its job
 #   repair admission: its own seat, the repair-seat, window,
 #           memory-pressure and switch refusals, an unrecognized record parked, the
 #           observer child's launch while the lane's run goes on, one run under
@@ -3183,7 +3183,7 @@ G_DIR="$WORK/ghread"; mkdir -p "$G_DIR/nofifo"
 cat > "$G_DIR/gh" <<'EOF'
 #!/bin/bash
 # gh stub: `api <what>` — what the read does, by its second argument.
-for n in 7 8; do if { : >&"$n"; } 2>/dev/null; then echo "fd $n" >> "$G_LOG"; fi; done
+if { : >&8; } 2>/dev/null; then echo "fd 8" >> "$G_LOG"; fi
 echo "token ${GH_TOKEN:-없음}" >> "$G_LOG"
 case "$2" in
   now)  echo body ;;
@@ -3238,35 +3238,38 @@ rm -f "$FX/credentials.sh"
 # --- the observer child between two checks --------------------------------------------
 fresh_pace watch-idle; set_backlog; mkdir -p "$WORK/idle/cc-cmds/run"
 idle_quiet() {
-  # The stage is over once nothing has been called for a second.
-  local n; n=$(tool_calls); [ "$n" -gt 0 ] || return 1
-  /bin/sleep 1; [ "$(tool_calls)" = "$n" ]
+  # The stage is over once its lock is gone, the pause has begun and nothing has
+  # been called for a second.
+  local n; [ ! -e "$PACE/master.lock" ] && [ "$(tool_calls sleep)" -gt 0 ] || return 1
+  n=$(tool_calls); /bin/sleep 1; [ "$(tool_calls)" = "$n" ] && [ ! -e "$PACE/master.lock" ]
 }
-for via in pipe nofifo; do
+idle_watch() {
+  # idle_watch [<period>] — an observer child with nothing to read, in $IDLE_W.
   wait_holder >/dev/null 2>&1 & IDLE_JOB=$!; BG_PIDS="$BG_PIDS $IDLE_JOB"
-  if [ "$via" = pipe ]; then p="$TOOLS"; else p="$G_DIR/nofifo"; fi
   : > "$TOOL_LOG"
   # `fp_of` reads the start time in UTC, so the child must too.
-  TZ=UTC0 PATH="$p:$PATH" XDG_STATE_HOME="$WORK/idle" FLEET_PACE_ROOT="$PACE" HOME="$HOMEX" XDG_CONFIG_HOME="$WORK/cfg" \
-    bash "$FLEET" master-watch - "$IDLE_JOB" "$(fp_of "$IDLE_JOB")" >/dev/null 2>&1 &
+  TZ=UTC0 PATH="$TOOLS:$PATH" XDG_STATE_HOME="$WORK/idle" FLEET_PACE_ROOT="$PACE" HOME="$HOMEX" XDG_CONFIG_HOME="$WORK/cfg" \
+    FLEET_MASTER_INTERVAL_TEST_SECONDS="${1:-}" bash "$FLEET" master-watch - "$IDLE_JOB" "$(fp_of "$IDLE_JOB")" >/dev/null 2>&1 &
   IDLE_W=$!; BG_PIDS="$BG_PIDS $IDLE_W"
-  if [ "$via" = pipe ]; then
-    wait_until idle_quiet; n=$(tool_calls); /bin/sleep 3
-    check "두 점검 사이의 관측 자식은 3초 동안 아무 프로그램도 부르지 않는다" "$(tool_calls)" "$n"
-    check "그동안 관측 자식은 살아 있다" "$(kill -0 "$IDLE_W" 2>/dev/null && echo 예 || echo 아니오)" "예"
-  else
-    idle_slept() { [ "$(tool_calls sleep)" -ge 2 ]; }
-    wait_until idle_slept
-    check "파이프를 만들지 못한 관측 자식은 sleep 으로 쉰다" "$(idle_slept && echo 예 || echo 아니오)" "예"
-  fi
-  kill "$IDLE_JOB" 2>/dev/null; wait "$IDLE_JOB" 2>/dev/null
-  wait_pid_gone "$IDLE_W" && ok "잡이 끝나면 관측 자식도 끝난다 ($via)" || bad "잡이 끝나면 관측 자식도 끝난다 ($via)" "살아 있다"
-  check "끝난 관측 자식은 자리를 남기지 않는다 ($via)" "$(ls -d "$PACE/master"/watch.* 2>/dev/null | count_lines /dev/stdin)" "0"
-done
+}
+idle_watch
+wait_until idle_quiet; n=$(tool_calls); /bin/sleep 3
+check "두 점검 사이의 관측 자식은 sleep 하나로 쉬고 3초 동안 다른 프로그램을 부르지 않는다" "$(tool_calls sleep)/$(tool_calls)" "1/$n"
+check "그동안 관측 자식은 살아 있다" "$(kill -0 "$IDLE_W" 2>/dev/null && echo 예 || echo 아니오)" "예"
+kill -TERM "$IDLE_W"; wait "$IDLE_W" 2>/dev/null
+kill "$IDLE_JOB" 2>/dev/null; wait "$IDLE_JOB" 2>/dev/null
+# The job may end right after the child looked at it, so one more pause may begin.
+idle_slept() { [ "$(tool_calls sleep)" -ge 2 ]; }
+idle_watch 1; wait_until idle_slept
+kill "$IDLE_JOB" 2>/dev/null; wait "$IDLE_JOB" 2>/dev/null; n=$(tool_calls sleep)
+wait_pid_gone "$IDLE_W" && ok "잡이 끝나면 관측 자식도 끝난다" || bad "잡이 끝나면 관측 자식도 끝난다" "살아 있다"
+[ "$(tool_calls sleep)" -le $(( n + 1 )) ] && ok "잡이 끝난 뒤 관측 자식이 새로 쉬는 것은 많아야 한 번이다" \
+  || bad "잡이 끝난 뒤 관측 자식이 새로 쉬는 것은 많아야 한 번이다" "$n → $(tool_calls sleep)"
+check "끝난 관측 자식은 자리를 남기지 않는다" "$(ls -d "$PACE/master"/watch.* 2>/dev/null | count_lines /dev/stdin)" "0"
 
-# What a signal has to remove takes longer than one pause here, so the time of
-# the pause runs out while the child, or its round, is ending. /bin/bash, which
-# on macOS is the 3.2 that cuts a trap short then, runs the child.
+# What a signal has to remove takes longer than one second of the wait for a read
+# here, so that second runs out while the round is ending. /bin/bash, which on
+# macOS is the 3.2 that cuts a trap short then, runs the child.
 S_DIR="$WORK/slow-rm"; mkdir -p "$S_DIR"
 printf '#!/bin/bash\ncase "$*" in "-rf "*/watch.*|"-rf "*/master.lock) /bin/sleep 2 ;; esac\nexec "%s" "$@"\n' "$(type -P rm)" > "$S_DIR/rm"
 printf '#!/bin/bash\necho "$$" > "$G_LOG.pid"\necho "$*" >> "$G_LOG"\nexec /bin/sleep 60\n' > "$S_DIR/gh-hang"
@@ -3286,11 +3289,8 @@ s_term() {
   else S_RC=-; kill -KILL "$IDLE_W" 2>/dev/null; fi
   kill "$IDLE_JOB" 2>/dev/null; wait "$IDLE_JOB" 2>/dev/null
 }
-# The round's slow `rm` calls nothing for a while either: it is over when the
-# lock is gone.
-s_idle() { [ ! -e "$PACE/master.lock" ] && idle_quiet && [ ! -e "$PACE/master.lock" ]; }
 fresh_pace watch-term; set_backlog
-s_watch "$WORK/idle"; wait_until s_idle; s_term
+s_watch "$WORK/idle"; wait_until idle_quiet; s_term
 check "쉬는 중에 TERM 을 받은 관측 자식은 자리를 치우고 끝난다" \
   "$S_RC/$(ls -d "$PACE/master"/watch.* 2>/dev/null | count_lines /dev/stdin)" "143/0"
 # The signal goes to the round alone: the read it waits for does not end first.

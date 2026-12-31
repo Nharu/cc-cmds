@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # watch.sh <fleet.sh> — the fleet's observer child beside a job that lives
-# longer than the measurement, with nothing to read: the turns of one second
-# between two checks.
+# longer than the measurement, with nothing to read: each turn is one check
+# and the pause after it.
 set -u
 /bin/sleep 900 &
 job=$!
