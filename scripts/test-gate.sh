@@ -75388,15 +75388,15 @@ lf87_rs "$lf87_s1"; lf87_a=$rc
 lf87_carry
 check "87b: 정상 완료한 리드 수정의 재부착과 이미 쓰인 답의 운반은 rc 3 이다" "$lf87_a/$rc" "3/3"
 # park 된 세그먼트의 끊긴 리드 수정은 다시 붙지 않는다 — park 행이든, 교대의 정지 기록에
-# 달린 park 답이든 같고, 그 뒤에 선 다른 답만 park 를 푼다. 단언마다 원장을 되돌리고
+# 달린 park 답이든 같고, 그 뒤에 선 다른 답이나 다른 상태의 행이 park 를 푼다. 단언마다 원장을 되돌리고
 # 끊긴 행부터 다시 세우며, 거절은 park 만 뺀 같은 원장의 통과와 함께 잰다. 답 없는
 # S3#7 의 중단 기록은 park 와 상관없이 S3 의 파견을 모두 막으므로 먼저 지운다.
 rm -f "$lf87_d/halt/S3#7.md"
 lf87_cut() {  # lf87_cut — 끊긴 리드 수정 행 하나만 선 원장으로 되돌린다
   cp "$WORK/rv87-lf.ledger" "$L87A"; lf87_row 7 "$lf87_s1" '한도 종료'
 }
-lf87_park() {  # lf87_park — S3 의 park 행 하나
-  printf -- '- `segment` | 교대=1 | id=S3 | 워크트리=%s | 선행=없음 | 선언 파일 집합=b.txt | 상태=park | prev=x\n' "$W87" >> "$L87A"
+lf87_park() {  # lf87_park [<상태>] — S3 의 segment 행 하나, 기본은 park
+  printf -- '- `segment` | 교대=1 | id=S3 | 워크트리=%s | 선행=없음 | 선언 파일 집합=b.txt | 상태=%s | prev=x\n' "$W87" "${1:-park}" >> "$L87A"
 }
 lf87_ans() {  # lf87_ans <선택지> — 교대의 정지 기록에 달린 S3 의 사람 답 행 하나
   printf -- '- `중단 답` | 세그먼트=S3 | 중단 기록=%s | 스킬=autopilot-router-shift | 선택지=%s | 답한 주체=사람 | 근거=픽스처 | prev=x\n' \
@@ -75414,6 +75414,9 @@ check "87b: park 뒤에 park 아닌 답이 서면 그 재부착은 통과한다"
 lf87_cut; lf87_park; lf87_ans '이 세그먼트에서 고친다'
 lf87_row 8 "$lf87_s1" '한도 종료'; lf87_rs "$lf87_s1"
 check "87b: park 를 푼 답을 쓴 재부착이 다시 끊긴 뒤에도 그 재부착은 통과한다" "$rc" "0"
+lf87_cut; lf87_park; lf87_rs "$lf87_s1"; lf87_a=$rc
+lf87_park 실행중; lf87_rs "$lf87_s1"
+check "87b: park 뒤에 답 없이 다른 상태의 segment 행이 서면 그 재부착은 통과한다" "$lf87_a/$rc" "3/0"
 cp "$WORK/rv87-lf.ledger" "$L87A"
 
 printf -- '- `stage-result` | 교대=1 | 세그먼트=S3 | 스테이지=S3 | 종류=lead-fix | 종료 코드=0 | 종단 부류=정상 완료 | prev=x\n' >> "$L87A"

@@ -1255,7 +1255,7 @@ for pair in "리드:$AP_ROUTER" "교대:$RS_CORPUS"; do
     '"session_id":"<세션 id>"' \
     'Four or more means the original and three re-attachments all ended cut' \
     'and only a cut adds to this count' \
-    'Its segment is not parked, or a later answer lifted the park.' \
+    'Its segment is not parked, or a later row lifted the park.' \
     'A limit must have cleared first.' \
     '`종단 부류=크래시` and `일시 원인=예`' \
     '`일시 원인=예`**, whatever the stage kind' \

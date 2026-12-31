@@ -30732,11 +30732,13 @@ gate_halt_answer_is_park() {
   # record's `**스킬**` line; <라우팅> is the answer row's `라우팅`, empty before
   # any answer. <원장> defaults to this run's ledger.
   #
-  # ONE JUDGMENT FOR THREE READERS. The consumer decides what spends an answer
+  # ONE JUDGMENT FOR FOUR READERS. The consumer decides what spends an answer
   # from it, `park-consequence` decides which label of a record waiting for a
-  # person a consequence row may name, and `halt-answer` decides whether the
-  # answer it writes agrees to that consequence. Three spellings could let a
-  # label count as a park for the consequence and not for the consumer.
+  # person a consequence row may name, `halt-answer` decides whether the
+  # answer it writes agrees to that consequence, and
+  # `gate_segment_park_stands` decides whether a cut lead fix may be
+  # re-attached. Separate spellings could let a label count as a park for the
+  # consequence and not for the consumer.
   #
   # Besides the label `세그먼트 park` itself, four answers are parks: `보류` to
   # an implement-unattended `Step 3 강제 표면 좌석 적용` record (route
@@ -39249,24 +39251,30 @@ gate_segment_lead_fix_after_last_cycle() {
 }
 
 gate_segment_park_stands() {
-  # gate_segment_park_stands <segment> — true when the segment is parked and no
-  # later answer lifted the park. Its `상태=park` rows and its answers a park
-  # carries out (`gate_halt_answer_is_park`) set the park, any other answer of
-  # the key lifts it, and the last of them in ledger order decides.
+  # gate_segment_park_stands <segment> — true when the segment is parked and
+  # nothing later lifted the park. Its `상태=park` rows and its answers a park
+  # carries out (`gate_halt_answer_is_park`) set the park, a `segment` row of
+  # another `상태` or any other answer of the key lifts it, and the last of them
+  # in ledger order decides. A `segment` row with no `상태` does neither.
   #
   # EVERY ANSWER OF THE KEY IS READ, whichever record it answers and whether or
   # not it is spent. The park can answer a shift's stop rather than the cut
   # stage's own, and the row of the session an answer resumed spends that
-  # answer without parking the segment again. Another state of the segment does
-  # not lift the park: `gate_segment_terminal` holds for `머지됨` too, and stays
-  # true after an answer that lifts the park.
-  local row stands=0
+  # answer without parking the segment again. The last `상태` alone is not
+  # enough either way: an answer lifts a park without writing a `segment` row,
+  # and a segment waiting for its screens leaves park on a `상태=실행중` row that
+  # no answer of its key precedes.
+  local row st stands=0
   while IFS= read -r row; do
     case "$row" in
       '- `segment` '*)
         [ "$(gate_row_field "$row" 'id')" = "$1" ] || continue
-        [ "$(gate_row_field "$row" '상태')" = "park" ] || continue
-        stands=1 ;;
+        st=$(gate_row_field "$row" '상태')
+        case "$st" in
+          '') ;;
+          park) stands=1 ;;
+          *) stands=0 ;;
+        esac ;;
       '- `중단 답` '*)
         [ "$(gate_row_field "$row" '세그먼트')" = "$1" ] || continue
         if gate_halt_answer_is_park "$1" "$(gate_row_field "$row" '중단 기록')" \
