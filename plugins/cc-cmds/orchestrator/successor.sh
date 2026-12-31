@@ -33,6 +33,7 @@
 #   applied-at              when this program first ran (UTC ISO), made once, by
 #                           any command but `report`
 #   last-scan               when the last `scan` ended (UTC ISO)
+#   scan.lock/owner         the one `scan` running on this host: `<pid> <지문>`
 #   <source>/record.json    the record (schema `cc-successor v1`)
 #   <source>/claim.<n>      the n-th claim: 행위자, 세션, pid, 지문, 시각
 #   <source>/release.<n>    the n-th claim given back
@@ -44,9 +45,23 @@
 #   <source>/start.launches  one line per time the host started a follow-up run
 #                           (UTC ISO, follow-up id); written by `fleet.sh`,
 #                           which starts each follow-up at most twice
+#   <source>/ended          the follow-up id the host saw end; written by
+#                           `fleet.sh`, and read once that run's directory is
+#                           reclaimed
 #   <source>/last-try       when `scan` last began to judge the source (UTC ISO)
 #   <source>/error         the one-line cause of a claim or marker that could
 #                           not be made for an environment reason
+#
+# and one file in the source run's own directory, which goes when the run does:
+#
+#   log/successor-scan.skip  what `scan` read to decide that it has nothing to do
+#                           for this run: `<크기> <수정 시각>\t<경로>` per file,
+#                           `없음\t<경로>` for one that was not there. While
+#                           every line still holds, `scan` does not read the run.
+#                           It stands in `log/` because the gate picks the run
+#                           directories to reclaim by their own modification
+#                           time, which a file made beside `done` would renew. A
+#                           run with no `log/` has none and is judged every time.
 #
 # A CLAIM IS A HARD LINK THAT ONLY EVER COUNTS UP. The largest claim is free
 # when it was released or its holder is not alive; a full temp file is then
@@ -132,7 +147,14 @@ SC_PENDING_MAX=5
 SC_LAUNCH_MAX=2              # headless sessions per source
 SC_SCAN_JUDGE_MAX=${SUCCESSOR_SCAN_JUDGE_MAX:-8}   # `rekick.sh judge` calls in one scan
 SC_SCAN_SECONDS=${SUCCESSOR_SCAN_SECONDS:-600}     # a scan this old starts no new run
-SC_RK_CALLS=0                # `rekick.sh judge` calls this process made
+SC_SCAN_INTERVAL=120         # a scan ended this lately is not repeated: `fleet.sh`'s dispatch interval
+SC_SCAN_LOCK="$SC_ROOT/scan.lock"
+SC_SCAN_LOCK_GRACE=10        # a lock with no owner line this old is a dead taker's
+SC_SCAN_LOCKED=""
+SC_SKIP_FILE=log/successor-scan.skip
+SC_SKIP_BATCH=200            # runs whose files one `stat` measures
+SC_SKIP_SETTLE_SECONDS=2     # a file changed this shortly before the scan is not recorded
+SC_RK_CALLS=0               # `rekick.sh judge` calls this process made
 SC_SESSION_SECONDS=${SUCCESSOR_SESSION_SECONDS:-3600}
 SC_KILL_GRACE_SECONDS=${SUCCESSOR_KILL_GRACE_SECONDS:-30}
 TAB=$(printf '\t')
@@ -903,10 +925,161 @@ sc_cmd_started() {
 # scan — the host tick's model-free pass.
 # ---------------------------------------------------------------------------
 
+sc_scan_lock() {
+  # sc_scan_lock — become the one scan of this host, or return 1. Taken over only
+  # from a dead owner, never by age: a scan may run for `SC_SCAN_SECONDS`. A lock
+  # with no owner line is being taken this instant, unless it has stood so for
+  # the grace.
+  local lk="$SC_SCAN_LOCK" own="" was="" at fp
+  fp=$(cc_proc_fingerprint "$$" 2>/dev/null)
+  mkdir -p "$SC_ROOT" 2>/dev/null || return 1
+  if ! mkdir "$lk" 2>/dev/null; then
+    { IFS= read -r own < "$lk/owner"; } 2>/dev/null || true
+    if [ -n "$own" ]; then
+      cc_holder_is_live "${own%% *}" "${own#* }" && return 1
+    else
+      at=$(date -u -r "$lk" +%s 2>/dev/null) || return 1
+      [ $(( $(date -u +%s) - at )) -ge "$SC_SCAN_LOCK_GRACE" ] || return 1
+    fi
+    mv "$lk" "$lk.stale.$$" 2>/dev/null || return 1
+    { IFS= read -r was < "$lk.stale.$$/owner"; } 2>/dev/null || true
+    if [ "$was" != "$own" ]; then
+      # Another scan took the dead one's place between the reading and the move.
+      [ -e "$lk" ] || mv "$lk.stale.$$" "$lk" 2>/dev/null
+      return 1
+    fi
+    rm -rf "$lk.stale.$$"
+    mkdir "$lk" 2>/dev/null || return 1
+  fi
+  SC_SCAN_LOCKED=1
+  printf '%s %s\n' "$$" "$fp" > "$lk/owner" 2>/dev/null
+  return 0
+}
+
+sc_scan_unlock() {
+  [ -n "$SC_SCAN_LOCKED" ] || return 0
+  SC_SCAN_LOCKED=""
+  rm -rf "$SC_SCAN_LOCK"
+}
+
+sc_scan_recent() {
+  # sc_scan_recent <now> — the last scan ended within the interval. A time ahead
+  # of now, or one that cannot be read, is not recent.
+  local v
+  v=$(sc_epoch "$(sed -n '1p' "$SC_ROOT/last-scan" 2>/dev/null)")
+  [ -n "$v" ] && [ "$v" -le "$1" ] && [ $(($1 - v)) -lt "$SC_SCAN_INTERVAL" ]
+}
+
+sc_stat_files() {
+  # sc_stat_files <path>... — SC_STAT[i] is `<size> <mtime>` of the i-th path, or
+  # `없음`, by one `stat` for them all in the BSD spelling and, when that fails,
+  # the GNU one. 1 when they could not be measured.
+  local p l out i=0 n=0
+  local -a have=() got=()
+  SC_STAT=()
+  for p in "$@"; do
+    [ ! -e "$p" ] || have[${#have[@]}]=$p
+  done
+  if [ "${#have[@]}" -gt 0 ]; then
+    out=$(stat -L -f '%z %m %N' -- "${have[@]}" 2>/dev/null) \
+      || out=$(stat -L -c '%s %Y %n' -- "${have[@]}" 2>/dev/null) \
+      || return 1
+    while IFS= read -r l; do got[${#got[@]}]=$l; done <<EOF
+$out
+EOF
+    [ "${#got[@]}" -eq "${#have[@]}" ] || return 1
+  fi
+  for p in "$@"; do
+    if [ "$n" -lt "${#have[@]}" ] && [ "${have[$n]}" = "$p" ]; then
+      case "${got[$n]}" in *" $p") ;; *) return 1 ;; esac
+      SC_STAT[$i]=${got[$n]%" $p"}
+      n=$((n + 1))
+    else
+      SC_STAT[$i]='없음'
+    fi
+    i=$((i + 1))
+  done
+  return 0
+}
+
+sc_skip_flush() {
+  # sc_skip_flush — of the runs `sc_scan_due` gathered, add to SC_DUE those with
+  # a line that no longer holds; all of them when nothing could be measured.
+  local r=0 k ok=1 same
+  [ "${#SC_SKR[@]}" -gt 0 ] || return 0
+  sc_stat_files "${SC_SKP[@]}" || ok=0
+  while [ "$r" -lt "${#SC_SKR[@]}" ]; do
+    same=$ok; k=${SC_SKB[$r]}
+    while [ "$same" = 1 ] && [ "$k" -lt "${SC_SKE[$r]}" ]; do
+      [ "${SC_STAT[$k]}" = "${SC_SKW[$k]}" ] || same=0
+      k=$((k + 1))
+    done
+    [ "$same" = 1 ] || SC_DUE[${#SC_DUE[@]}]=${SC_SKR[$r]}
+    r=$((r + 1))
+  done
+  SC_SKR=(); SC_SKB=(); SC_SKE=(); SC_SKP=(); SC_SKW=()
+}
+
+sc_scan_due() {
+  # sc_scan_due — SC_DUE: the run directories to judge, which is all but those
+  # whose skip record still holds. The records are read by builtins, so a run
+  # that is skipped costs no process of its own.
+  local rd l b
+  SC_DUE=(); SC_SKR=(); SC_SKB=(); SC_SKE=(); SC_SKP=(); SC_SKW=()
+  for rd in "$SC_RUN_ROOT"/*; do
+    [ -d "$rd" ] || continue
+    b=${#SC_SKP[@]}
+    if [ -f "$rd/$SC_SKIP_FILE" ]; then
+      while IFS= read -r l; do
+        case "$l" in *"$TAB"/*) ;; *) continue ;; esac
+        SC_SKW[${#SC_SKW[@]}]=${l%%"$TAB"*}
+        SC_SKP[${#SC_SKP[@]}]=${l#*"$TAB"}
+      done 2>/dev/null < "$rd/$SC_SKIP_FILE"
+    fi
+    # Fewer lines than a whole record holds is a record that says nothing.
+    if [ $((${#SC_SKP[@]} - b)) -lt 5 ]; then
+      SC_DUE[${#SC_DUE[@]}]=$rd
+      continue
+    fi
+    SC_SKR[${#SC_SKR[@]}]=$rd
+    SC_SKB[${#SC_SKB[@]}]=$b
+    SC_SKE[${#SC_SKE[@]}]=${#SC_SKP[@]}
+    [ "${#SC_SKR[@]}" -lt "$SC_SKIP_BATCH" ] || sc_skip_flush
+  done
+  sc_skip_flush
+}
+
+sc_skip_put() {
+  # sc_skip_put <run dir> <when the scan began> — record the files the current
+  # target was judged by. Nothing is written when one of them changed since
+  # shortly before the scan began: the judgment may have read it before the
+  # change, and a rewrite within the same second shows in no whole-second time.
+  local rd="$1" i=0 t m
+  local -a f
+  f=("$rd/done" "$rd/ledger-path" "$SC_MAN" "$(sc_rec "$SC_SRC")" "$SC_ROOT/applied-at")
+  [ -d "$rd/${SC_SKIP_FILE%/*}" ] || return 0
+  sc_stat_files "${f[@]}" || return 0
+  t="$rd/${SC_SKIP_FILE%/*}/.${SC_SKIP_FILE##*/}.$$"
+  while [ "$i" -lt "${#f[@]}" ]; do
+    m=${SC_STAT[$i]#* }
+    [ "${SC_STAT[$i]}" = '없음' ] || [ "$m" -lt $(($2 - SC_SKIP_SETTLE_SECONDS)) ] || return 0
+    i=$((i + 1))
+  done
+  i=0
+  {
+    while [ "$i" -lt "${#f[@]}" ]; do
+      printf '%s\t%s\n' "${SC_STAT[$i]}" "${f[$i]}"
+      i=$((i + 1))
+    done > "$t" && mv -f "$t" "$rd/$SC_SKIP_FILE"
+  } 2>/dev/null || rm -f "$t" 2>/dev/null
+  return 0
+}
+
 sc_scan_target() {
   # sc_scan_target <run dir> <applied epoch> — the run ended after the
   # application time with the consent row, and its record is not of an unknown
-  # schema. Sets the SC_* paths and SC_SCAN_DONE (when it ended).
+  # schema. Sets the SC_* paths and SC_SCAN_DONE (when it ended), and
+  # SC_SCAN_FINAL when it is no target until one of its files changes.
   local rd="$1" id base
   id=$(basename "$rd")
   sc_valid_id "$id" || return 1
@@ -914,15 +1087,21 @@ sc_scan_target() {
   base=$(sc_base_of_ledger "$(sed -n '1p' "$rd/ledger-path" 2>/dev/null)") || return 1
   sc_paths "$id" "$base"
   SC_SCAN_DONE=$(sc_done_epoch "$rd" 2>/dev/null || true)
-  [ -n "$SC_SCAN_DONE" ] && [ "$SC_SCAN_DONE" -ge "$2" ] || return 1
-  sc_consented "$SC_MAN" || return 1
+  [ -n "$SC_SCAN_DONE" ] || return 1
+  [ "$SC_SCAN_DONE" -ge "$2" ] || { SC_SCAN_FINAL=1; return 1; }
+  if ! sc_consented "$SC_MAN"; then
+    # A manifest that is there and cannot be read says nothing about consent.
+    if [ -r "$SC_MAN" ] || [ ! -e "$SC_MAN" ]; then SC_SCAN_FINAL=1; fi
+    return 1
+  fi
   sc_schema_ok "$id"
 }
 
 sc_scan_act() {
   # sc_scan_act <now> — what the host does with the current target, from the
   # record as it stands: SC_SCAN_ACT is `판정`, or the reason of the
-  # `판정 누락` to write. 1 when there is nothing to do.
+  # `판정 누락` to write. 1 when there is nothing to do, with SC_SCAN_FINAL set
+  # when the record is settled: only a change of it can bring work back.
   local now="$1" id="$SC_SRC" st wk seat ae
   SC_SCAN_ACT=""
   st=$(sc_rec_get "$id" 상태); wk=$(sc_rec_get "$id" '대기 종류')
@@ -945,7 +1124,7 @@ sc_scan_act() {
           sc_wait_cut "$id" "$now" || return 1 ;;
         *) return 1 ;;
       esac ;;
-    *) return 1 ;;
+    *) SC_SCAN_FINAL=1; return 1 ;;
   esac
   seat=$(sc_seat_state "$SC_RD")
   if [ "$seat" = "없음" ]; then
@@ -995,17 +1174,33 @@ sc_cmd_scan() {
   # record by when it ended — and what the two caps leave is the next tick's. A
   # run tried since then stands at its last try, so runs whose judgment keeps
   # failing do not take the whole cap from the others on every tick.
-  local now ap rd key try rows="" t0 t
+  #
+  # Every account's tick calls this, and it covers them all, so one runs at a
+  # time and none starts within the interval of the last one's end.
   if [ -e "$SC_OFF" ]; then
     sc_log "scan: successor.off 가 있어 호스트 자동 판정을 하지 않는다"
     return 0
   fi
+  sc_scan_lock || return 0
+  trap sc_scan_unlock EXIT
+  sc_scan_recent "$(sc_now)" || sc_scan_sweep
+  sc_scan_unlock
+  return 0
+}
+
+sc_scan_sweep() {
+  # sc_scan_sweep — the scan itself, under the host's scan lock.
+  local now ap rd key try rows="" t0 t i=0
   now=$(sc_now); t0=$(date -u +%s)
   ap=$(sc_applied_epoch) || { sc_log "scan: applied-at 을 읽지 못했다"; return 0; }
-  for rd in "$SC_RUN_ROOT"/*; do
-    [ -d "$rd" ] || continue
-    sc_scan_target "$rd" "$ap" || continue
-    sc_scan_act "$now" || continue
+  sc_scan_due
+  while [ "$i" -lt "${#SC_DUE[@]}" ]; do
+    rd=${SC_DUE[$i]}; i=$((i + 1))
+    SC_SCAN_FINAL=0
+    if ! sc_scan_target "$rd" "$ap" || ! sc_scan_act "$now"; then
+      [ "$SC_SCAN_FINAL" = 0 ] || sc_skip_put "$rd" "$t0"
+      continue
+    fi
     key=$(sc_epoch "$(sc_rec_get "$SC_SRC" '갱신 시각')")
     key=${key:-$SC_SCAN_DONE}
     try=$(sc_epoch "$(sed -n '1p' "$SC_D/last-try" 2>/dev/null)")

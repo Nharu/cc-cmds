@@ -47,8 +47,10 @@
 #   collapse <screen file> <output>
 #       Write to <output> a copy of the screen with every expanded region
 #       turned back into its one collapsed marker line (the start line's
-#       indentation kept). This copy is what an author or a reviewer reads:
-#       no model receives the expanded asset bytes.
+#       indentation kept), and with every font block (`<style data-cc-fonts>`
+#       to the next `</style>`, each alone on its line) left as those two lines
+#       with nothing between them. This copy is what an author or a reviewer
+#       reads: no model receives the expanded asset bytes or the font bytes.
 #
 # A line whose trimmed text starts with `<!-- cc-asset:` and fits none of the
 # three marker forms, a start line inside an open region, an end line with no
@@ -344,8 +346,20 @@ $recs
 EOF
   spans=$(printf '%s\n' "$recs" | awk -F '\t' '$1 == "region" { print $2 "\t" $3 "\t" $4 }')
   tmp=$(mktemp "${out}.XXXXXX" 2>/dev/null) || { echo "visual-asset.sh collapse: 출력 임시 파일을 만들 수 없다: $out" >&2; exit 2; }
+  # The screen is read twice: a font block counts only when its closing line is
+  # there, so the first reading finds the pairs and the second one prints.
   if ! printf '%s\n' "$spans" | LC_ALL=C awk -F '\t' '
-      NR == FNR { if ($1 != "") { s[$1] = $2; id[$1] = $3 }; next }
+      FNR == 1 { pass++ }
+      pass == 1 { if ($1 != "") { s[$1] = $2; id[$1] = $3 }; next }
+      pass == 2 {
+        if (index($0, open ? "</style>" : "<style data-cc-fonts>") == 0) next
+        t = $0; gsub(/^[[:space:]]+|[[:space:]]+$/, "", t)
+        if (!open && t == "<style data-cc-fonts>") open = FNR
+        else if (open && t == "</style>") { shut[open] = FNR; open = 0 }
+        next
+      }
+      FNR < stop { next }
+      FNR in shut { print; stop = shut[FNR]; next }
       skip { if (FNR == skip) skip = 0; next }
       FNR in s {
         match($0, /^[ \t]*/)
@@ -353,7 +367,7 @@ EOF
         skip = s[FNR]; next
       }
       { print }
-    ' - "$screen" > "$tmp"; then
+    ' - "$screen" "$screen" > "$tmp"; then
     rm -f "$tmp"; echo "visual-asset.sh collapse: 출력을 쓸 수 없다: $out" >&2; exit 2
   fi
   mv -f "$tmp" "$out" || { rm -f "$tmp"; echo "visual-asset.sh collapse: 출력을 바꿀 수 없다: $out" >&2; exit 2; }

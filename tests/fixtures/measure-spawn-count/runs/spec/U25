@@ -2,5 +2,5 @@
 include	spec-part/queue
 argv	main	minute
 argv	main	@REPO@/plugins/cc-cmds/hostq/hostq.sh
-stop	pause-cycles	3 arg 2 limit 120
-minus	pause-cycles	2 arg 2 limit 120
+stop	pause-cycles	3 arg 16 limit 120
+minus	pause-cycles	2 arg 16 limit 120

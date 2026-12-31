@@ -215,16 +215,29 @@
 # the next short run waits until that lease is gone. A ticket says it is short
 # with `short=1`; one without the line, written by an older engine, is not.
 #
+# A waiting run wakes after 2, 4 and 8 seconds and then every 16. A wake only
+# looks whether `tickets`, `leases` or `last-admit` changed after the run's own
+# file in `waits`, which it writes at every try, and tries again, back at 2
+# seconds, when one did; without a change it tries every 16 seconds, so a place
+# whose owner died without a word, the load and the times above are seen by then.
+# The progress line is printed at a try, the first one 60 seconds after the last
+# line.
+#
 # The variables HOSTQ_TEST_NOW, HOSTQ_TEST_LOAD1 and HOSTQ_TEST_NCPU (a value,
 # or a file holding one), HOSTQ_TEST_POLL and HOSTQ_TEST_LOCK_SECS stand in for
-# the clock, the load, the CPU count, the 2-second poll and the 120-second lock
-# limit; only the test suite sets them.
+# the clock, the load, the CPU count, the 2-second first nap of a waiting run and
+# the 120-second lock limit; a poll with a decimal point keeps every nap at that
+# length and tries at each wake. Only the test suite sets them.
 
 HQ_FORMAT="cc-hostq v1"
 # The seconds from which a run has a measured weight and under which its record
 # makes it short, and the seconds a short run waits for the extra place.
 HQ_SHORT_SECS=10
 HQ_SHORT_WAIT_SECS=30
+# A waiting run tries again at least this often. Its mark is the file in `waits`
+# whose time is that of its last try.
+HQ_DOZE_MAX=16
+HQ_MARK=""
 HQ_SHORT=0
 HQ_SHORT_OK=""
 HQ_SELF_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -486,11 +499,12 @@ hq_bypass() {
 
 # 0 when the store is usable; else HQ_BROKEN says why. A `starts` that cannot be
 # made only loses the start records; without `held` a `포기` is written at once,
-# and without `spot` nothing can be sent.
+# without `spot` nothing can be sent, and without `waits` every wake of a waiting
+# run tries again.
 hq_store_init() {
   local v=""
   HQ_BROKEN=""
-  if ! mkdir -p "$HQ_DIR/tickets" "$HQ_DIR/leases" "$HQ_DIR/weights" "$HQ_DIR/starts" "$HQ_DIR/spot" "$HQ_DIR/held" 2>/dev/null; then
+  if ! mkdir -p "$HQ_DIR/tickets" "$HQ_DIR/leases" "$HQ_DIR/weights" "$HQ_DIR/starts" "$HQ_DIR/spot" "$HQ_DIR/held" "$HQ_DIR/waits" 2>/dev/null; then
     if [ ! -d "$HQ_DIR/tickets" ] || [ ! -d "$HQ_DIR/leases" ] || [ ! -d "$HQ_DIR/weights" ]; then
       HQ_BROKEN="저장소를 만들 수 없음(${HQ_DIR})"
       return 1
@@ -1734,6 +1748,7 @@ hq_try_admit() {
   local now w
   now=$(hq_now)
   hq_reap "$now"
+  hq_marks_sweep
   if [ ! -f "$HQ_DIR/tickets/$HQ_TICKET" ]; then
     if ! hq_put "$HQ_DIR/tickets/$HQ_TICKET" "$HQ_T_BODY"; then
       HQ_BROKEN="표를 쓸 수 없음(${HQ_DIR})"
@@ -1805,6 +1820,7 @@ hq_on_wait_signal() {
   hq_unlock
   [ -z "$HQ_TICKET" ] || hq_rm "$HQ_DIR/tickets/$HQ_TICKET" || true
   [ -z "$HQ_LEASE" ] || hq_rm "$HQ_DIR/leases/$HQ_LEASE" || true
+  hq_mark_drop
   hq_spot_drop
   hq_note 포기 "$(hq_now)"
   exit $((128 + $1))
@@ -1852,29 +1868,90 @@ hq_spot_take() {
   return 0
 }
 
+# Marks now as the time of the last try, by a builtin and under the lock. With no
+# mark every wake tries again.
+hq_mark_put() {
+  { printf '%s\n' "$$" > "$HQ_MARK"; } 2>/dev/null || hq_drop_unwritten
+}
+
+# A run admitted at its first try has no mark, and starts no program here.
+hq_mark_drop() {
+  [ ! -f "$HQ_MARK" ] || rm -f "$HQ_MARK" 2>/dev/null || true
+  HQ_MARK=""
+}
+
+# Removes the marks of waiters whose ticket is gone. Called under the lock.
+hq_marks_sweep() {
+  local f
+  for f in "$HQ_DIR"/waits/*; do
+    [ -f "$f" ] && [ ! -f "$HQ_DIR/tickets/${f##*/}" ] || continue
+    rm -f "$f" 2>/dev/null || true
+  done
+}
+
+# Sleeps until the next try is due: a wake finds a ticket or a lease placed or
+# removed, or a heavy run admitted, after the mark, or HQ_DOZE_MAX seconds were
+# slept since the last try. The naps double from the poll up to that maximum, and
+# start at the poll again after a change. A change in the very second of the mark
+# is not newer than it and waits for the maximum. A stand-in poll below one
+# second makes every wake a try.
+hq_doze() {
+  local nap slept=0
+  while :; do
+    nap=$HQ_GAP
+    case "$nap" in *.*|0) sleep "$nap"; return 0 ;; esac
+    [ "$nap" -le $((HQ_DOZE_MAX - slept)) ] || nap=$((HQ_DOZE_MAX - slept))
+    sleep "$nap"
+    slept=$((slept + nap))
+    HQ_GAP=$((HQ_GAP * 2))
+    [ "$HQ_GAP" -le "$HQ_DOZE_MAX" ] || HQ_GAP=$HQ_DOZE_MAX
+    if [ "$HQ_DIR/tickets" -nt "$HQ_MARK" ] || [ "$HQ_DIR/leases" -nt "$HQ_MARK" ] \
+      || [ "$HQ_DIR/last-admit" -nt "$HQ_MARK" ]; then
+      HQ_GAP=$HQ_POLL
+      return 0
+    fi
+    [ "$slept" -lt "$HQ_DOZE_MAX" ] || return 0
+  done
+}
+
 # Waits until this engine's ticket is admitted, printing one line when the first
 # try is refused and the progress line every 60 seconds. 0 when admitted, 2 when
 # the queue broke on the way, 3 when the run is to be made by spot.sh: its spot
 # record is then written, its ticket gone and no lease held. A run whose spot
 # record cannot be made waits on as a stay one, after one warning.
+#
+# A refused try leaves a mark, and hq_doze wakes on builtins alone until the
+# queue changed after it, so the ps, jq and awk of a try are paid when they can
+# change the answer. What no file shows — a lease owner that died, the settle
+# time, the load, a waiting time that ran out — is seen by the try every
+# HQ_DOZE_MAX seconds at the latest.
 hq_wait() {
-  local start now last poll eta first=1 rc
-  poll=$(hq_poll)
+  local start now last eta first=1 rc
+  HQ_POLL=$(hq_poll)
+  HQ_GAP=$HQ_POLL
+  HQ_MARK="$HQ_DIR/waits/$HQ_TICKET"
   start=$(hq_now)
   last=$start
   while :; do
     hq_lock || return 2
     hq_try_admit
     rc=$?
+    [ "$rc" -ne 1 ] || hq_mark_put
     hq_unlock
-    [ "$rc" -ne 0 ] || return 0
+    if [ "$rc" -eq 0 ]; then
+      hq_mark_drop
+      return 0
+    fi
     [ "$rc" -ne 2 ] || return 2
     if [ "$rc" -eq 3 ]; then
       hq_spot_ready
       if [ -z "$HQ_READY" ]; then
         hq_spot_take
         rc=$?
-        [ "$rc" -ne 0 ] || return 3
+        if [ "$rc" -eq 0 ]; then
+          hq_mark_drop
+          return 3
+        fi
         [ "$rc" -ne 2 ] || return 2
         hq_msg "경고 — 스팟 기록을 쓸 수 없음(${HQ_DIR}), 맥에서 기다린다"
         hq_stay_put "맥-스팟불가:실행기없음" || return 2
@@ -1895,7 +1972,7 @@ hq_wait() {
       hq_msg "대기 $((now - start))초 — 앞 ${HQ_AHEAD}개 · 사용 무게 ${HQ_USED}/${C_CAPACITY} · load1 $(hq_load1)${eta:+ · $eta} · 막힘 ${HQ_WHY:-없음}"
       last=$now
     fi
-    sleep "$poll"
+    hq_doze
   done
 }
 
@@ -2099,6 +2176,7 @@ hq_enqueue_wait() {
 # the store goes, and its `시작` is written.
 hq_open_waiting() {
   [ -z "$HQ_TICKET" ] || hq_rm "$HQ_DIR/tickets/$HQ_TICKET" || true
+  hq_mark_drop
   hq_spot_drop
   hq_open_broken
   hq_note 시작 "$(hq_now)"

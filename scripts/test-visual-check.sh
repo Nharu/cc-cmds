@@ -46,6 +46,15 @@
 #                found; an undefined `var(--y, #fff)` draws token-undefined
 #                and token-color together
 #              8 the third header line in both forms
+#   scan fonts  a screen and design system without fonts give a fixed output
+#              byte for byte; the font block against the fingerprint line —
+#              equal, absent, different, unexpected, two blocks — with the line
+#              of each font-block finding; a finding inside a differing block
+#              prints no base64; the chosen serif and mono families pass their
+#              bans and every other name, a generic name alone and a mixed line
+#              do not; the font header line; without --tokens nothing of this
+#              runs; an unparsable screen is named by its own path and a broken
+#              fonts.json is exit 2
 #   scan leak  a `/*` inside a script or CSS string, a template string whose
 #              `${…}` holds another template, a script regex literal or
 #              a `//` comment glued to the token before it, a `</script>`
@@ -551,6 +560,124 @@ grep -qE '^token-color [^ ]*:3 ' "$T/tk-js.out" && pass "tokens 7: 같은 줄의
 grep -qxF "# 토큰 블록: $TOK 와 대조" "$T/tk-one.out" && pass "tokens 8: --tokens 가 있으면 대조한 토큰 파일을 머리에 적는다" || fail "tokens 8: 머리 셋째 줄 = $(sed -n 3p "$T/tk-one.out")"
 grep -qxF '# 토큰 블록: 대조 안 함 (--tokens 없음)' "$T/tk-none.out" && pass "tokens 8: --tokens 가 없으면 대조 안 함을 머리에 적는다" || fail "tokens 8: 머리 셋째 줄 = $(sed -n 3p "$T/tk-none.out")"
 [ "$(sed -n 3p "$T/tk-none.out")" = '# 토큰 블록: 대조 안 함 (--tokens 없음)' ] && pass "tokens 8: 토큰 블록 줄은 머리 셋째 줄이다" || fail "tokens 8: 셋째 줄이 토큰 블록 줄이 아니다"
+
+# --- scan fonts ---------------------------------------------------------------
+FONTS="$repo_root/plugins/cc-cmds/orchestrator/visual-fonts.py"
+grep '^serif-display ' "$SEED" > "$T/serif.bans"
+# A screen and a design system without fonts: the whole output, byte for byte.
+printf '%s\n' ':root { --font-title: "Gowun Batang", serif; --color-ink: #123456; }' > "$T/fb.css"
+printf '%s\n' '<!doctype html>' '<html><head>' '<style data-cc-tokens>' "$(cat "$T/fb.css")" '</style>' '<style>' \
+  '.a { font-family: Georgia, serif; }' '.b { font: 700 16px/1.4 "Gowun Batang", serif; color: #654321; }' \
+  '.c { color: var(--nope); }' '</style>' '</head><body><p style="font-family: serif">가</p></body></html>' > "$T/fb.html"
+rc=$(run_scan "$T/fb.out" "$T/fb.html" --bans "$T/serif.bans" --tokens "$T/fb.css")
+cat > "$T/fb.want" <<EOF
+# 검사 밖: 계산된 색(스크립트가 실행 중에 값을 이어 만드는 색)은 이 검사가 보지 못한다
+# 금지 해제: 없음
+# 토큰 블록: $T/fb.css 와 대조
+serif-display $T/fb.html:7 .a { font-family: Georgia, serif; }
+serif-display $T/fb.html:8 .b { font: 700 16px/1.4 "Gowun Batang", serif; color: #654321; }
+token-color $T/fb.html:8 .b { font: 700 16px/1.4 "Gowun Batang", serif; color: #654321; }
+token-undefined $T/fb.html:9 .c { color: var(--nope); }
+serif-display $T/fb.html:11 </head><body><p style="font-family: serif">가</p></body></html>
+EOF
+[ "$rc" = 1 ] && cmp -s "$T/fb.out" "$T/fb.want" && pass "fonts: 글꼴이 없는 화면의 출력은 정해 둔 바이트 그대로다" \
+  || fail "fonts: 글꼴 없는 화면 = ${rc} $(diff "$T/fb.want" "$T/fb.out" | sed -n '1,5p')"
+
+# A design system that carries one font file and chose a serif and a mono family.
+mkdir -p "$T/fs/fonts"
+printf 'wOF2QUJDREVG' > "$T/fs/fonts/gb.woff2"
+fsha=$(shasum -a 256 "$T/fs/fonts/gb.woff2" | awk '{print $1}')
+fchoice() { printf '{"family":"%s","kind":"%s","weight":"%s","style":"normal","source":"google"}' "$1" "$2" "$3"; }
+printf '{"version":1,"choices":[%s,%s,%s,%s],"fonts":[{"family":"Gowun Batang","weight":"400","style":"normal","file":"fonts/gb.woff2","sha256":"%s","source":"google","license":"OFL"}],"missing":[]}\n' \
+  "$(fchoice 'Gowun Batang' 세리프 400)" "$(fchoice 'Gowun Batang' 세리프 700)" "$(fchoice 'JetBrains Mono' 고정폭 400)" "$(fchoice Pretendard 산세리프 400)" "$fsha" > "$T/fs/fonts.json"
+python3 "$FONTS" css "$T/fs" > "$T/fs.body"
+FTOK="$T/fs/tokens.css"
+{ cat "$T/fb.css"; echo "/* cc-fonts sha256=$(shasum -a 256 "$T/fs.body" | awk '{print $1}') */"; } > "$FTOK"
+mkdir -p "$T/fn"; cat "$T/fb.css" > "$T/fn/tokens.css"; echo '/* 글꼴 없음 */' >> "$T/fn/tokens.css"
+printf '%s\n' '@font-face{font-family:Georgia;src:url(data:font/woff2;base64,QUJDREVGR0hJ) format("woff2")}' > "$T/fs.other"
+b64=$(base64 < "$T/fs/fonts/gb.woff2" | tr -d '\n')
+grep -qF "$b64" "$T/fs.body" && pass "fonts: 픽스처의 글꼴 블록은 base64 를 담는다" || fail "fonts: 픽스처 블록에 base64 가 없다"
+# font_screen <out> <tokens file> <font block bodies, comma-separated, or -> <line>...
+# The token block is lines 3-6, the first font block lines 7-9, and the lines
+# given start on line 10 (line 7 with no font block).
+font_screen() {
+  local out=$1 tok=$2 bodies=$3 b
+  shift 3
+  {
+    printf '%s\n' '<!doctype html>' '<html><head>' '<style data-cc-tokens>'
+    cat "$tok"
+    echo '</style>'
+    if [ "$bodies" != - ]; then
+      for b in $(printf '%s' "$bodies" | tr ',' ' '); do echo '<style data-cc-fonts>'; cat "$b"; echo '</style>'; done
+    fi
+    [ $# -eq 0 ] || printf '%s\n' "$@"
+    echo '</head><body><p>가</p></body></html>'
+  } > "$out"
+}
+# font_case <name> <tokens file> <bodies> <want rc> <want font-block lines>
+font_case() {
+  font_screen "$T/fc.html" "$2" "$3"
+  rc=$(run_scan "$T/fc.out" "$T/fc.html" --tokens "$2")
+  local got; got=$(line_set font-block "$T/fc.out")
+  [ "$rc:$got:$(rows_of font-block "$T/fc.out")" = "$4:$5:$([ -z "$5" ] && echo 0 || echo 1)" ] && pass "fonts: $1" \
+    || fail "fonts: $1 = ${rc}:${got} (기대 $4:$5) $(grep -vE '^# ' "$T/fc.out" | head -n 3; cat "$T/fc.out.err")"
+}
+font_case "지문과 같은 블록은 발견이 없다" "$FTOK" "$T/fs.body" 0 ""
+if grep -qF 'data:font' "$T/fc.out"; then fail "fonts: 같은 블록의 본문이 출력에 있다"; else pass "fonts: 같은 블록의 본문은 출력에 없다"; fi
+font_case "지문이 있는데 블록이 없으면 1행" "$FTOK" - 1 1
+font_case "지문과 다른 블록은 여는 줄" "$FTOK" "$T/fs.other" 1 7
+font_case "지문이 없는데 블록이 있으면 여는 줄" "$T/fn/tokens.css" "$T/fs.body" 1 7
+font_case "지문도 블록도 없으면 발견이 없다" "$T/fn/tokens.css" - 0 ""
+font_case "블록 둘은 둘째 여는 줄" "$FTOK" "$T/fs.body,$T/fs.body" 1 10
+font_case "지문이 없어도 블록 둘은 둘째 여는 줄" "$T/fn/tokens.css" "$T/fs.body,$T/fs.body" 1 10
+font_screen "$T/fc.html" "$FTOK" "$T/fs.body"
+rc=$(run_scan "$T/fc.out" "$T/fc.html")
+[ "$(rows_of font-block "$T/fc.out")" = 0 ] && ! grep -qE '^# 글꼴:' "$T/fc.out" && pass "fonts: --tokens 없는 scan 은 font-block 도 글꼴 머리도 내지 않는다" || fail "fonts: --tokens 없는 scan = $(cat "$T/fc.out")"
+# A finding inside a differing block names the declaration without the bytes.
+font_screen "$T/fc.html" "$FTOK" "$T/fs.other"
+rc=$(run_scan "$T/fc.out" "$T/fc.html" --bans "$T/serif.bans" --tokens "$FTOK")
+[ "$(line_set serif-display "$T/fc.out")" = 8 ] && ! grep -qF 'QUJDREVG' "$T/fc.out" && pass "fonts: 다른 블록의 선언은 계속 지적하고 출력에 base64 가 없다" \
+  || fail "fonts: 다른 블록의 지적 = $(grep -vE '^# ' "$T/fc.out")"
+
+# The two bans let the chosen families through and nothing else.
+printf '%s\n' 'mono-label | 마크업 | 고정폭 라벨 | font(-family)?[[:space:]]*:[^;}]*(Menlo|Courier|monospace)' > "$T/mono.bans"
+cat "$T/serif.bans" "$T/mono.bans" > "$T/both.bans"
+font_screen "$T/fk.html" "$FTOK" "$T/fs.body" '<style>' \
+  '.a { font-family: "Gowun Batang", serif; }' \
+  '.b { font-family: serif; }' \
+  '.c { font-family: "Gowun Batang", Georgia, serif; }' \
+  '.d { font-family: "Gowun Batang", serif; } .e { font-family: serif; }' \
+  '.f { font: 700 16px/1.4 "gowun batang", serif; }' \
+  '.g { font-family: "Gowun Batang Pro", serif; }' \
+  '.h { font-family: "Gowun Batang", serif !important; }' \
+  '.i { font-family: "JetBrains Mono", monospace; }' \
+  '.j { font-family: monospace; }' \
+  '.k { font-family: "JetBrains Mono", Menlo, monospace; }' \
+  '.l { font-family: "JetBrains Mono", serif; }' '</style>' \
+  "<p style=\"font-family: 'Gowun Batang', serif\">가</p>" \
+  "<p style=\"font-family: 'Gowun Batang', serif\">가</p><p style=\"font-family: serif\">나</p>"
+rc=$(run_scan "$T/fk.out" "$T/fk.html" --bans "$T/both.bans" --tokens "$FTOK")
+got=$(line_set serif-display "$T/fk.out")
+[ "$got" = "12 13 14 16 21 24" ] && pass "fonts: 고른 세리프만 통과한다 (다른 이름·총칭만·섞인 선언·접두가 같은 이름은 지적)" || fail "fonts: serif-display 줄 = ${got} (기대 12 13 14 16 21 24)"
+got=$(line_set mono-label "$T/fk.out")
+[ "$got" = "19 20" ] && pass "fonts: 고른 고정폭만 통과한다" || fail "fonts: mono-label 줄 = ${got} (기대 19 20)"
+[ "$(grep -E '^# ' "$T/fk.out" | tail -n 1)" = '# 글꼴: Gowun Batang(세리프), JetBrains Mono(고정폭), Pretendard(산세리프)' ] \
+  && [ "$(sed -n 3p "$T/fk.out")" = "# 토큰 블록: $FTOK 와 대조" ] \
+  && pass "fonts: 고른 글꼴을 머리의 끝에 한 번씩 적는다" || fail "fonts: 머리 = $(grep -E '^# ' "$T/fk.out")"
+rc=$(run_scan "$T/fk.bare" "$T/fk.html" --bans "$T/both.bans")
+got="$(line_set serif-display "$T/fk.bare")/$(line_set mono-label "$T/fk.bare")"
+[ "$got" = "11 12 13 14 15 16 17 21 23 24/18 19 20" ] && ! grep -qE '^# 글꼴:' "$T/fk.bare" && pass "fonts: --tokens 없는 scan 은 고른 글꼴도 지적한다" \
+  || fail "fonts: --tokens 없는 scan 줄 = ${got}"
+
+# A screen that cannot be parsed is named by its own path; a broken record stops.
+font_screen "$T/fp.html" "$FTOK" "$T/fs.body" '<style>' '.a { color: var(--color-ink); }'
+rc=$(run_scan "$T/fp.out" "$T/fp.html" --tokens "$FTOK")
+[ "$rc" = 2 ] && grep -qF "$T/fp.html" "$T/fp.out.err" && pass "fonts: 읽지 못한 화면은 제 경로로 알린다" || fail "fonts: 읽지 못한 화면 = ${rc} $(cat "$T/fp.out.err")"
+mkdir -p "$T/fx"; cp "$FTOK" "$T/fx/tokens.css"; echo '{broken' > "$T/fx/fonts.json"
+rc=$(run_scan "$T/fx.out" "$T/fk.html" --tokens "$T/fx/tokens.css")
+[ "$rc" = 2 ] && grep -qF '고른 글꼴을 읽을 수 없다' "$T/fx.out.err" && pass "fonts: 깨진 fonts.json 은 종료 2 와 사유" || fail "fonts: 깨진 fonts.json = ${rc} $(cat "$T/fx.out.err")"
+rc=0; got=$(bash "$CHECK" size "$T/fk.html" 2>&1) || rc=$?
+[ "$rc" = 0 ] && pass "fonts: 글꼴 블록이 있는 화면의 size 는 종료 0" || fail "fonts: size = ${rc} ${got}"
 
 # --- scan leak ----------------------------------------------------------------
 materialize "$fixtures/leak.txt" "$T/leak.html" "$T/leak.labels"
@@ -1276,6 +1403,18 @@ rc=$(ar_out "$T/ar.o5d" "$T/ar.html" --bans "$T/ar.L0" --record "$T/ar.dc.rec" -
   && pass "approval-rescan: --form DC 를 scan 에 넘기고 기록과 같아도 dc-skeleton 발견은 다시 묻기" || fail "approval-rescan --form DC = ${rc} $(cat "$T/ar.o5d" "$T/ar.o5d.err")"
 sed -n '4,$p' "$T/ar.o5d" | cmp -s - "$T/ar.dc.base" \
   && pass "approval-rescan: --form DC 의 4줄부터가 같은 인자의 scan 출력과 바이트가 같다" || fail "approval-rescan --form DC 4줄부터가 scan --form DC 출력과 다르다"
+font_screen "$T/ar.font.html" "$FTOK" -
+rc=$(run_scan "$T/ar.font.base" "$T/ar.font.html" --bans "$T/ar.L0" --tokens "$FTOK")
+ar_record "$(shasum -a 256 "$T/ar.font.base" | awk '{print $1}')" "$T/ar.font.rec"
+rc=$(ar_out "$T/ar.o5f" "$T/ar.font.html" --bans "$T/ar.L0" --record "$T/ar.font.rec" --tokens "$FTOK")
+[ "$rc" = 1 ] && [ "$(sed -n 1p "$T/ar.o5f")" = "다시 묻기 — 승인이 받지 않는 발견 font-block" ] \
+  && pass "approval-rescan: 기록과 같아도 font-block 발견은 다시 묻기" || fail "approval-rescan font-block = ${rc} $(cat "$T/ar.o5f" "$T/ar.o5f.err")"
+font_screen "$T/ar.font.html" "$T/fn/tokens.css" -
+rc=$(run_scan "$T/ar.font.base" "$T/ar.font.html" --bans "$T/ar.L0" --tokens "$T/fn/tokens.css")
+ar_record "$(shasum -a 256 "$T/ar.font.base" | awk '{print $1}')" "$T/ar.font.rec"
+rc=$(ar_out "$T/ar.o5n" "$T/ar.font.html" --bans "$T/ar.L0" --record "$T/ar.font.rec" --tokens "$T/fn/tokens.css")
+[ "$rc" = 0 ] && [ "$(sed -n 1p "$T/ar.o5n")" = "승인 가능 — 기계 검사 결과가 기록과 같다" ] \
+  && pass "approval-rescan: 글꼴이 없는 화면은 --tokens 로도 승인 가능" || fail "approval-rescan 글꼴 없음 = ${rc} $(cat "$T/ar.o5n" "$T/ar.o5n.err")"
 printf '%s\n' 'bad line without separators' > "$T/ar.bad"
 got=$(ar "$T/ar.html" --bans "$T/ar.bad" --record "$T/ar.rec")
 rc=$(ar_out "$T/ar.o6" "$T/ar.html" --bans "$T/ar.bad" --record "$T/ar.rec")
@@ -3449,6 +3588,12 @@ ps_is "drift --screens: 줄이 없는 화면은 빈 출력과 종료 0" "0 " "$(
 ps_is "drift --screens: 고른 화면의 찾지 못한 줄만 내고 종료 2" "2 $PL2" "$(ps_run drift "$PD" --screens home,pay)"
 ps_is "drift: 인자가 없으면 블록 전체를 본다" "2 $PL2" "$(ps_run drift "$PD")"
 ps_is "drift --screens: 사이드카에 없는 화면은 종료 1" "1 어긋남 줄 없음 — 사이드카에 없는 화면 (ghost)" "$(ps_run drift "$PD" --screens ghost)"
+# The completeness findings left stand right before the drift block, their
+# lines opening with a screen id as drift lines do.
+ps_left_views() { ps_run drift "$PD"; echo; ps_run drift "$PD" --screens cart,home; echo; ps_run bundle "$PD" --screen home --lines; }
+PNOLEFT=$(ps_left_views)
+printf '%s\n' "### 남은 완성도 발견" "- home · 정렬 · 첫 화면 카드 세 장 — 금액 칸의 시작선이 다르다" "- cart · 위계 · 첫 화면 머리 — 제목과 라벨의 크기가 같다" "" "### 설계 문서 어긋남" "$PL1" "$PL2" "$PL3" "$PL4" > "$PP/after"; ps_write
+ps_is "남은 완성도 발견 블록이 있어도 drift 와 bundle --screen 의 출력이 같다" "$PNOLEFT" "$(ps_left_views)"
 rm -f "$PP/after"; ps_write
 case "$(ps_run drift "$PD" --screens home)" in "1 어긋남 블록 없음 — "*) pass "drift --screens: 블록이 없으면 종료 1" ;; *) fail "drift --screens 블록 없음 = $(ps_run drift "$PD" --screens home)" ;; esac
 

@@ -80,8 +80,9 @@
 # It prepares the run, holds the run's marker and runs `run.sh` or the shift
 # chain in ITS foreground, so there is still exactly one process whose life is
 # the run's, and `run.sh` itself never detaches. The detach helper is called in
-# one place, `fleet_launch_spawn`, and only for the executor; the sensor and the
-# claim stay inside launchd's single-instance guarantee. No tick raises a
+# two places: `fleet_launch_spawn`, for the executor, and `fleet_master_once`,
+# for the master round the resident observer asks for. The sensor and the claim
+# stay inside launchd's single-instance guarantee. No tick raises a
 # notification.
 #
 # A RUNNING EXECUTOR ALSO WATCHES THE BASE BRANCH, AND MAY START REPAIR RUNS.
@@ -93,6 +94,12 @@
 # child starts `fleet.sh repair-run`, which claims the record under
 # `backlog.lock` and hands it to an executor of its own: a repair run does not
 # end with the run beside it.
+#
+# THE CHILD FIRST HANDS ITS RUN TO THE RESIDENT OBSERVER (`observer.py`, job
+# `master`) and ends when that one took it. The observer then calls
+# `fleet.sh master-once` once a period for the whole host, whichever of its runs
+# it goes through. While the observer is off, absent, too old for the job or
+# refuses, the child does the rounds itself and offers its run again each period.
 #
 # THE PACING SENSOR CAN NEVER STOP DISPATCH BY BEING ABSENT. `state.json` that
 # is missing, stale, or of an unknown schema is read as no verdict at all, which
@@ -119,8 +126,10 @@
 #   fleet.sh launch-exec <record id>    # the detached launch executor (internal)
 #   fleet.sh throughput --since <epoch> --until <epoch>
 #                                       # runs admitted and finished in a period
-#   fleet.sh master-watch <id> <job pid> <job fingerprint>
+#   fleet.sh master-watch <id> <job pid> <job fingerprint> [<run dir>]
 #                                       # the master observer child of an executor
+#   fleet.sh master-once <id>           # one master round in a detached process,
+#                                       # for the resident observer
 #   fleet.sh repair-run <id> <job pid>  # claim one repair record and launch it
 #   fleet.sh close                      # one cycle of the closing job (fleet-close.sh)
 #   fleet.sh agent install|uninstall|status
@@ -161,6 +170,8 @@
 #                          `-`, a seat starts its run itself and is told so
 #   log/launch-<run id>.out|.err
 #                          what a launch executor printed
+#   log/master-once.log    what the detached master rounds printed; emptied before
+#                          a round when it is over FLEET_MASTER_ONCE_LOG_MAX_BYTES
 #   sensor.heartbeat       one UTC timestamp line, rewritten every tick
 #   burn.cache             the per-home 4h burn scan, reused for FLEET_BURN_CACHE_TTL_SECONDS
 #   refusals.tsv           dispatcher-written refusal log the night summary counts:
@@ -191,7 +202,8 @@
 #   successor/<id>/        the follow-up judgment records; `successor.sh` is
 #                          their only writer, and the dispatch tick reads them
 #   successor.off          present: the tick neither scans for nor judges nor
-#                          starts follow-up runs
+#                          starts follow-up runs, nor marks one a seat started
+#                          as started
 #   successor-scan.log     the follow-up helper's log lines from the tick
 #   close.off              present, even empty: the closing job does nothing;
 #                          remove it to switch the job on again
@@ -274,6 +286,8 @@ readonly FLEET_REENTRY_CALLS_MAX=12             # router-shift calls that launch
 readonly FLEET_REENTRY_QUICK_SECONDS=60         # a `대기` call back sooner than this with no launch is a quick return
 readonly FLEET_FAILOVER_QUIET_SECONDS=600       # a seat-limit candidate saw no gate call drive it for this long
 readonly FLEET_MASTER_INTERVAL_SECONDS=120      # the observer child runs the master stage this often
+readonly FLEET_MASTER_WATCH_TICK_SECONDS=120    # the observer child looks at its process, and offers its run to the resident observer, this often
+readonly FLEET_MASTER_ONCE_LOG_MAX_BYTES=1048576  # log/master-once.log is emptied above this
 readonly FLEET_MASTER_BUDGET_SECONDS=60         # one master stage, every pair together, at most this long
 readonly FLEET_MASTER_SKIP_SECONDS=60           # a pair whose reading is younger than this is skipped (half the interval)
 readonly FLEET_MASTER_LOCK_STALE_SECONDS=120    # a master.lock this old, or with a dead pid, is broken (twice the budget)
@@ -1982,7 +1996,8 @@ fleet_start_watch() {
   # THE OBSERVER CHILD is `fleet.sh master-watch`, from this copy of the file
   # and not the run's pinned gate directory, on the lane this process starts
   # runs for (FLEET_LANE, `-` for none). It is started once per process — its
-  # own claim directory refuses a second — and ends when this process, the
+  # own claim directory refuses a second — and ends when the resident observer
+  # took the run it is given here, or at its first look after this process, the
   # launcher or the re-entering tick, is gone. The process's fingerprint is
   # taken as `cc_holder_is_live` takes it, with no TZ of its own: the child
   # inherits this environment, so both sides read one clock zone.
@@ -1997,7 +2012,7 @@ fleet_start_watch() {
     bash "$pdir/watch.sh" --run-dir "$run_dir" --ledger "$ledger" --stall 1200 --interval 60 --after-stage 120 --run-open 300 --silence 300 > "$run_dir/watch.log" 2>&1 < /dev/null &
   fi
   if { [ "$only" = "" ] || [ "$only" = "no-poller" ] || [ "$only" = "master" ]; } && [ -n "${FLEET_LANE:-}" ]; then
-    bash "$FLEET_DIR/fleet.sh" master-watch "$FLEET_LANE" "$$" "$(cc_proc_fingerprint "$$")" > "$run_dir/master-watch.log" 2>&1 < /dev/null &
+    bash "$FLEET_DIR/fleet.sh" master-watch "$FLEET_LANE" "$$" "$(cc_proc_fingerprint "$$")" "$run_dir" > "$run_dir/master-watch.log" 2>&1 < /dev/null &
   fi
   # THE POLLER BELONGS ON THIS PATH, NOT ONLY ON THE SUPERVISED ONE. The CI
   # merge refusal it feeds is the only thing standing between a red check and a
@@ -2593,11 +2608,14 @@ fleet_reentry_tick() {
 # A run that ended with a `재킥오프` consent row is judged for a follow-up run
 # by the seat that ended it, or here when there is no seat. `successor.sh` is
 # the only writer of the judgment records; this file reads them and calls it.
-# Two places in the dispatch tick:
+# Three places in the dispatch tick:
 #
 #   (1d) `successor.sh scan` every tick, before eligibility. It calls no model:
 #        it records what the re-kickoff rules settle and leaves `세션 판단` for
 #        a headless session. Every run is scanned, whichever account it ran on.
+#   (1e) a follow-up a seat started and that already ended is marked as started,
+#        on any label and before eligibility. It calls no model and starts
+#        nothing.
 #   (2c) on an eligible label with no repair record to take, before the
 #        backlog lock of (3): one headless judgment session, then one
 #        follow-up run the host opened, or one whose start left no `교대 기동`
@@ -2606,7 +2624,7 @@ fleet_reentry_tick() {
 #
 # For a session and a start, a record is a label's under the boot-time re-entry
 # rule: the source run's `config-dir` names that label's account, or no label's.
-# `successor.off` under the pace root turns both places off.
+# `successor.off` under the pace root turns all three places off.
 # ===========================================================================
 
 fleet_successor_off() { [ -e "$PACE_ROOT/successor.off" ]; }
@@ -2717,24 +2735,41 @@ fleet_successor_startable() {
   # has not ended and is in no account-failover wait. A FOLLOW-UP WITH AN OPEN
   # QUEUE RECORD IS THE QUEUE'S: waiting, started or parked there, it is not
   # started from here beside it.
-  [ -z "$(fleet_backlog_v2_of "$2")" ] || return 1
-  fleet_successor_startable_core "$@"
+  fleet_successor_startable_core "$@" && [ -z "$(fleet_backlog_v2_of "$2")" ]
 }
 
 fleet_successor_startable_core() {
   # The same without the queue's records: what the source's record and the
-  # follow-up's own files say.
+  # follow-up's own files say. One recorded as started that ended is told first
+  # and without a process: its record stays for good, and every tick meets it
+  # again. One still waiting is not asked whether it ended: a run a seat started
+  # and that ended has its record moved to `예` by fleet_successor_settle.
   local n
+  case "$3" in
+    대기) ;;
+    예) ! fleet_successor_ended "$1" "$2" || return 1 ;;
+    *) return 1 ;;
+  esac
   fleet_successor_current "$1" "$2" || return 1
   n=$(fleet_successor_launches "$1" "$2")
   [ "${n:-0}" -lt 2 ] || return 1
-  case "$3" in
-    대기) return 0 ;;
-    예) ;;
-    *) return 1 ;;
-  esac
-  [ ! -e "${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/run/$2/done" ] || return 1
-  ! fleet_successor_stands "$4" "$2"
+  [ "$3" = "대기" ] || ! fleet_successor_stands "$4" "$2"
+}
+
+fleet_successor_ended() {
+  # fleet_successor_ended <source id> <follow-up id> — rc 0 when that follow-up
+  # ended: its run directory has `done`, or the directory was reclaimed after
+  # this host saw `done` there. The directory goes some weeks after the run and
+  # the source's record stays, so what was seen is kept beside the record, in
+  # `ended`. A directory that is merely missing proves no end. No process is
+  # started.
+  local rd="${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/run/$2" mark="$PACE_ROOT/successor/$1/ended" was=""
+  { IFS= read -r was < "$mark"; } 2>/dev/null || true
+  if [ -e "$rd/done" ]; then
+    [ "$was" = "$2" ] || { printf '%s\n' "$2" > "$mark"; } 2>/dev/null || true
+    return 0
+  fi
+  [ ! -d "$rd" ] && [ "$was" = "$2" ]
 }
 
 fleet_successor_held() {
@@ -2743,37 +2778,68 @@ fleet_successor_held() {
   ( SUCCESSOR_SOURCE_ONLY=1 . "$FLEET_DIR/successor.sh" && sc_claim_held "$SC_ROOT/$1" ) >/dev/null 2>&1
 }
 
-fleet_successor_pick() {
-  # fleet_successor_pick <session|start> <home> <homes json> — the source ids,
-  # one a line and the earliest `처음 시각` first, of the records that are this
-  # label's and wait for a headless session (`세션 판단`, due by
-  # fleet_successor_session_due), or for their follow-up to start (`열었음`,
-  # fleet_successor_startable, opened by the host or by a session that is gone,
-  # and claimed by nobody).
-  local want="$1" home="$2" homes="$3" f src row st wk first up who sess tries succ base
+fleet_successor_rows() {
+  # fleet_successor_rows <session|start|any> — the source id and the fields
+  # fleet_successor_due judges, one line a record that waits for a headless
+  # session (`대기 중`, `세션 판단`), names a follow-up it opened (`열었음`), or
+  # either. ONE `jq` READS EVERY RECORD: a host keeps one per ended run for
+  # good, and a process each would make a tick dearer with every run. The shell
+  # reads the files and hands each over as one line, so a record that cannot be
+  # parsed is passed over alone. Fails when `jq` itself fails: the records were
+  # not read then, which is not the same as no record waiting.
+  # The separator is not white space: `read` folds a run of tabs into one, and
+  # an empty field would shift every field after it.
+  local f src body
   for f in "$PACE_ROOT/successor"/*/record.json; do
     [ -f "$f" ] || continue
-    src=$(basename "$(dirname "$f")")
-    # A separator that is not white space: `read` folds a run of tabs into one,
-    # and an empty field would shift every field after it.
-    row=$(jq -r '[.["상태"] // "", .["대기 종류"] // "", .["처음 시각"] // "", .["기동"] // "", .["담당"] // "", .["세션"] // "", (.["시도"] // 0 | tostring), .["후속"] // "", .["베이스"] // ""] | join("\u001f")' "$f" 2>/dev/null || true)
-    [ -n "$row" ] || continue
-    IFS=$'\037' read -r st wk first up who sess tries succ base <<EOF
-$row
-EOF
-    case "$want" in
-      session)
-        [ "$st" = "대기 중" ] && [ "$wk" = "세션 판단" ] || continue
+    src=${f%/record.json}; src=${src##*/}
+    body=""
+    { IFS= read -r -d '' body < "$f"; } 2>/dev/null || true
+    printf '%s\t%s\n' "$src" "${body//$'\n'/ }"
+  done | jq -rR --arg want "$1" '
+    (index("\t") as $i | .[:$i] as $src
+    | .[$i + 1:] | fromjson | objects
+    | (.["상태"] // "") as $st
+    | select(($want != "start" and $st == "대기 중" and .["대기 종류"] == "세션 판단")
+             or ($want != "session" and $st == "열었음"))
+    | [$src, $st, .["처음 시각"] // "", .["기동"] // "", .["담당"] // "", .["세션"] // "",
+       (.["시도"] // 0 | tostring), .["후속"] // "", .["베이스"] // ""] | join("\u001f"))?' 2>/dev/null
+}
+
+fleet_successor_due() {
+  # fleet_successor_due <session|start|any> — `<처음 시각>\t<source id>`, one a
+  # line, of the records of any account that wait for a headless session (`세션
+  # 판단`, due by fleet_successor_session_due), or for their follow-up to start
+  # (`열었음`, fleet_successor_startable, opened by the host or by a session that
+  # is gone, and claimed by nobody), or for either. Fails when the records could
+  # not be read.
+  local rows src st first up who sess tries succ base
+  rows=$(fleet_successor_rows "$1") || return 1
+  while IFS=$'\037' read -r src st first up who sess tries succ base; do
+    case "$st" in
+      "대기 중")
         fleet_successor_session_due "$src" "$tries" || continue ;;
-      start)
-        [ "$st" = "열었음" ] || continue
+      "열었음")
         fleet_successor_startable "$src" "$succ" "$up" "$base" || continue
         [ "$who" = "호스트" ] || fleet_successor_opener_gone "$sess" || continue
         ! fleet_successor_held "$src" || continue ;;
+      *) continue ;;
     esac
-    fleet_successor_mine "$src" "$home" "$homes" || continue
     printf '%s\t%s\n' "$first" "$src"
-  done | sort | cut -f2
+  done <<EOF
+$rows
+EOF
+}
+
+fleet_successor_pick() {
+  # fleet_successor_pick <session|start> <home> <homes json> — the source ids of
+  # fleet_successor_due that are this label's, one a line and the earliest
+  # `처음 시각` first.
+  local src
+  { fleet_successor_due "$1" || true; } | sort | cut -f2 | while IFS= read -r src; do
+    fleet_successor_mine "$src" "$2" "$3" || continue
+    printf '%s\n' "$src"
+  done
 }
 
 fleet_successor_target_row() {
@@ -2851,6 +2917,41 @@ fleet_successor_start() {
   # A lock passed to a launcher is no longer this process's to release.
   [ -n "$FLEET_LAUNCH_PASSED" ] || fleet_reentry_unlock "$lk"
   return "$rc"
+}
+
+fleet_successor_settle() {
+  # fleet_successor_settle <lane> — (1e). Mark as started every follow-up a seat
+  # started and that ended while its record still waits: the run directory has
+  # `seat-call` and `done` and no `host-started`. Until then the record reads as
+  # a start to make on every label, and once the run directory is reclaimed
+  # nothing shows that it ran. IT ASKS NEITHER WHOSE ACCOUNT THE SOURCE RAN ON
+  # NOR WHETHER THIS LABEL IS ELIGIBLE: no model is called and no run started,
+  # and the label that owns the source may never be eligible. A follow-up with an
+  # open queue record is the queue's. The mark is made under the follow-up run's
+  # re-entry lock, as every start is, and `successor.sh started` reads the
+  # record again under the claim. It runs from the home directory: the mark needs
+  # nothing of the source's base, which may be gone. rc 0 when a record was moved.
+  local lane="$1" rows src st first up who sess tries succ base rd lk rc did=1
+  ! fleet_successor_off || return 1
+  rows=$(fleet_successor_rows start) || return 1
+  while IFS=$'\037' read -r src st first up who sess tries succ base; do
+    [ "$up" = "대기" ] && [ -n "$succ" ] || continue
+    rd="${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/run/$succ"
+    [ -e "$rd/done" ] && [ -f "$rd/seat-call" ] && [ ! -e "$rd/host-started" ] || continue
+    fleet_successor_current "$src" "$succ" || continue
+    [ -z "$(fleet_backlog_v2_of "$succ")" ] || continue
+    mkdir -p "$(fleet_reentry_dir)"
+    lk="$(fleet_reentry_dir)/$succ.lock"
+    fleet_reentry_lock "$lk" || continue
+    rc=0
+    fleet_successor_cmd "${HOME:-/tmp}" started --source "$src" --successor "$succ" --actor 호스트 >/dev/null 2>&1 || rc=$?
+    fleet_reentry_unlock "$lk"
+    fleet_log "후속 $lane: $src 의 후속 $succ 는 좌석이 기동해 이미 끝났다 — 기동 표시만 한다 (rc=$rc)"
+    [ "$rc" != 0 ] || did=0
+  done <<EOF
+$rows
+EOF
+  return "$did"
 }
 
 fleet_successor_undo() {
@@ -3642,14 +3743,14 @@ fleet_master_stage() {
   command -v jq >/dev/null 2>&1 || return 0
   mkdir -p "$PACE_ROOT"
   lockd="$PACE_ROOT/master.lock"
-  # The traps are set before the lock is taken and remove it only once it is
-  # this round's, so a signal between the two neither leaves it nor takes
-  # another round's.
-  FLEET_MASTER_LOCKD=""
-  trap 'fleet_backlog_unlock; [ -z "$FLEET_MASTER_LOCKD" ] || rm -rf "$FLEET_MASTER_LOCKD"' EXIT
-  # A signal ends the round through `exit`, so the EXIT trap above still runs.
-  trap 'exit 143' TERM INT
-  if ! mkdir "$lockd" 2>/dev/null; then
+  # The EXIT trap is set before the lock is taken and removes it only once it is
+  # this round's, so it never takes another round's. A signal while the lock is
+  # being taken is kept until that is settled: the `mkdir` ignores it, and the
+  # round ends right after. The removal ignores a second one.
+  FLEET_MASTER_LOCKD=""; FLEET_MASTER_CUT=""
+  trap 'trap "" TERM INT; fleet_backlog_unlock; [ -z "$FLEET_MASTER_LOCKD" ] || rm -rf "$FLEET_MASTER_LOCKD"' EXIT
+  trap 'FLEET_MASTER_CUT=1' TERM INT
+  if ! ( trap '' TERM INT; exec mkdir "$lockd" ) 2>/dev/null; then
     holder=$(sed -n '1p' "$lockd/pid" 2>/dev/null | tr -d '[:space:]' || true)
     mt=$(fleet_mtime "$lockd")
     if { [ -z "$holder" ] || cc_pid_exists "$holder"; } \
@@ -3658,9 +3759,12 @@ fleet_master_stage() {
     fi
     fleet_log "master: master.lock 을 깬다 (보유 pid ${holder:-?})"
     rm -rf "$lockd"
-    mkdir "$lockd" 2>/dev/null || return 0
+    ( trap '' TERM INT; exec mkdir "$lockd" ) 2>/dev/null || return 0
   fi
   FLEET_MASTER_LOCKD="$lockd"
+  # A signal from here on ends the round through `exit`, so the EXIT trap runs.
+  trap 'exit 143' TERM INT
+  [ -z "$FLEET_MASTER_CUT" ] || exit 143
   printf '%s\n' "$$" > "$lockd/pid"
   round=$(fleet_now)
   dl=$(( $(fleet_master_real_now) + FLEET_MASTER_BUDGET_SECONDS ))
@@ -3879,23 +3983,72 @@ fleet_master_repair_launch() {
   FLEET_REPAIR_CHILD=$!
 }
 
-FLEET_MW_DIR=""; FLEET_MW_STAGE=""
+fleet_repair_waiting() {
+  # fleet_repair_waiting <lane> — rc 0 when a repair record is pending, a repair
+  # seat is free and the caller has a lane to start it on (`-` is none).
+  [ "$1" != "-" ] && [ -n "$(fleet_backlog_head repair)" ] \
+    && [ "$(fleet_busy_repair_live | grep -c . || true)" -lt "$FLEET_REPAIR_SEATS" ]
+}
+
+fleet_master_once() {
+  # fleet_master_once <lane> [run] — one master round for the resident
+  # observer. The call without `run` detaches the round and returns at once, so
+  # the observer's time limit on a call never cuts a round short; it fails when
+  # the round could not be detached. The round is the stage, then the claim and
+  # the start of a repair run when one waits.
+  local lane="$1" log pid="" rc=0
+  case "$lane" in -) ;; ''|-*|*[!a-z0-9-]*|sensor) fleet_usage "master-once <id> — 레인 id 형식이 아니다: $lane" ;; esac
+  case "${2:-}" in ''|run) ;; *) fleet_usage "master-once <id> — 모르는 인자: $2" ;; esac
+  command -v jq >/dev/null 2>&1 || fleet_die "jq 가 없습니다"
+  if [ "${2:-}" != run ]; then
+    # A repair run started from here is no session's and no delegated pass's: the
+    # observer's own pid, and the session and the pane it was first started from,
+    # stay behind.
+    unset CC_OBSERVER_PID CLAUDE_CODE_SESSION_ID TMUX TMUX_PANE
+    mkdir -p "$PACE_ROOT/log"
+    log="$PACE_ROOT/log/master-once.log"
+    if [ -f "$log" ] && [ "$(wc -c < "$log" | tr -d ' ')" -gt "$FLEET_MASTER_ONCE_LOG_MAX_BYTES" ]; then : > "$log"; fi
+    pid=$(
+      cc_detach_exec "$log" "$log" bash "$FLEET_DIR/fleet.sh" master-once "$lane" run) || rc=$?
+    case "$pid" in ''|*[!0-9]*) rc=1 ;; esac
+    if [ "$rc" != 0 ]; then fleet_log "master-once $lane: 단계를 떼어 띄우지 못했다"; return 1; fi
+    return 0
+  fi
+  ( fleet_master_stage ) || fleet_log "master-once $lane: master 단계가 실패했다 (rc=$?)"
+  if fleet_repair_waiting "$lane"; then fleet_repair_run "$lane" "$$"; fi
+}
+
+FLEET_MW_DIR=""; FLEET_MW_CHILD=""
 fleet_master_watch_exit() {
   # The stage releases master.lock in its own EXIT trap, so it is waited for:
-  # a child that ended first would leave the lock behind it.
-  if [ -n "$FLEET_MW_STAGE" ]; then
-    fleet_master_kill_tree "$FLEET_MW_STAGE"
-    wait "$FLEET_MW_STAGE" 2>/dev/null || true
+  # a child that ended first would leave the lock behind it. The hand-over call
+  # and the pause are ended the same way.
+  if [ -n "$FLEET_MW_CHILD" ]; then
+    fleet_master_kill_tree "$FLEET_MW_CHILD"
+    wait "$FLEET_MW_CHILD" 2>/dev/null || true
   fi
   [ -z "$FLEET_MW_DIR" ] || rm -rf "$FLEET_MW_DIR"
 }
+fleet_master_watch_wait() {
+  # Wait for the child just put in the background. `wait` returns at a signal,
+  # so the TERM of the job's end is taken at once whatever the child is doing.
+  local rc=0
+  FLEET_MW_CHILD=$!
+  wait "$FLEET_MW_CHILD" || rc=$?
+  FLEET_MW_CHILD=""
+  return "$rc"
+}
 fleet_master_watch() {
-  # fleet_master_watch <lane> <job pid> <job fingerprint> — the observer child
-  # of a launcher or a re-entering tick: the master stage every period while
-  # that process is alive, and a repair run when a pending repair record is
-  # there and a repair seat is free. The lane `-` is no lane: the observer
-  # reads, and starts no repair run.
-  local lane="$1" jpid="$2" jfp="$3" d opid ofp mt rp="" rfp="" i n log
+  # fleet_master_watch <lane> <job pid> <job fingerprint> [<run dir>] — the
+  # observer child of a launcher or a re-entering tick. Every period it offers
+  # the run to the resident observer first and ends when that took it. While it
+  # is refused — no python3, no observer, the switch, an old copy — the child
+  # goes on for as long as that process is alive: the master stage every period,
+  # and a repair run when a pending repair record is there and a repair seat is
+  # free. The lane `-` is no lane: the observer reads, and starts no repair run.
+  # WHY A RUN IS REFUSED IS THE OBSERVER'S TO SAY; only the program and the file
+  # are looked for here.
+  local lane="$1" jpid="$2" jfp="$3" rd="${4:-}" d opid ofp mt rp="" rfp="" log py
   case "$lane" in -) ;; ''|-*|*[!a-z0-9-]*|sensor) fleet_usage "master-watch <id> <잡 pid> <잡 지문> — 레인 id 형식이 아니다: $lane" ;; esac
   case "$jpid" in ''|*[!0-9]*) fleet_usage "master-watch <id> <잡 pid> <잡 지문> — 잡 pid 가 숫자가 아니다: $jpid" ;; esac
   [ -n "$jfp" ] || fleet_usage "master-watch <id> <잡 pid> <잡 지문> — 지문이 비었다"
@@ -3918,21 +4071,26 @@ fleet_master_watch() {
   trap 'exit 143' TERM INT
   printf '%s\n%s\n' "$$" "$(cc_proc_fingerprint "$$")" | fleet_write_atomic "$d/owner"
   log="$(fleet_master_dir)/repair-run.$jpid.log"
+  py=$(PATH="/usr/bin:/bin:$PATH" command -v python3 2>/dev/null || true)
+  [ -f "$FLEET_DIR/observer.py" ] || py=""
   while cc_holder_is_live "$jpid" "$jfp"; do
+    if [ -n "$py" ]; then
+      "$py" "$FLEET_DIR/observer.py" adopt --run-dir "$rd" --job master -- "$lane" &
+      if fleet_master_watch_wait; then
+        fleet_log "master-watch $lane: 관측 데몬이 이 런을 맡았다 — 관측 자식을 끝낸다"
+        return 0
+      fi
+    fi
     ( fleet_master_stage ) &
-    FLEET_MW_STAGE=$!
-    wait "$FLEET_MW_STAGE" || true
-    FLEET_MW_STAGE=""
+    fleet_master_watch_wait || true
     cc_holder_is_live "$jpid" "$jfp" || break
-    if [ "$lane" != "-" ] && [ -n "$(fleet_backlog_head repair)" ] \
-       && [ "$(fleet_busy_repair_live | grep -c . || true)" -lt "$FLEET_REPAIR_SEATS" ] \
-       && ! { [ -n "$rp" ] && cc_holder_is_live "$rp" "$rfp"; }; then
+    if fleet_repair_waiting "$lane" && ! { [ -n "$rp" ] && cc_holder_is_live "$rp" "$rfp"; }; then
       fleet_master_repair_launch "$lane" "$jpid" "$log"
       rp="$FLEET_REPAIR_CHILD"; rfp=$(cc_proc_fingerprint "$rp")
       printf '%s\n%s\n' "$rp" "$rfp" | fleet_write_atomic "$d/launch"
     fi
-    i=0; n=$(fleet_master_interval)
-    while [ "$i" -lt "$n" ] && cc_holder_is_live "$jpid" "$jfp"; do sleep 1; i=$(( i + 1 )); done
+    sleep "$(fleet_master_interval)" &
+    fleet_master_watch_wait || true
   done
   return 0
 }
@@ -4478,6 +4636,35 @@ fleet_dispatch_router() {
   return 0
 }
 
+fleet_dispatch_idle() {
+  # rc 0 when a tick has nothing to do on ANY lane, so no account has to be read
+  # to know it: no open record in the queue — an unattended one, a person's or a
+  # repair — no follow-up that waits for a session or a start, and no person's
+  # `dispatched` record whose launcher is dead, whatever its age. Anything that
+  # cannot be read is something to do.
+  local ids id lk pid fp
+  ids=$(fleet_backlog_jq '
+    fl_records as $all
+    | if any($all[]; fl_open) then "-"
+      else ($all[] | select(.r.schema == $v2 and .r.status == "dispatched") | .r.id | tostring) end') || return 1
+  [ "$ids" != "-" ] || return 1
+  while IFS= read -r id; do
+    # The reclaim passes over an id of another form, and so does this.
+    [[ "$id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || continue
+    # The rule of fleet_reentry_lock, without taking the lock: an owner line not
+    # written yet is a claim being taken this instant.
+    lk="$(fleet_reentry_dir)/$id.lock"
+    [ -d "$lk" ] || return 1
+    [ -f "$lk/owner" ] || continue
+    pid=$(sed -n '1s/ .*//p' "$lk/owner" 2>/dev/null || true)
+    fp=$(sed -n '1s/^[^ ]* //p' "$lk/owner" 2>/dev/null || true)
+    { [ -n "$pid" ] && cc_holder_is_live "$pid" "$fp"; } || return 1
+  done <<EOF
+$ids
+EOF
+  fleet_successor_off || { ids=$(fleet_successor_due any) && [ -z "$ids" ]; }
+}
+
 fleet_dispatch() {
   local lane="$1" home state verdict head rec id line clause="" detail="-" park probe rc=0 occ
   local manifest run_id run_dir now iso inv dirs ctx why rec_dir other census res skip
@@ -4518,6 +4705,16 @@ fleet_dispatch() {
   #      calls no model, so a label that may not start anything this tick still
   #      records every judgment the rules settle.
   fleet_successor_scan "$lane" || true
+
+  # (1e) NOTHING TO DO ON ANY LANE ends the tick here, before the inventory and
+  #      the accounts are read. What becomes pending after this look is the next
+  #      tick's. A tick that has something to do first settles the records of
+  #      follow-ups that already ended, and looks again when it moved one; an
+  #      idle tick spends nothing on that.
+  if fleet_dispatch_idle || { fleet_successor_settle "$lane" && fleet_dispatch_idle; }; then
+    fleet_log "dispatch $lane: 할 일이 없다"
+    return 0
+  fi
 
   # (2) ELIGIBILITY, BEFORE THE LOCK. A lane that may not work now takes no
   #     repair, no follow-up and no unattended record, and says so with one log
@@ -5025,7 +5222,8 @@ main() {
   case "${1:-}" in
     sensor)   fleet_sensor ;;
     dispatch) [ -n "${2:-}" ] || fleet_usage "dispatch <id> — 레인(인벤토리 id)이 필요하다"; fleet_dispatch "$2" ;;
-    master-watch) fleet_master_watch "${2:-}" "${3:-}" "${4:-}" ;;
+    master-watch) fleet_master_watch "${2:-}" "${3:-}" "${4:-}" "${5:-}" ;;
+    master-once)  fleet_master_once "${2:-}" "${3:-}" ;;
     repair-run)   fleet_repair_run "${2:-}" "${3:-}" ;;
     admit)        shift; fleet_admit "$@" ;;
     launch-exec)  fleet_launch_exec "${2:-}" ;;
@@ -5038,7 +5236,7 @@ main() {
         status)    fleet_agent_status ;;
         *) fleet_usage "agent install|uninstall|status" ;;
       esac ;;
-    *) fleet_usage "sensor | dispatch <id> | admit --origin <출처> --class <등급> --run-id <런 id> … | launch-exec <기록 id> | throughput --since <epoch> --until <epoch> | master-watch <id> <잡 pid> <잡 지문> | repair-run <id> <잡 pid> | close | agent install|uninstall|status" ;;
+    *) fleet_usage "sensor | dispatch <id> | admit --origin <출처> --class <등급> --run-id <런 id> … | launch-exec <기록 id> | throughput --since <epoch> --until <epoch> | master-watch <id> <잡 pid> <잡 지문> [<런 디렉터리>] | master-once <id> | repair-run <id> <잡 pid> | close | agent install|uninstall|status" ;;
   esac
 }
 
