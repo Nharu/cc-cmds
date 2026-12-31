@@ -474,6 +474,21 @@ check "fonts: 바뀐 맨 앞 계열과 바뀐 type.fonts 는 받지 않는다" "
   "안받음${TAB}font-serif${TAB}맨 앞 글꼴을 바꾸려면 수정 요청 으로 적어야 함
 안받음${TAB}type.fonts${TAB}글꼴 파일 목록은 캔버스에서 받지 않음"
 if cmp -s "$WORK/fo/tokens.css" "$WORK/fot2/tokens.css"; then pass "fonts: 받지 않은 편집은 후보를 바꾸지 않는다"; else fail "fonts: 받지 않은 편집은 후보를 바꾸지 않는다"; fi
+# a second chosen family, carried or not, may be put first
+fo_copy "$WORK/fo2"
+python3 - "$WORK/fo2/fonts.json" <<'PY'
+import json, sys
+o = json.load(open(sys.argv[1], encoding="utf-8"))
+o["choices"].append({"family": "Nanum Myeongjo", "kind": "세리프", "weight": "400", "style": "normal", "source": "google"})
+json.dump(o, open(sys.argv[1], "w", encoding="utf-8"), ensure_ascii=False)
+PY
+python3 -c 'import json,sys; o=json.load(open(sys.argv[1], encoding="utf-8")); o["type"]["families"][0]["value"]="\"nanum  myeongjo\", \"Gowun Batang\", serif"; json.dump(o, open(sys.argv[2],"w",encoding="utf-8"), ensure_ascii=False)' "$WORK/fo.json" "$WORK/fo2.edit.json"
+vt takeback "$WORK/fo2/tokens.css" "$WORK/fo2/tokens.md" --json "$WORK/fo2.edit.json" --out "$WORK/fot3" > "$WORK/fo.t"
+check "fonts: 고른 다른 계열을 맨 앞에 둔 편집은 받는다" "$(cat "$WORK/fo.t")" \
+  "바뀜${TAB}font-serif${TAB}Light${TAB}\"Gowun Batang\", serif${TAB}\"nanum  myeongjo\", \"Gowun Batang\", serif"
+if grep -qF -- '--font-serif: "nanum  myeongjo", "Gowun Batang", serif;' "$WORK/fot3/tokens.css"; then pass "fonts: 받은 맨 앞 계열이 후보 tokens.css 에 쓰인다"; else fail "fonts: 받은 맨 앞 계열이 후보 tokens.css 에 쓰인다"; fi
+rc=0; vt build "$WORK/fot3/tokens.css" "$WORK/fot3/tokens.md" >/dev/null || rc=$?
+check "fonts: 맨 앞 계열을 받은 후보의 build 는 0" "$rc" "0"
 vt build "$WORK/cc/tokens.css" "$WORK/cc/tokens.md" > "$WORK/cc.base.json"
 python3 -c 'import json,sys; o=json.load(open(sys.argv[1], encoding="utf-8")); o["type"]["families"][0]["value"]="Georgia, serif"; json.dump(o, open(sys.argv[2],"w",encoding="utf-8"), ensure_ascii=False)' "$WORK/cc.base.json" "$WORK/cc.edit.json"
 vt takeback "$WORK/cc/tokens.css" "$WORK/cc/tokens.md" --json "$WORK/cc.edit.json" --out "$WORK/cco" > "$WORK/cc.t"

@@ -23,8 +23,9 @@
 #   failures     404, timeout, size, a css2 answer with another host or two
 #                URLs, no license text, a source that is not allowed, a path or
 #                a symbolic link out of the repository, no --repo, a fifth font,
-#                a malformed line, a line with no reason — each exit 0 with its
-#                reason
+#                a malformed line, a line that is no list line, a line with no
+#                reason — each exit 0 with its reason; blank lines, headings and
+#                code fences are not recorded
 #   tools        none, broken, no brotli, only the second one working
 #   repo         sibling and parent license files, the name table of a ttf and a
 #                woff, a woff2 with no sibling, a broken name table
@@ -35,7 +36,9 @@
 #   fingerprint  tokens.css stays byte for byte with no font; an author's line
 #                is replaced; unused files are removed
 #   place        the three places, replacing, removing, twice the same bytes
-#   original     the unsubset files, and none for a font that failed
+#   original     the unsubset files, and none for a font that failed, for a
+#                repository font changed after the record, or when the record,
+#                the font files and the fingerprint line do not agree
 #   usage        missing inputs, wrong arguments and a broken fonts.json (2)
 #
 # Usage:
@@ -314,6 +317,27 @@ PY
 : > "$LOG"
 vf original "$T/evil" --out "$T/orig-evil"
 check "original: 기록의 주소도 허용 목록을 지난다" "$(cat "$T/out")$(cat "$LOG")" "원본 받지 못함${TAB}Gowun Batang 400${TAB}허용하지 않은 주소"
+# off <name> — a copy of g1 whose record and fingerprint the caller sets apart; sets D
+off() { D="$T/$1"; cp -R "$T/g1" "$D"; }
+# unmatched <name> — `original` of D takes nothing and says why
+unmatched() {
+  : > "$LOG"
+  vf original "$D" --out "$D-out"
+  check "original: $1" "$RC:$(cat "$T/out")$(cat "$LOG")" "0:원본 받지 못함${TAB}Gowun Batang 400${TAB}글꼴 기록이 tokens.css 의 지문과 맞지 않음"
+  if [[ -e "$D-out" ]]; then fail "original: $1 — --out 이 생겼다"; else pass "original: $1 — --out 을 만들지 않는다"; fi
+}
+cp "$T/routes.keep" "$ROUTES"
+off off1; printf ':root {\n  --a: 1;\n}\n/* cc-fonts sha256=%064d */\n' 0 > "$D/tokens.css"
+unmatched "지문 줄이 다르면 아무것도 받지 않는다"
+off off2; printf ':root {\n  --a: 1;\n}\n' > "$D/tokens.css"
+unmatched "지문 줄이 없으면 아무것도 받지 않는다"
+off off3; printf 'x' >> "$D/$F"
+unmatched "글꼴 파일이 기록과 다르면 아무것도 받지 않는다"
+off off4; rm "$D/$F"
+unmatched "글꼴 파일이 없으면 아무것도 받지 않는다"
+off off5; rm "$D/$L"
+vf original "$D" --out "$D-out"
+check "original: 라이선스 전문의 어긋남은 글꼴마다의 까닭이다" "$RC:$(cat "$T/out")" "0:원본 받지 못함${TAB}Gowun Batang 400${TAB}라이선스 전문 파일이 없거나 기록과 다름"
 
 # --- failures -----------------------------------------------------------------
 : > "$ROUTES"
@@ -364,6 +388,13 @@ one "글꼴이 아닌 레포 파일" '- Foo | 세리프 | 400 | 보통 | 레포:
 one "칸이 모자란 줄" '- Foo | 세리프 | 400' "줄 형식이 틀림"
 one "계열 이름의 따옴표" '- Fo"o | 세리프 | 400 | 보통 | google | 저자 선택: x' "줄 형식이 틀림"
 one "근거가 빈 줄" '- Foo | 세리프 | 400 | 보통 | google | 저자 선택: ' "근거가 없음"
+one "별표 목록" "* ${GB#- }" "줄 형식이 틀림 — 목록 줄이 아님"
+one "들여쓴 목록" "  $GB" "줄 형식이 틀림 — 목록 줄이 아님"
+one "산문 한 줄" '본문은 책처럼 읽히게 골랐다' "줄 형식이 틀림 — 목록 줄이 아님"
+check "failures: 목록이 아닌 줄은 그 문면으로 알리고 고른 글꼴이 아니다" "$(jget "$D" '(o["missing"][0]["family"], o["choices"])')" "('본문은 책처럼 읽히게 골랐다', [])"
+ds fence '```text' "$GB" '```' '   ' '## 표제' '~~~' '~~~'
+vf fetch "$D"
+check "failures: 빈 줄·표제·코드 울타리는 기록하지 않는다" "$RC:$(jget "$D" '(len(o["fonts"]), o["missing"])')" "0:(1, [])"
 one "없음 출처" '- Foo | 세리프 | 400 | 보통 | 없음 | 사람 지정: 사내 글꼴' "허용한 출처에 없음"
 vf choices "$D"
 check "failures: 없음 출처도 고른 글꼴이다" "$(cat "$T/out")" "세리프${TAB}Foo"
@@ -433,6 +464,11 @@ vf original "$T/r4" --out "$T/orig-r" --repo "$R"
 same "original: 레포 글꼴은 레포의 파일이다" "$T/orig-r/foo-400.woff2" "$R/bare/d.woff2"
 vf original "$T/r4" --out "$T/orig-r2"
 check "original: --repo 없는 레포 글꼴" "$(cat "$T/out")" "원본 받지 못함${TAB}Foo 400${TAB}레포 루트 없음"
+mkdir -p "$T/repo-moved/bare"
+printf 'wOF2 replaced' > "$T/repo-moved/bare/d.woff2"
+vf original "$T/r4" --out "$T/orig-r3" --repo "$T/repo-moved"
+check "original: 기록 뒤에 바뀐 레포 글꼴" "$RC:$(cat "$T/out")" "0:원본 받지 못함${TAB}Foo 400${TAB}레포의 파일이 기록한 원본과 다름"
+if [[ -e "$T/orig-r3" ]]; then fail "original: 바뀐 레포 글꼴의 파일이 있다"; else pass "original: 바뀐 레포 글꼴은 아무 파일도 두지 않는다"; fi
 
 # --- from ---------------------------------------------------------------------
 : > "$ROUTES"
@@ -513,6 +549,9 @@ bad "tokens.css 없는 fetch" fetch "$T/u2"
 bad "없는 디렉터리" fetch "$T/none"
 bad "모르는 하위 명령" frob "$G"
 bad "--out 없는 original" original "$G"
+cp -R "$G" "$T/u4"
+rm "$T/u4/tokens.css"
+bad "tokens.css 없는 original" original "$T/u4" --out "$T/u4-out"
 bad "깨진 fonts.json 의 choices" choices "$T/u3"
 bad "깨진 fonts.json 의 css" css "$T/u3"
 bad "없는 화면의 place" place "$T/none.html" "$G"
