@@ -341,8 +341,9 @@
 #       lines — the record's state, run, input match, round, showable candidates
 #       and selection — and, with a run, four more on its `방향-판정` records
 #       (see `cmd_direction`). `--input` is the interview record or the
-#       direction answer file. A malformed record is a line, not an exit code.
-#       Exits 0.
+#       direction answer file; an interview record is not compared with a
+#       selection made in an attended call. A malformed record is a line, not an
+#       exit code. Exits 0.
 #   direction <design doc> --chosen
 #       Print the paths of the chosen candidate's screen and token files, and
 #       of no other candidate. Exit 1 when there is no standing selection.
@@ -2427,8 +2428,41 @@ form_verdict() {
   echo "$form"
 }
 
+# system_owner_verdict — the `system --owner` line for the located sidecar:
+# whether the base's design system belongs to this document. Succeeds only when
+# it does.
+system_owner_verdict() {
+  local sys="$BASE/docs/visual-system/system.md" want norm full owner
+  [ -f "$sys" ] || { echo "이 문서의 디자인 시스템 아님 — system.md 없음"; return 1; }
+  # A person's approval line that names this document makes the design system
+  # this document's whatever its sidecar says; the tokens line is still
+  # compared. A waiting line has no branch of its own and takes the sidecar
+  # judgment below. The generation stage reaches this call over a waiting line
+  # only on a resumed turn that chose to make screens on the unconfirmed
+  # palette; the halt an exit 1 gives it there carries that earlier answer
+  # forward, so the next turn does not ask the first question again.
+  if [ "$(confirm_state "$sys")" = "사람 승인 — 문서 ${DOC_KEY}" ]; then
+    system_tokens_match \
+      || { echo "이 문서의 디자인 시스템 아님 — tokens.css sha256 줄이 실제 tokens.css 와 다르다"; return 1; }
+    echo "이 문서의 디자인 시스템 — 사람 확인"
+    return 0
+  fi
+  [ -f "$SIDECAR" ] || { echo "이 문서의 디자인 시스템 아님 — 사이드카 없음"; return 1; }
+  owner=$(sidecar_owner)
+  [ -n "$owner" ] || { echo "이 문서의 디자인 시스템 아님 — 사이드카 머리가 cc-visual v1 이 아니다"; return 1; }
+  [ "$owner" = "$DOC_KEY" ] || { echo "이 문서의 디자인 시스템 아님 — 사이드카의 owner-doc 이 이 문서가 아니다"; return 1; }
+  want=$(sidecar_field '디자인 시스템 sha256')
+  norm=$(system_norm_sha "$sys")
+  full=$(sha256_of "$sys")
+  [ "$want" = "$norm" ] || [ "$want" = "$full" ] \
+    || { echo "이 문서의 디자인 시스템 아님 — 디자인 시스템 다이제스트가 다르다"; return 1; }
+  system_tokens_match \
+    || { echo "이 문서의 디자인 시스템 아님 — tokens.css sha256 줄이 실제 tokens.css 와 다르다"; return 1; }
+  echo "이 문서의 디자인 시스템"
+}
+
 cmd_system() {
-  local doc='' owner_mode=0 form_mode=0 why sys want norm full owner
+  local doc='' owner_mode=0 form_mode=0 why sys
   while [ $# -gt 0 ]; do
     case "$1" in
       --owner) owner_mode=1; shift ;;
@@ -2445,37 +2479,12 @@ cmd_system() {
   fi
   locate_sidecar "$doc" >/dev/null
   if [ "$form_mode" = 1 ]; then form_verdict; return 0; fi
+  if [ "$owner_mode" = 1 ]; then
+    system_owner_verdict || exit 1
+    return 0
+  fi
   sys="$BASE/docs/visual-system/system.md"
-  if [ "$owner_mode" = 0 ]; then
-    if [ -f "$sys" ]; then system_norm_sha "$sys"; else echo '(없음)'; fi
-    return 0
-  fi
-  [ -f "$sys" ] || { echo "이 문서의 디자인 시스템 아님 — system.md 없음"; exit 1; }
-  # A person's approval line that names this document makes the design system
-  # this document's whatever its sidecar says; the tokens line is still
-  # compared. A waiting line has no branch of its own and takes the sidecar
-  # judgment below. The generation stage reaches this call over a waiting line
-  # only on a resumed turn that chose to make screens on the unconfirmed
-  # palette; the halt an exit 1 gives it there carries that earlier answer
-  # forward, so the next turn does not ask the first question again.
-  if [ "$(confirm_state "$sys")" = "사람 승인 — 문서 ${DOC_KEY}" ]; then
-    system_tokens_match \
-      || { echo "이 문서의 디자인 시스템 아님 — tokens.css sha256 줄이 실제 tokens.css 와 다르다"; exit 1; }
-    echo "이 문서의 디자인 시스템 — 사람 확인"
-    return 0
-  fi
-  [ -f "$SIDECAR" ] || { echo "이 문서의 디자인 시스템 아님 — 사이드카 없음"; exit 1; }
-  owner=$(sidecar_owner)
-  [ -n "$owner" ] || { echo "이 문서의 디자인 시스템 아님 — 사이드카 머리가 cc-visual v1 이 아니다"; exit 1; }
-  [ "$owner" = "$DOC_KEY" ] || { echo "이 문서의 디자인 시스템 아님 — 사이드카의 owner-doc 이 이 문서가 아니다"; exit 1; }
-  want=$(sidecar_field '디자인 시스템 sha256')
-  norm=$(system_norm_sha "$sys")
-  full=$(sha256_of "$sys")
-  [ "$want" = "$norm" ] || [ "$want" = "$full" ] \
-    || { echo "이 문서의 디자인 시스템 아님 — 디자인 시스템 다이제스트가 다르다"; exit 1; }
-  system_tokens_match \
-    || { echo "이 문서의 디자인 시스템 아님 — tokens.css sha256 줄이 실제 tokens.css 와 다르다"; exit 1; }
-  echo "이 문서의 디자인 시스템"
+  if [ -f "$sys" ]; then system_norm_sha "$sys"; else echo '(없음)'; fi
 }
 
 cmd_confirm() {
@@ -3101,25 +3110,39 @@ direction_shown() {
   { grep -vxF -f "$WORK/replaced" "$WORK/stand" || true; } | join_lines
 }
 
-# direction_input_text <interview record> — the seven requirement lines of its
-# `## 시각 방향` section above the first `### `, in the record's order, each
-# ended by a newline.
+# direction_input_text <interview record> — the requirement text of its
+# `## 시각 방향` section in the record's order, each line ended by a newline:
+# the eight requirement lines above the first `### `, and for `### 의도한 표현`
+# and `### 레퍼런스` the heading line and the lines inside the first fence after
+# it. A line or block the record lacks is left out. A heading inside a fence is
+# not a heading.
 direction_input_text() {
   LC_ALL=C awk '
-    BEGIN { n = split("브랜드|톤|레퍼런스|대상 화면|플랫폼·뷰포트|테마|문구 언어", K, "|") }
+    BEGIN { n = split("브랜드|톤|특징|레퍼런스|대상 화면|플랫폼·뷰포트|테마|문구 언어", K, "|") }
+    /^```/ {
+      if (fence) { fence = 0; if (grab) { grab = 0; want = 0 } }
+      else { fence = 1; grab = want }
+      next
+    }
+    fence { if (grab) print; next }
     $0 == "## 시각 방향" { on = 1; next }
-    on && /^###? / { exit }
-    on { for (i = 1; i <= n; i++) if (index($0, "**" K[i] "**:") == 1) { print; break } }
+    /^## / { if (on) exit; next }
+    !on { next }
+    /^### / { sub_seen = 1; want = ($0 == "### 의도한 표현" || $0 == "### 레퍼런스"); if (want) print; next }
+    !sub_seen { for (i = 1; i <= n; i++) if (index($0, "**" K[i] "**:") == 1) { print; break } }
   ' "$1"
 }
 
-# direction_input_state <record> <input> — `일치` or `다름`. The document's
-# direction answer file is compared whole; an interview record by its seven
-# requirement lines and, apart from them, by its design system value: a record
-# made for an existing system does not fit a new one, and a record made for a
-# new one fits an existing system only when that system is the one its own
-# selection made — a person approved it for this document, or its `tokens.css`
-# is the selected candidate's.
+# direction_input_state <record> <input> — `일치`, `다름` or `안 봄`. The
+# document's direction answer file is compared whole. An interview record is not
+# compared with a selection made in an attended call, whose input is a text of
+# another shape. Otherwise it is compared by its requirement text and, apart
+# from it, by its design system value, where `신규` counts as `기존` when the
+# `system --owner` judgment gives the base's design system to this document: a
+# record made for an existing system does not fit a new one, and a record made
+# for a new one fits an existing system only when that system is the one its
+# own selection made — a person approved it for this document, or its
+# `tokens.css` is the selected candidate's.
 direction_input_state() {
   local want now ds
   want=$(SIDECAR="$1" sidecar_field '입력 sha256')
@@ -3127,6 +3150,7 @@ direction_input_state() {
     if [ "$(sha256_of "$2")" = "$want" ]; then echo 일치; else echo 다름; fi
     return 0
   fi
+  [ "$SEL_RUN" != 대화형 ] || { echo '안 봄'; return 0; }
   now=$(direction_input_text "$2" | sha256_stdin)
   [ "$now" = "$want" ] || { echo 다름; return 0; }
   ds=$(LC_ALL=C awk '
@@ -3136,7 +3160,7 @@ direction_input_state() {
   ' "$2")
   case "$ds" in
     *기존) ds=기존 ;;
-    *신규) ds=신규 ;;
+    *신규) if system_owner_verdict >/dev/null; then ds=기존; else ds=신규; fi ;;
     *) echo 다름; return 0 ;;
   esac
   if [ "$ds" != "$DIR_DS" ]; then
@@ -3167,17 +3191,22 @@ carried_record() {
 
 # direction_run_lines <run dir> <ledger> — the four lines of this run's
 # `방향-판정` records. The counts are the records whose person's last answer is
-# that label, less those another such record names with `입력 없음=<file name>`.
+# that label, less those another such record names with `입력 없음=<file name>`
+# or `후보 생성 실패=<file name>`. A record named with `고치기로 셈=<file name>`
+# whose answer is `후보 <id>` is a revision too, unless it is left out. A copy
+# from an earlier run names that run's files, so the names in it are not read.
 direction_run_lines() {
   local halt="$1/halt" rows="$WORK/rows" rec ans='' f fix=0 fresh=0
   run_answer_rows "$2" "$(basename "$1")" > "$rows"
   rec=$(latest_record "$halt" '방향-판정')
   [ -n "$rec" ] || rec=$(carried_record "$halt" '방향-판정' "$rows")
   [ -z "$rec" ] || ans=$(person_answer "$rows" "$rec")
-  : > "$WORK/skip"
+  : > "$WORK/skip"; : > "$WORK/revise"
   for f in "$halt"/S2P#*.md; do
+    case "${f##*/}" in S2P#chained-*) continue ;; esac
     halt_step_has_prefix "$f" '방향-판정' || continue
-    { grep -oE '입력 없음=[A-Za-z0-9._#-]+\.md' "$f" || true; } | sed 's/^입력 없음=//' >> "$WORK/skip"
+    { grep -oE '(입력 없음|후보 생성 실패)=[A-Za-z0-9._#-]+\.md' "$f" || true; } | sed 's/^[^=]*=//' >> "$WORK/skip"
+    { grep -oE '고치기로 셈=[A-Za-z0-9._#-]+\.md' "$f" || true; } | sed 's/^[^=]*=//' >> "$WORK/revise"
   done
   for f in "$halt"/S2P#*.md; do
     halt_step_has_prefix "$f" '방향-판정' || continue
@@ -3185,6 +3214,7 @@ direction_run_lines() {
     case "$(person_answer "$rows" "$f")" in
       '고치거나 섞기') fix=$((fix + 1)) ;;
       '새 후보') fresh=$((fresh + 1)) ;;
+      '후보 '*) ! grep -qxF -- "${f##*/}" "$WORK/revise" || fix=$((fix + 1)) ;;
     esac
   done
   rec=${rec##*/}
@@ -3212,7 +3242,8 @@ direction_run_lines() {
 #   방향-판정 사람 답 <option>|없음
 #   고치기 횟수 <n>
 #   새 후보 횟수 <n>
-# `입력` is `안 봄` without --input, without a record and for a malformed one.
+# `입력` is `안 봄` without --input, without a record, for a malformed one, and
+# for an interview record given beside a selection made in an attended call.
 # Exits 0 whatever the state; 2 on a usage error or an unreadable file.
 # `--chosen` prints the paths of the chosen candidate's screen and token files
 # and nothing else; without a standing selection it exits 1.

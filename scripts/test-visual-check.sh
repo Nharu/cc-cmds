@@ -137,13 +137,17 @@
 #              성격 left out for an existing design system) and a selection
 #              line or file that does not stand are 형식 오류; only standing
 #              files of the current round are listed, a candidate taken from
-#              the canvas in place of its base; --input compares the seven
-#              requirement lines or the whole answer file, and the design
-#              system apart; the run lines read the latest or carried record
-#              and count without the records named by 입력 없음; --chosen
-#              prints the chosen files only (1 without one); usage errors are
-#              2; the other subcommands print the same beside the candidates
-#              and with a `**방향**` line in the sidecar
+#              the canvas in place of its base; --input compares the eight
+#              requirement lines with the 의도한 표현 and 레퍼런스 blocks, or
+#              the whole answer file, and the design system apart (신규 counts
+#              as 기존 when the design system is this document's), and does
+#              not compare an interview record with an attended selection; the
+#              run lines read the latest or carried record and count without
+#              the records named by 입력 없음 or 후보 생성 실패 and with the
+#              selections named by 고치기로 셈; --chosen prints the chosen
+#              files only (1 without one); usage errors are 2; the other
+#              subcommands print the same beside the candidates and with a
+#              `**방향**` line in the sidecar
 #   scan assets an expanded asset region equal to its asset file's render
 #              drops the token-color inside it and keeps external-ref and the
 #              findings outside it; a region with other bytes, a start line
@@ -2514,6 +2518,14 @@ dir_state_case "기존 디자인 시스템에서는 색 성격을 세지 않는�
 dir_reset; DV_BLOCKS="${DV_BLOCKS}
 $(dv_block 1-D 두단 촘촘 금액 파랑 '후보 1-A')"
 dir_state_case "고친 후보는 바탕과 같은 축이어도 된다" "대기"
+dv_looks() { # <line>... — put the lines under every 색 성격 line of the blocks
+  DV_BLOCKS=$(printf '%s\n' "$DV_BLOCKS" | DV_LOOKS=$(printf '%s\n' "$@") awk '{ print } /^\*\*색 성격\*\*:/ { print ENVIRON["DV_LOOKS"] }')
+}
+dir_reset; dv_looks '**특징**: 번호표처럼 순서가 보인다 — 저자 제안' '**의도 표현**: pill-button — 번호표의 둥근 형태 — 사람' '**의도 표현**: own-look — 순서를 잇는다 — 저자 제안'
+dir_state_case "특징과 의도 표현 줄이 있어도 형식이 선다" "대기"
+[ "$(dir_line 5)" = "후보 1-A, 1-B, 1-C" ] && pass "direction: 두 줄이 있어도 뒤 필드를 그대로 읽는다" || fail "direction 두 줄 뒤 필드 = $(dir_line 5)"
+dir_reset; dv_looks '**특징**:' '**의도 표현**: 꼴이 틀린 줄'
+dir_state_case "특징과 의도 표현 줄의 꼴은 형식 오류가 아니다" "대기"
 dir_reset; DV_BLOCKS=$(dv_block 1-a 두단 촘촘 금액 파랑)
 dir_state_case "후보 id 꼴이 틀리면 형식 오류" "형식 오류 — 후보 id 가 <회차>-<글자> 꼴이 아니다: 1-a"
 dir_reset; DV_BLOCKS="${DV_BLOCKS}
@@ -2559,28 +2571,50 @@ write_dir
 
 # --- direction --input ----------------------------------------------------------
 DV_REC="$T/dv.interview.md"
+# The 특징 value and the bodies of three sub-blocks; an empty value leaves the
+# line or the block out. The 자리 body stands between the two compared blocks
+# and holds a heading inside its fence.
+dv_req_reset() {
+  DV_FEAT='번호표처럼 순서가 보인다'; DV_LOOK='- pill-button — 번호표의 둥근 형태'
+  DV_REFS='- 1 | 이미지 없음 | - | sha256=- | 동네 은행의 번호표'; DV_SEAT='## 펜스 안의 줄'
+}
+dv_sub() { [ -z "$2" ] || { echo; echo "### $1"; echo; echo '```'; printf '%s\n' "$2"; echo '```'; }; }
 dv_record() { # <design system> <brand> <model value> <ban>
   {
     echo '## 요구'; echo '**브랜드**: 다른 절의 줄'
     echo '## 시각 방향'
-    echo "**브랜드**: $2"; echo '**톤**: 차분함'; echo '**레퍼런스**: 없음'
+    echo "**브랜드**: $2"; echo '**톤**: 차분함'
+    [ -z "$DV_FEAT" ] || echo "**특징**: $DV_FEAT"
+    echo '**레퍼런스**: 없음'
     echo "**디자인 시스템**: $1"; echo '**대상 화면**: home, list'
     echo '**플랫폼·뷰포트**: 웹 1440'; echo '**테마**: 라이트'; echo '**문구 언어**: 한국어'
     echo '**Recraft 상한**: 0장'
+    dv_sub '의도한 표현' "$DV_LOOK"; dv_sub 'Recraft 자리' "$DV_SEAT"; dv_sub '레퍼런스' "$DV_REFS"
     echo; echo '### 모델값'; echo '```'; echo "ds-generate = $3 | 기본값"; echo '```'
     echo; echo '### 금지 목록'; echo '```'; echo "$4"; echo '```'
     echo '## 끝'; echo '**톤**: 다른 절의 줄'
   } > "$DV_REC"
 }
-DV_SEVEN=$(printf '%s\n' '**브랜드**: 나루' '**톤**: 차분함' '**레퍼런스**: 없음' '**대상 화면**: home, list' '**플랫폼·뷰포트**: 웹 1440' '**테마**: 라이트' '**문구 언어**: 한국어' | shasum -a 256 | awk '{print $1}')
+DV_REQ=$(printf '%s\n' '**브랜드**: 나루' '**톤**: 차분함' '**특징**: 번호표처럼 순서가 보인다' '**레퍼런스**: 없음' '**대상 화면**: home, list' '**플랫폼·뷰포트**: 웹 1440' '**테마**: 라이트' '**문구 언어**: 한국어' \
+  '### 의도한 표현' '- pill-button — 번호표의 둥근 형태' '### 레퍼런스' '- 1 | 이미지 없음 | - | sha256=- | 동네 은행의 번호표' | shasum -a 256 | awk '{print $1}')
+DV_OLD_REQ=$(printf '%s\n' '**브랜드**: 나루' '**톤**: 차분함' '**레퍼런스**: 없음' '**대상 화면**: home, list' '**플랫폼·뷰포트**: 웹 1440' '**테마**: 라이트' '**문구 언어**: 한국어' | shasum -a 256 | awk '{print $1}')
 input_case() { # <name> <expected>
   local got; got=$(dir_line 3 --input "$DV_REC")
   [ "$got" = "입력 $2" ] && pass "direction --input: $1" || fail "direction --input $1 = ${got}"
 }
-dir_reset; DV_IN=$DV_SEVEN; write_dir
-dv_record 신규 나루 fable '# 씨앗'; input_case "일곱 줄이 같으면 일치" 일치
+# Without system.md no design system is this document's.
+rm -f "$RSYS"
+dv_req_reset; dir_reset; DV_IN=$DV_REQ; write_dir
+dv_record 신규 나루 fable '# 씨앗'; input_case "여덟 줄과 두 블록이 같으면 일치" 일치
 dv_record 신규 나루 opus 'cream | 판단 | 크림 | -'; input_case "모델값과 금지 목록만 바뀌면 일치" 일치
 dv_record 신규 다루 fable '# 씨앗'; input_case "브랜드가 바뀌면 다름" 다름
+DV_FEAT='큰 숫자가 앞선다'; dv_record 신규 나루 fable '# 씨앗'; input_case "특징이 바뀌면 다름" 다름
+dv_req_reset; DV_LOOK='없음'; dv_record 신규 나루 fable '# 씨앗'; input_case "의도한 표현 블록이 바뀌면 다름" 다름
+dv_req_reset; DV_REFS='없음'; dv_record 신규 나루 fable '# 씨앗'; input_case "레퍼런스 블록이 바뀌면 다름" 다름
+dv_req_reset; DV_SEAT='- home · 아이콘 · 번호표'; dv_record 신규 나루 fable '# 씨앗'; input_case "다른 하위 블록만 바뀌면 일치" 일치
+DV_FEAT=''; DV_LOOK=''; DV_REFS=''; DV_IN=$DV_OLD_REQ; write_dir
+dv_record 신규 나루 fable '# 씨앗'; input_case "없는 줄과 블록은 건너뛴다" 일치
+dv_req_reset; DV_IN=$DV_REQ; write_dir
 write_system
 dv_record '레포 기존' 나루 fable '# 씨앗'; input_case "신규 후보에 기존 기록이고 선택이 없으면 다름" 다름
 DV_STATE=선택됨; DV_SEL=$(dv_select 1-A); write_dir
@@ -2591,9 +2625,32 @@ write_system
 cp "$RTOK" "$T/tokens.save"; cp "$DV/docs-reuse.1-A.tokens.css" "$RTOK"
 input_case "지금 tokens.css 가 고른 후보의 것이면 일치" 일치
 mv "$T/tokens.save" "$RTOK"
-dir_reset; DV_IN=$DV_SEVEN; DV_DS=기존; write_dir
-input_case "기존 후보에 기존 기록이면 일치" 일치
-dv_record 신규 나루 fable '# 씨앗'; input_case "기존 후보에 신규 기록이면 다름" 다름
+# An interview record that says 신규 over a design system `system --owner` gives
+# to this document is compared as 기존.
+dv_record 신규 나루 fable '# 씨앗'; rm -f "$RSC"
+input_case "신규 후보의 선택에 신규 기록이고 이 문서의 디자인 시스템이 없으면 일치" 일치
+write_system; write_reuse '검토 통과'
+input_case "신규 기록이어도 이 문서의 디자인 시스템이 고른 것이 아니면 다름" 다름
+write_system "conf=${OKL}"; input_case "신규 기록이고 이 문서의 사람 승인이면 일치" 일치
+cp "$RTOK" "$T/tokens.save"; cp "$DV/docs-reuse.1-A.tokens.css" "$RTOK"
+write_system; write_reuse '검토 통과'
+input_case "신규 기록이고 이 문서의 tokens.css 가 고른 후보의 것이면 일치" 일치
+mv "$T/tokens.save" "$RTOK"; write_system
+dir_reset; DV_IN=$DV_REQ; DV_DS=기존; write_dir
+dv_record '레포 기존' 나루 fable '# 씨앗'; input_case "기존 후보에 기존 기록이면 일치" 일치
+rm -f "$RSC"
+dv_record 신규 나루 fable '# 씨앗'; input_case "이 문서의 디자인 시스템이 아니면 기존 후보에 신규 기록은 다름" 다름
+write_reuse '검토 통과'
+input_case "이 문서의 디자인 시스템이면 기존 후보에 신규 기록도 일치" 일치
+# A selection made in an attended call has an input of another shape.
+dir_reset; DV_IN=$DV_REQ; DV_RUN=대화형; DV_STATE=선택됨; DV_SEL=$(dv_select 1-A 대화형 대화형); write_dir
+input_case "대화형에서 고른 선택은 인터뷰 기록과 견주지 않는다" '안 봄'
+dv_record 신규 다루 fable '# 씨앗'; input_case "대화형 선택은 기록이 달라도 안 봄" '안 봄'
+printf '차분하게\n\n**대상 화면**: home, list\n' > "$DV/docs-reuse.input.md"
+DV_IN=$(sha_of "$DV/docs-reuse.input.md"); write_dir
+[ "$(dir_line 3 --input "$DV/docs-reuse.input.md")" = "입력 일치" ] && pass "direction --input: 대화형 선택도 방향 답 파일과는 견준다" || fail "direction 대화형 선택의 답 파일 = $(dir_line 3 --input "$DV/docs-reuse.input.md")"
+echo '더' >> "$DV/docs-reuse.input.md"
+[ "$(dir_line 3 --input "$DV/docs-reuse.input.md")" = "입력 다름" ] && pass "direction --input: 대화형 선택의 답 파일이 바뀌면 다름" || fail "direction 대화형 선택의 답 파일 변경"
 dir_reset; printf '차분하게\n\n**대상 화면**: home, list\n' > "$DV/docs-reuse.input.md"
 DV_IN=$(sha_of "$DV/docs-reuse.input.md"); DV_RUN=대화형; write_dir
 [ "$(dir_line 3 --input "$DV/docs-reuse.input.md")" = "입력 일치" ] && pass "direction --input: 방향 답 파일은 전체로 견준다" || fail "direction 답 파일 = $(dir_line 3 --input "$DV/docs-reuse.input.md")"
@@ -2629,6 +2686,39 @@ dv_halt 10 '방향-판정 — 제시'; dv_answer 10 좌석 '새 후보'
 방향-판정 사람 답 없음
 고치기 횟수 2
 새 후보 횟수 1" ] && pass "direction: 번호가 가장 큰 기록, 마지막 사람 답, 입력 없음을 뺀 두 횟수" || fail "direction 런 = $(dir_run)"
+count_case() { # <name> <고치기> <새 후보>
+  local got; got=$(dir_run | sed -n 3,4p)
+  [ "$got" = "고치기 횟수 $2
+새 후보 횟수 $3" ] && pass "direction 횟수: $1" || fail "direction 횟수 $1 = ${got}"
+}
+count_reset() { rm -f "$DV_RUND"/halt/*; : > "$DV_LED"; }
+count_reset
+dv_halt 1 '방향-판정 — 제시'; dv_answer 1 사람 '고치거나 섞기'
+dv_halt 2 '방향-판정 — 다시 묻기' '- 후보 생성 실패=S2P#1.md'; dv_answer 2 사람 '새 후보'
+count_case "만들지 못한 고치기는 뺀다" 0 1
+dv_halt 3 '방향-판정 — 다시 묻기' '- 후보 생성 실패=S2P#2.md'
+count_case "만들지 못한 새 후보도 뺀다" 0 0
+count_reset
+dv_halt 1 '방향-판정 — 제시'; dv_answer 1 사람 '후보 1-A'; dv_halt 2 '방향-판정 — 제시'
+count_case "고칠 점이 없는 선택은 세지 않는다" 0 0
+dv_halt 2 '방향-판정 — 제시' '- 고치기로 셈=S2P#1.md'
+count_case "고칠 점이 붙은 선택은 고치기로 센다" 1 0
+dv_halt 3 '방향-판정 — 다시 묻기' '- 후보 생성 실패=S2P#1.md'
+count_case "고치기로 셈과 후보 생성 실패가 겹치면 세지 않는다" 0 0
+dv_halt 3 '방향-판정 — 다시 묻기' '- 입력 없음=S2P#1.md'
+count_case "고치기로 셈과 입력 없음이 겹치면 세지 않는다" 0 0
+count_reset
+dv_halt 1 '방향-판정 — 제시'; dv_answer 1 사람 '거부'
+dv_halt 2 '방향-판정 — 제시' '- 고치기로 셈=S2P#1.md'; dv_answer 2 사람 '고치거나 섞기'
+dv_halt 3 '방향-판정 — 제시' '- 고치기로 셈=S2P#2.md'
+count_case "고치기로 셈은 후보 선택에만 더하고 고치기를 두 번 세지 않는다" 1 0
+count_reset
+dv_halt 1 '방향-판정 — 제시'; dv_answer 1 사람 '고치거나 섞기'
+dv_halt 2 '방향-판정 — 제시'; dv_answer 2 사람 '새 후보'
+dv_halt 3 '방향-판정 — 제시'; dv_answer 3 사람 '후보 1-A'
+dv_halt chained-20261101-aaaaaaaa '방향-판정 — 제시' '- 입력 없음=S2P#1.md / 후보 생성 실패=S2P#2.md / 고치기로 셈=S2P#3.md'
+dv_answer chained-20261101-aaaaaaaa 사람 '고치거나 섞기'
+count_case "넘어온 사본 안의 이름은 이 런의 기록으로 읽지 않는다" 2 1
 
 # --- direction usage, and the other subcommands beside the candidates -----------
 dir_usage() { # <name> <args…>

@@ -2728,6 +2728,15 @@ done <<'EOF'
 방향 후보|visual/SKILL.md|an earlier call already moved the tokens; copy nothing and go on with it.
 방향 후보|visual/SKILL.md|so read its `system.md` again as Step 1.3 does, right before the copy, and go by what stands there now
 방향 후보|visual/SKILL.md|Any other usable one → overwrite nothing in `docs/visual-system/`.
+방향 후보|visual/references/contract.md|그 후보에 걸리는 `**특징**`·`**의도 표현**` 줄(`sidecar.md` §7), 씨앗 파일을 더한 금지 목록과 `system.md` 의 `**금지 해제**` 줄
+방향 후보|visual/references/contract.md|`--lifts` 는 그 후보의 `**의도 표현**` 줄과 지금 `system.md` 의 `**금지 해제**` 줄만 담은 트리 밖 임시 파일이다.
+방향 후보|visual/references/contract.md|선택으로 쓰지 않고 그 후보를 바탕으로 한 고치기로 다루며 고치기 횟수에 넣는다.
+방향 후보|visual/references/contract.md|저자가 봉투를 돌려주지 않거나 부모가 거절할 봉투만 돌려주면 같은 입력으로 새 저자를 한 번 더 띄운다.
+방향 후보|visual/SKILL.md|a text that says what to change makes the answer `고치거나 섞기` with that candidate as the base, and it counts toward the three
+방향 후보|visual/SKILL.md|Set the record to `대기` only when `direction` prints all of the round's first three on its `후보` line
+방향 후보|visual/SKILL.md|with the chosen candidate's `**특징**` and `**의도 표현**` lines moved into it byte for byte
+방향 후보|visual/SKILL.md|a sidecar standing does not keep it from opening
+방향 후보|visual/SKILL.md|No candidates are opened here unless the person answers `방향을 바꿔 다시 생성` after the third failed round
 EOF
 # The implementation builds a line the approval kept as the document has it
 # and stops for nothing: no instruction to write the kept-drift stop may come
