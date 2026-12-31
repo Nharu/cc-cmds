@@ -69,7 +69,9 @@
 # a person sent to Claude. So in a `visual-publish-unattended` record whose step
 # is `시각-판정` or `디자인-시스템-판정` (a ` — …` suffix included), the
 # description of `수정 요청`, `화면별 판정` and `디자인 시스템 다시 열기` ends
-# with HQ_COMMENT_NOTE, joined as the park consequence is and put before it. A
+# with HQ_COMMENT_NOTE, joined as the park consequence is and put before it. In
+# one whose step is `방향-판정` every label but `거부` has the comments read, so
+# `후보 <id>`, `고치거나 섞기` and `새 후보` end with it. A
 # description that already says so gets nothing.
 #
 # THE PARK CONSEQUENCE. A stage's record waiting for a person may have a
@@ -289,6 +291,7 @@ hq_fallback() {
       case "$step" in
         '시각-판정'|'시각-판정 — '*) printf '%s' '캔버스의 화면을 구현 기준으로 승인할지 판정합니다'; return ;;
         '디자인-시스템-판정'|'디자인-시스템-판정 — '*) printf '%s' '디자인 시스템(팔레트와 토큰)을 승인할지 판정합니다'; return ;;
+        '방향-판정'|'방향-판정 — '*) printf '%s' '화면을 만들 방향 후보를 고를지 판정합니다'; return ;;
         '발행-실패'|'발행-실패 — '*) printf '%s' '실패한 발행을 다시 할지 판정합니다'; return ;;
         '금지-후보'|'금지-후보 — '*) printf '금지 후보 %s 를 금지 목록에 넣을지 판정합니다' "${3:-미기재}"; return ;;
       esac ;;
@@ -421,6 +424,8 @@ hq_comment_desc() {
     case "$2" in
       '시각-판정'|'시각-판정 — '*|'디자인-시스템-판정'|'디자인-시스템-판정 — '*)
         case "$3" in '수정 요청'|'화면별 판정'|'디자인 시스템 다시 열기') yes=1 ;; esac ;;
+      '방향-판정'|'방향-판정 — '*)
+        case "$3" in '후보 '*|'고치거나 섞기'|'새 후보') yes=1 ;; esac ;;
     esac
   fi
   case "$4" in *"$HQ_COMMENT_HEAD"*) yes=0 ;; esac

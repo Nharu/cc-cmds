@@ -5717,6 +5717,87 @@ check "열다섯 호출부 전부가 압축 창·레인·기록자=드라이버 
 check "기록자=드라이버 리터럴 수가 호출부 수와 같다" \
   "$(grep '"기록자=드라이버"' "$DRIVER" | grep -vc '"지문=' || true)" "15"
 
+# --- 21e 방향 후보에서 끝난 시각 단계 ------------------------------------------
+# 후보 기록은 진짜 `visual-check.sh direction` 이 읽는다. 종단 문구만으로는 산출이 아니고,
+# 이 런이 만든 후보 셋 이상이 사람의 선택을 기다려야 산출이다.
+VD21="$WORK/vdir"; VD21_ID=20261105-dddddddd
+mkdir -p "$VD21/base/docs/visual-direction" "$VD21/$VD21_ID/halt"
+git -c init.defaultBranch=master init -q "$VD21/base"
+printf '# 픽스처 설계\n' > "$VD21/base/docs/vd.md"
+printf '방향 후보를 사람 선택으로 넘겼습니다.\n' > "$VD21/dir.txt"
+printf '시각 디자인을 검토 통과로 확정했습니다.\n' > "$VD21/scr.txt"
+vd21_block() {  # vd21_block <id> <구성> <밀도> <위계> <색 성격>
+  local p="$VD21/base/docs/visual-direction/docs-vd.$1"
+  printf '<p>%s</p>\n' "$1" > "$p.html"
+  printf '\n### 후보 %s\n**구성**: %s\n**밀도**: %s\n**위계**: %s\n**색 성격**: %s\n**바탕**: 없음\n**화면 sha256**: %s\n**tokens.css sha256**: 없음\n**tokens.md sha256**: 없음\n' \
+    "$1" "$2" "$3" "$4" "$5" "$(shasum -a 256 "$p.html" | awk '{print $1}')"
+}
+vd21_dir() {  # vd21_dir <상태> <런> <후보 수> — 후보 기록
+  {
+    printf '<!-- cc-visual-direction v1; writer=visual; reader=visual; owner-doc=docs/vd.md; NOT a design doc -->\n'
+    printf '**상태**: %s\n**런**: %s\n**입력 디자인 시스템**: 신규\n**대표 화면**: home — 이유\n' "$1" "$2"
+    vd21_block 1-A 두단 촘촘 금액 파랑
+    vd21_block 1-B 한단 느슨 사진 초록
+    [ "$3" -lt 3 ] || vd21_block 1-C 단계 한묶음 제목 노랑
+  } > "$VD21/base/docs/visual-direction/docs-vd.md"
+}
+vd21() {  # vd21 <조각> — 픽스처 런의 값으로 드라이버 함수를 부른다
+  ( RUN_DIR="$VD21/$VD21_ID"; LEDGER="$VD21/ledger.md"; RUN_ID="$VD21_ID"; DOC="$VD21/base/docs/vd.md"; DOC_KEY=docs/vd.md
+    LEDGER_SCOPE='파일'
+    set +e
+    eval "$1" ) 2>/dev/null
+}
+: > "$VD21/ledger.md"
+vd21_done='visual_generate_artifact_complete "$VD21/dir.txt"; printf "%s" "$?"'
+vd21_row='visual_row_pieces visual "$VD21/dir.txt" "종료 코드=0" "종단 부류=정상 완료"; printf "%s;" "${VISUAL_ROW_PIECES[@]}"'
+vd21_dir 대기 "$VD21_ID" 3
+check "방향 후보 셋이 기다리면 방향 후보 종단은 시각 단계의 산출이다" "$(vd21 "$vd21_done")" "0"
+check "방향 후보 종단의 행은 종단 부류 앞에 시각 종단=방향 후보 를 싣는다" \
+  "$(vd21 "$vd21_row")" "종료 코드=0;시각 종단=방향 후보;종단 부류=정상 완료;"
+check "방향 후보 종단 문구가 없으면 시각 단계의 산출이 아니다" \
+  "$(vd21 'visual_generate_artifact_complete "$VD21/scr.txt"; printf "%s" "$?"')" "1"
+vd21_dir 대기 "$VD21_ID" 2
+check "방향 후보가 둘이면 시각 단계의 산출이 아니다" "$(vd21 "$vd21_done")" "1"
+check "방향 후보가 둘이면 행은 시각 종단=화면 이다" \
+  "$(vd21 "$vd21_row")" "종료 코드=0;시각 종단=화면;종단 부류=정상 완료;"
+vd21_dir 대기 20261105-eeeeeeee 3
+check "다른 런의 방향 후보는 시각 단계의 산출이 아니다" "$(vd21 "$vd21_done")" "1"
+vd21_dir '만드는 중' "$VD21_ID" 3
+check "기다리지 않는 방향 후보는 시각 단계의 산출이 아니다" "$(vd21 "$vd21_done")" "1"
+check "시각 종단 필드가 없는 행은 화면 으로 읽힌다" \
+  "$(vd21 'visual_row_end "- \`stage-result\` | 스테이지=S2V | 종단 부류=정상 완료"')" "화면"
+
+# 라우팅이 꺼진 런의 시각 단계는 방향 후보에서 끝나면 아침 보고에 한 줄만 남긴다. 화면이 없으니
+# 완료 문장은 쓰지 않고, 이미 끝난 단계는 다시 파견하지 않는다.
+vd21_arm() {  # vd21_arm — 파견과 원장 쓰기를 대신한 채 시각 단계를 부르고 보고·파견·반환값을 낸다
+  vd21 '
+    manifest_has_visual_step() { return 0; }
+    home_alias() { printf home; }; alias_root() { printf "%s" "$VD21/base"; }
+    dispatch_stage() { printf "파견 %s\n" "$1"; printf 0 > "$RUN_DIR/S2V.rc"; }
+    stage_log_path() { printf "%s" "$VD21/dir.txt"; }
+    classify_termination() { printf "정상 완료"; }
+    for f in stage_account_of stage_org_moves_of stage_reattach_org_of stage_reattach_ctx_of stage_run_end_fields \
+             stage_attempt_pinned stage_session_id stage_parent_id stage_window_of stage_lane_of stage_effort_rec_of \
+             stage_served_model_of row_signature absorb_stage_judgment visual_overwrite_report; do
+      eval "$f() { :; }"
+    done
+    ledger_row() { shift; printf "행 %s\n" "$(printf "%s\n" "$@" | grep "^시각 종단=")"; }
+    report_append() { printf "보고 %s|%s\n" "$1" "$2"; }
+    spawn_lineage_release() { printf "해제 %s\n" "$1"; }
+    log() { :; }
+    visual_arm; printf "rc=%s" "$?"'
+}
+VD21_WAIT='보고 시각|방향 후보가 사람 선택을 기다린다 — 라우팅이 켜진 런에서 방향 판정에 답한다'
+vd21_dir 대기 "$VD21_ID" 3
+check "방향 후보에서 끝난 시각 단계는 기다린다는 보고 한 줄로 끝난다" "$(vd21_arm)" "파견 S2V
+행 시각 종단=방향 후보
+$VD21_WAIT
+해제 S2V
+rc=0"
+printf -- '- `stage-result` | 세그먼트=- | 스테이지=S2V | 종류=visual | 시각 종단=방향 후보 | 종단 부류=정상 완료 | prev=0\n' > "$VD21/ledger.md"
+check "앞선 시각 단계가 방향 후보에서 끝났으면 파견 없이 보고만 한다" "$(vd21_arm)" "$VD21_WAIT
+rc=1"
+
 # The driver hands the run id and both sidecar paths down to every stage. The
 # arms re-derived them from the document key, which resolves only for a run
 # started from a document, so a manifest run's arm could not reach the grant it

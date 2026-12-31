@@ -554,6 +554,35 @@ printf -- '- `park 귀결` | 교대=1 | 대상=cc | 세그먼트=P2 | 중단 기
 printf '%s\n' "$L21" > "$RD21/ledger-path"
 render "$F23p"
 check "23: park 귀결 문장은 고정 문장 뒤에 온다" "$(desc_of '수정 요청')" "요청한 곳만 고칩니다. $NOTE. $SENT21"
+# 방향-판정 은 거부를 뺀 선택지가 모두 후보를 고르거나 고치는 답이라, 그 설명 끝에 붙는다.
+DOPTS=''
+for id23 in 1-A 1-B 1-C 1-D 1-E 1-F; do
+  DOPTS="$DOPTS- \`후보 $id23\` — 설명 $id23
+"
+done
+DOPTS="$DOPTS- \`고치거나 섞기\` — 후보를 고칩니다
+- \`새 후보\` — 다시 만듭니다
+- \`거부\` — 멈춥니다"
+i23=30
+for step23 in '방향-판정' '방향-판정 — 회차 1 · 고치기 0회'; do
+  i23=$((i23 + 1))
+  F23d=$(mk "c23/S2P#$i23.md" visual-publish-unattended "$step23" - "$SHORTQ" "$DOPTS" -)
+  form "$F23d"
+  check "23: 「${step23}」 폼이 선택지 아홉을 기록의 순서로 싣는다" \
+    "$(jqv '[.questions[-1].options[].label] | join(",")')" \
+    "후보 1-A,후보 1-B,후보 1-C,후보 1-D,후보 1-E,후보 1-F,고치거나 섞기,새 후보,거부"
+  check "23: 「${step23}」 후보·고치거나 섞기·새 후보 설명 끝에 붙는다" \
+    "$(desc_of '후보 1-F')/$(desc_of '고치거나 섞기')/$(desc_of '새 후보')" \
+    "설명 1-F. $NOTE/후보를 고칩니다. $NOTE/다시 만듭니다. $NOTE"
+  check "23: 「${step23}」 거부의 설명은 그대로다" "$(desc_of '거부')" "멈춥니다"
+  F23d=$(mk "c23/S2P#$((i23 + 10)).md" visual-publish-unattended "$step23" - "$LONGQ" "$DOPTS" -)
+  form "$F23d"
+  check "23: 「${step23}」 요지 없는 긴 질문은 방향 후보 판정의 고정 문장으로 묻는다" \
+    "$(printf '%s' "$OUT" | grep -c '화면을 만들 방향 후보를 고를지 판정합니다' || true)" "1"
+done
+F23d=$(mk 'c23/S2P#51.md' visual-publish-unattended '발행-실패 — 국면=방향 후보' - "$SHORTQ" "$DOPTS" -)
+form "$F23d"
+check "23: 방향 후보 국면의 발행-실패 기록에는 붙지 않는다" "$(desc_of '후보 1-A')/$(desc_of '새 후보')" "설명 1-A/다시 만듭니다"
 
 # --- 24. 묶은 근거 요청: 묶인 절 전부의 문면을 본문에 싣는다 ----------------------------
 # 한 기록이 park 된 세그먼트에 걸린 종료 절 여럿을 묻는다. 절의 문면은 질문 칸이 아니라 본문에

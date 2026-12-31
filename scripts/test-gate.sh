@@ -18657,7 +18657,7 @@ rm -f "$WORK/plan15v-shape.md"
 
 # ---------------------------------------------------------------------------
 # 15vp. The run-scope visual publish step: its readers, its halts and its grades
-# --- section: 15vp | group: base | covers: act, plan, grade, exec, gate_visual_halt_refusal, gate_visual_halt_linked_close, visual_approval_provenance, gate_visual_approval_resolve, visual_publish_standing_refusal, visual_publish_screen_last_verdicts, visual_publish_refused_screens, visual_row_screen_verdicts, visual_publish_person_answer, visual_publish_artifact_complete, visual_ds_confirm_provenance, visual_row_pieces, visual_overwrite_report, gate_halt_record_question, gate_own_visual_helper, gate_argv_visual_helper, gate_argv_visual_helper_write, gate_reach_disposition, visual_system_unpinned, visual_confirm_state, visual_confirm_waiting, gate_ban_line_id, gate_ban_append_line, gate_ban_append_answer, gate_visual_single_verdict, gate_visual_approved_screens | anchors: 15vp: 한 화면 기록의 화면 요청 줄이 앞 기록의 화면 승인 출처를 무효로 만든다, 15vp: 후보 줄의 세 꼴은 같은 id 다,15vp: 후보 줄의 세 꼴은 트리 밖 쓰기다, 15vp: 다른 문서를 든 append --from 은 등급 미상이다, 15vp: 런 설계 문서를 든 append --from 은 기기전역 선언으로 열린다, 15vp: S2P 는 visual-publish 종류다, 15vp: runtime-users 는 읽기다, 15vp: runtime-repin 은 읽기다, 15vp: 계획의 visual-publish 단계가 런 범위 단계다, 15vp: 시각 발행만 Artifact 환경과 표지를 받는다, 15vp: 시각 발행이 아닌 종류는 고정 lane 이 없다, 15vp: 시각 발행 종류는 호스트 파일의 lane 을 고정한다, 15vp: 재진입 표에 시각 발행 정지 넷이 있다, 15vp: 사람이 아닌 답은 거부를 세우지 않는다, 15vp: 시각-판정 의 사람 거부는 거부다, 15vp: 뒤의 사람 승인이 앞의 거부를 지운다, 15vp: 발행-실패 의 발행하지 않음 은 무효다, 15vp: 출처 꼬리 없는 승인 줄은 발행 단계가 있는 런에서 무효다, 15vp: 마지막 시각-판정 기록이 아닌 꼬리는 무효다, 15vp: 사람 승인 답이 없는 꼬리는 무효다, 15vp: 마지막 기록에 사람 승인이 있는 꼬리는 선다, 15vp: 뒤 기록의 답이 화면을 되돌리면 앞 기록의 화면 승인 출처는 무효다, 15vp: 발행 단계가 없는 런은 꼬리 없는 줄을 받는다, 15vp: 종결 문구만 있는 발행 단계는 산출이 아니다, 15vp: 발행됨 사이드카와 종결 문구는 산출이다, 15vp: 사람 거부 뒤의 종결 문구는 산출이다, 15vp: 발행 단계 밖의 account 는 등급 미상이다, 15vp: 발행 단계의 account 는 트리 밖 쓰기다, 15vp: 다른 문서를 든 account 는 등급 미상이다, 15vp: 발행 단계의 record 는 트리 밖 쓰기다, 15vp: assign 은 발행 단계에서도 등급 미상이다, 15vp: allowed 는 읽기다, 15vp: 발행 단계의 record 는 기기전역 선언으로 열린다, 15vp: 사람 승인한 후보의 append 는 트리 밖 쓰기다, 15vp: 다른 후보의 append 는 등급 미상이다, 15vp: 소비된 답의 append 는 등급 미상이다, 15vp: lane 은 읽기다, 15vp: 중단 답 연동 닫기가 처분 사유를 싣는다, 15vp: 게이트 옆이 아닌 시각 헬퍼 사본의 append 는 선언으로 열리지 않는다, 15vp: find -exec 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: xargs 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: 실행기 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: 실행기 뒤의 시각 헬퍼 lane 은 쓰기 거부에 걸리지 않는다, 15vp: 발행 단계의 account 는 기기전역 선언으로 열린다, 15vp: 사람 승인한 후보의 append 는 기기전역 선언으로 열린다, 15vp: 게이트 옆이 아닌 사본의 account 는 같은 등급으로도 기기전역 선언으로 열리지 않는다, 15vp: 호스트 금지 목록을 그 경로로 읽는 shasum 는 읽기 선언으로 통과한다, 15vp: 호스트 금지 목록을 그 경로로 읽는 scan 은 읽기 선언으로 통과한다, 15vp: canvas 는 읽기다, 15vp: 발행 단계의 canvas --pin 은 트리 밖 쓰기다, 15vp: 발행 단계 밖의 canvas --pin 은 등급 미상이다, 15vp: 발행 단계의 canvas --pin 은 기기전역 선언으로 열린다, 15vp: 실행기 뒤의 canvas --pin 은 선언으로 열리지 않는다, 15vp: 발행 단계의 canvas --pin 은 이 계정의 캔버스를 고정한다, 15vp: 캔버스 고정 뒤에도 사이드카는 지금의 디자인 시스템을 고정한 채다, 15vp: tokens.css 가 바뀌면 캔버스는 뒤처짐이다, 15vp: 후보 줄의 세 꼴은 같은 id 다, 15vp: 후보 줄의 세 꼴은 트리 밖 쓰기다, 15vp: approval-rescan 은 읽기다, 15vp: 호스트 금지 목록을 그 경로로 읽는 approval-rescan 은 읽기 선언으로 통과한다 ---
+# --- section: 15vp | group: base | covers: act, plan, grade, exec, gate_visual_halt_refusal, gate_visual_halt_linked_close, visual_approval_provenance, gate_visual_approval_resolve, visual_publish_standing_refusal, visual_publish_screen_last_verdicts, visual_publish_refused_screens, visual_row_screen_verdicts, visual_publish_person_answer, visual_publish_artifact_complete, visual_ds_confirm_provenance, visual_row_pieces, visual_overwrite_report, gate_halt_record_question, gate_own_visual_helper, gate_argv_visual_helper, gate_argv_visual_helper_write, gate_reach_disposition, visual_system_unpinned, visual_confirm_state, visual_confirm_waiting, visual_direction_state, visual_direction_value, visual_direction_waiting, visual_direction_handed_over, visual_direction_shown, visual_direction_chosen_here, visual_direction_unpinned, visual_last_palette_record, visual_generate_artifact_complete, visual_approval_route_hint, visual_record_has_name, gate_visual_redispatch_why, gate_reentry_table, gate_ban_line_id, gate_ban_append_line, gate_ban_append_answer, gate_visual_single_verdict, gate_visual_approved_screens | anchors: 15vp: 방향 후보 종단 뒤 사람이 고르지 않았으면 생성 단계를 다시 띄우지 않는다, 15vp: 방향 후보 종단 뒤 사람이 고른 후보가 있으면 생성 단계를 다시 띄운다, 15vp: 넘어온 답으로 고른 후보도 생성 단계를 다시 띄운다, 15vp: 사이드카가 고른 방향을 이미 적었으면 생성 단계를 다시 띄우지 않는다, 15vp: 방향-판정 의 사람 거부는 거부다, 15vp: 방향-판정 기록이 확인 줄의 출처로 선다, 15vp: direction 은 읽기다, 15vp: 한 화면 기록의 화면 요청 줄이 앞 기록의 화면 승인 출처를 무효로 만든다, 15vp: 후보 줄의 세 꼴은 같은 id 다,15vp: 후보 줄의 세 꼴은 트리 밖 쓰기다, 15vp: 다른 문서를 든 append --from 은 등급 미상이다, 15vp: 런 설계 문서를 든 append --from 은 기기전역 선언으로 열린다, 15vp: S2P 는 visual-publish 종류다, 15vp: runtime-users 는 읽기다, 15vp: runtime-repin 은 읽기다, 15vp: 계획의 visual-publish 단계가 런 범위 단계다, 15vp: 시각 발행만 Artifact 환경과 표지를 받는다, 15vp: 시각 발행이 아닌 종류는 고정 lane 이 없다, 15vp: 시각 발행 종류는 호스트 파일의 lane 을 고정한다, 15vp: 재진입 표에 시각 발행 정지 다섯이 있다, 15vp: 사람이 아닌 답은 거부를 세우지 않는다, 15vp: 시각-판정 의 사람 거부는 거부다, 15vp: 뒤의 사람 승인이 앞의 거부를 지운다, 15vp: 발행-실패 의 발행하지 않음 은 무효다, 15vp: 출처 꼬리 없는 승인 줄은 발행 단계가 있는 런에서 무효다, 15vp: 마지막 시각-판정 기록이 아닌 꼬리는 무효다, 15vp: 사람 승인 답이 없는 꼬리는 무효다, 15vp: 마지막 기록에 사람 승인이 있는 꼬리는 선다, 15vp: 뒤 기록의 답이 화면을 되돌리면 앞 기록의 화면 승인 출처는 무효다, 15vp: 발행 단계가 없는 런은 꼬리 없는 줄을 받는다, 15vp: 종결 문구만 있는 발행 단계는 산출이 아니다, 15vp: 발행됨 사이드카와 종결 문구는 산출이다, 15vp: 사람 거부 뒤의 종결 문구는 산출이다, 15vp: 발행 단계 밖의 account 는 등급 미상이다, 15vp: 발행 단계의 account 는 트리 밖 쓰기다, 15vp: 다른 문서를 든 account 는 등급 미상이다, 15vp: 발행 단계의 record 는 트리 밖 쓰기다, 15vp: assign 은 발행 단계에서도 등급 미상이다, 15vp: allowed 는 읽기다, 15vp: 발행 단계의 record 는 기기전역 선언으로 열린다, 15vp: 사람 승인한 후보의 append 는 트리 밖 쓰기다, 15vp: 다른 후보의 append 는 등급 미상이다, 15vp: 소비된 답의 append 는 등급 미상이다, 15vp: lane 은 읽기다, 15vp: 중단 답 연동 닫기가 처분 사유를 싣는다, 15vp: 게이트 옆이 아닌 시각 헬퍼 사본의 append 는 선언으로 열리지 않는다, 15vp: find -exec 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: xargs 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: 실행기 뒤의 시각 헬퍼 append 는 선언으로 열리지 않는다, 15vp: 실행기 뒤의 시각 헬퍼 lane 은 쓰기 거부에 걸리지 않는다, 15vp: 발행 단계의 account 는 기기전역 선언으로 열린다, 15vp: 사람 승인한 후보의 append 는 기기전역 선언으로 열린다, 15vp: 게이트 옆이 아닌 사본의 account 는 같은 등급으로도 기기전역 선언으로 열리지 않는다, 15vp: 호스트 금지 목록을 그 경로로 읽는 shasum 는 읽기 선언으로 통과한다, 15vp: 호스트 금지 목록을 그 경로로 읽는 scan 은 읽기 선언으로 통과한다, 15vp: canvas 는 읽기다, 15vp: 발행 단계의 canvas --pin 은 트리 밖 쓰기다, 15vp: 발행 단계 밖의 canvas --pin 은 등급 미상이다, 15vp: 발행 단계의 canvas --pin 은 기기전역 선언으로 열린다, 15vp: 실행기 뒤의 canvas --pin 은 선언으로 열리지 않는다, 15vp: 발행 단계의 canvas --pin 은 이 계정의 캔버스를 고정한다, 15vp: 캔버스 고정 뒤에도 사이드카는 지금의 디자인 시스템을 고정한 채다, 15vp: tokens.css 가 바뀌면 캔버스는 뒤처짐이다, 15vp: 후보 줄의 세 꼴은 같은 id 다, 15vp: 후보 줄의 세 꼴은 트리 밖 쓰기다, 15vp: approval-rescan 은 읽기다, 15vp: 호스트 금지 목록을 그 경로로 읽는 approval-rescan 은 읽기 선언으로 통과한다 ---
 #
 # The publish step is the fifth row of the run-scope table. It runs after the
 # visual step, publishes the screens at the one lane the host file pins, and
@@ -18708,8 +18708,10 @@ check "15vp: 호스트 파일에 lane 이 없으면 시각 발행 종류의 고�
 printf '%s\n' 'account = design.owner@example.com' 'lane = u2' > "$VP15/cfg/cc-cmds/claude-design"
 check "15vp: 시각 발행 종류는 호스트 파일의 lane 을 고정한다" \
   "$(vp15 "$VP15/m.md" - 'kind_pin_lane_of visual-publish')" "u2"
-check "15vp: 재진입 표에 시각 발행 정지 넷이 있다" \
-  "$(vp15 "$VP15/m.md" - 'gate_reentry_table' | grep -c '^visual-publish-unattended|' || true)" "8"
+check "15vp: 재진입 표에 시각 발행 정지 다섯이 있다" \
+  "$(vp15 "$VP15/m.md" - 'gate_reentry_table' | grep -c '^visual-publish-unattended|' || true)" "10"
+check "15vp: 재진입 표의 방향-판정 행은 발행 단계로 운반한다" \
+  "$(vp15 "$VP15/m.md" - 'gate_reentry_table' | grep -c '^visual-publish-unattended|방향-판정\( — \*\)\{0,1\}|visual-publish|' || true)" "2"
 check "15vp: 재진입 표의 디자인-시스템-판정 행은 발행 단계로 운반한다" \
   "$(vp15 "$VP15/m.md" - 'gate_reentry_table' | grep -c '^visual-publish-unattended|디자인-시스템-판정\( — \*\)\{0,1\}|visual-publish|' || true)" "2"
 
@@ -19435,6 +19437,188 @@ check "15vp: tokens.css 가 바뀌면 확인 줄은 사람을 기다린다" \
   "$(vp15 "$VP15/m.md" - 'visual_confirm_waiting "$DOC"; printf "rc=%s" "$?"')" "rc=0"
 mv "$VP15/tok.bak" "$TOK15VP"
 rm -f "$SC15VP"
+
+# The direction round trip. The candidate record is read by the real
+# `visual-check.sh direction`, so its files, hashes and halt records are built
+# here whole. Every refused choice differs from the standing one in a single
+# condition, and the standing one is checked right before it.
+DV15VP="$WT/docs/visual-direction"
+DP15VP="$DV15VP/docs-fixture-design-15vp"
+mkdir -p "$DV15VP"
+vp15_dsha() { shasum -a 256 "$DP15VP.$1" | awk '{print $1}'; }
+for c15vp in 1-A 1-B 1-C; do
+  printf '<!doctype html><p>%s</p>\n' "$c15vp" > "$DP15VP.$c15vp.html"
+  printf ':root { --k: "%s"; }\n' "$c15vp" > "$DP15VP.$c15vp.tokens.css"
+  printf '# %s\n' "$c15vp" > "$DP15VP.$c15vp.tokens.md"
+done
+vp15_dblock() {  # vp15_dblock <id> <구성> <밀도> <위계> <색 성격> — one candidate block
+  printf '\n### 후보 %s\n**한 줄 설명**: 후보 %s\n**구성**: %s\n**밀도**: %s\n**위계**: %s\n**색 성격**: %s\n**바탕**: 없음\n' \
+    "$1" "$1" "$2" "$3" "$4" "$5"
+  printf '**화면 sha256**: %s\n**tokens.css sha256**: %s\n**tokens.md sha256**: %s\n**남은 발견**: 없음\n' \
+    "$(vp15_dsha "$1.html")" "$(vp15_dsha "$1.tokens.css")" "$(vp15_dsha "$1.tokens.md")"
+}
+vp15_dir() {  # vp15_dir <state> [<answer record> [<run> [<selection line>]]] — the candidate record; 선택됨 chooses 1-B
+  { printf '<!-- cc-visual-direction v1; writer=visual; reader=visual; owner-doc=docs/fixture-design-15vp.md; origin-worktree=%s; NOT a design doc; mechanism-local, never staged by a skill -->\n' "$WT"
+    printf '**상태**: %s\n**런**: R15VP\n**입력 sha256**: %s\n**입력 디자인 시스템**: 신규\n' "$1" "$(printf '%064d' 7)"
+    printf '**화면 목록**: home\n**화면 형식**: DC\n**대표 화면**: home — 오래 머무는 화면\n**디자인 시스템 처분**: 새로 만든다\n'
+    printf '**앞선 정지 답**: 없음\n**아티팩트**: (미발행)\n**반영한 답**: 없음\n'
+    if [ "$1" = '선택됨' ]; then
+      printf '%s\n' "${4:-**선택**: 후보 1-B — 화면 sha256 $(vp15_dsha 1-B.html) — tokens.css sha256 $(vp15_dsha 1-B.tokens.css) — 사람 답 ${2:-S2P#1.md} — 런 ${3:-R15VP} — 2026-11-05T01:02:03Z}"
+    fi
+    vp15_dblock 1-A 두단 촘촘 금액 파랑
+    vp15_dblock 1-B 한단 느슨 사진 초록
+    vp15_dblock 1-C 단계 한묶음 제목 노랑
+  } > "$DP15VP.md"
+}
+vp15_dhalt() {  # vp15_dhalt <n> [<1-B 의 제시 값>] — a `방향-판정` record that shows the three candidates
+  vp15_halt "$1" '방향-판정 — 회차 1 · 고치기 0회'
+  printf '**관측 상세**: 제시 후보 1-A=%s/%s / 제시 후보 1-B=%s / 제시 후보 1-C=%s/%s\n' \
+    "$(vp15_dsha 1-A.html)" "$(vp15_dsha 1-A.tokens.css)" \
+    "${2:-$(vp15_dsha 1-B.html)/$(vp15_dsha 1-B.tokens.css)}" \
+    "$(vp15_dsha 1-C.html)" "$(vp15_dsha 1-C.tokens.css)" >> "$VP15/R15VP/halt/S2P#$1.md"
+}
+vp15_dfresh() {  # vp15_dfresh — a run whose generate step ended on the candidates, with no record and no answer
+  rm -f "$VP15/R15VP/halt"/S2P#*.md "$SC15VP"
+  { printf '# 원장\n\n## 실행 R15VP\n'
+    printf -- '- `stage-result` | 세그먼트=- | 스테이지=S2V | 종류=visual | 시각 종단=방향 후보 | 종단 부류=정상 완료 | prev=0\n'
+  } > "$VP15/led.md"
+}
+vp15_redisp() { vp15 "$VP15/m.md" - 'gate_visual_redispatch_why S2V visual; printf " rc=%s" "$?"'; }
+vp15_dno='생성 단계 S2V 는 방향 후보 종단으로 끝났지만, 이 런에서 사람이 후보를 고르지 않았습니다 — 방향-판정 에 사람이 후보로 답하고 발행 단계가 선택을 적은 뒤 다시 띄웁니다 rc=1'
+printf '방향 후보를 사람 선택으로 넘겼습니다.\n' > "$VP15/dir-stream.txt"
+
+check "15vp: direction 은 읽기다" \
+  "$(vp15 "$VP15/m.md" 'S2P#2' 'surface_of_argv0 "$1" direction "$2"' "$CC_ORCH/visual-check.sh" "$WT/docs/fixture-design-15vp.md")" "읽기"
+vp15_dfresh
+vp15_dir 대기
+check "15vp: 방향 후보 종단 문구와 이 런의 대기 후보 셋은 생성 단계의 산출이다" \
+  "$(vp15 "$VP15/m.md" - 'visual_generate_artifact_complete "$1"; printf "rc=%s" "$?"' "$VP15/dir-stream.txt")" "rc=0"
+check "15vp: 시각 단계 행의 시각 종단 조각은 방향 후보 로 선다" \
+  "$(vp15 "$VP15/m.md" - 'visual_row_pieces visual "$1" "종단 부류=정상 완료"; printf "%s;" "${VISUAL_ROW_PIECES[@]}"' "$VP15/dir-stream.txt")" \
+  "시각 종단=방향 후보;종단 부류=정상 완료;"
+check "15vp: 방향 후보 종단 뒤 사람이 고르지 않았으면 생성 단계를 다시 띄우지 않는다" "$(vp15_redisp)" "$vp15_dno"
+check "15vp: 방향 후보가 기다리고 기록이 없으면 승인 안내는 방향-판정 기록을 기다리라고 한다" \
+  "$(vp15 "$VP15/m.md" - 'visual_approval_route_hint')" \
+  "방향 후보가 사람 선택을 기다린다 — 시각 발행 단계(S2P)가 방향-판정 중단 기록을 남길 때까지 기다렸다가, 그 기록에 사람이 답하세요"
+vp15_dhalt 1
+check "15vp: 방향-판정 기록이 서면 승인 안내는 그 기록을 든다" \
+  "$(vp15 "$VP15/m.md" - 'visual_approval_route_hint')" \
+  "방향 후보가 사람 선택을 기다린다 — 시각 발행 단계(S2P)의 방향-판정 중단 기록 $VP15/R15VP/halt/S2P#1.md 에 사람이 답하세요"
+check "15vp: 발행 단계가 없는 런의 방향 후보 안내는 라우팅이 켜진 런을 든다" \
+  "$(vp15 "$VP15/m-nop.md" - 'visual_approval_route_hint')" \
+  "방향 후보가 사람 선택을 기다린다 — 라우팅이 켜진 런에서 방향 판정에 답한다"
+
+# A standing choice, then the same choice with one condition off at a time.
+vp15_answer 1 좌석 '후보 1-B'
+vp15_dir 선택됨
+check "15vp: 사람이 아닌 답으로 고른 후보는 생성 단계를 다시 띄우지 않는다" "$(vp15_redisp)" "$vp15_dno"
+vp15_answer 1 사람 '후보 1-B'
+check "15vp: 방향 후보 종단 뒤 사람이 고른 후보가 있으면 생성 단계를 다시 띄운다" "$(vp15_redisp)" " rc=0"
+check "15vp: 고른 방향의 화면이 아직 없으면 발행 단계의 산출이다" \
+  "$(vp15 "$VP15/m.md" - 'visual_publish_artifact_complete "$1"; printf "rc=%s" "$?"' "$VP15/stream.txt")" "rc=0"
+vp15_dir 선택됨 S2P#1.md R-OTHER
+check "15vp: 다른 런의 선택은 생성 단계를 다시 띄우지 않는다" "$(vp15_redisp)" "$vp15_dno"
+vp15_dir 선택됨 대화형
+check "15vp: 대화형 선택은 생성 단계를 다시 띄우지 않는다" "$(vp15_redisp)" "$vp15_dno"
+vp15_dir 선택됨
+check "15vp: 선택 줄을 되돌리면 다시 띄운다 (위가 공허하지 않다)" "$(vp15_redisp)" " rc=0"
+vp15_dhalt 2
+check "15vp: 더 뒤의 방향-판정 기록이 있으면 앞 기록의 선택은 생성 단계를 다시 띄우지 않는다" "$(vp15_redisp)" "$vp15_dno"
+rm -f "$VP15/R15VP/halt/S2P#2.md"
+check "15vp: 뒤 기록을 지우면 다시 띄운다 (위가 공허하지 않다)" "$(vp15_redisp)" " rc=0"
+vp15_dhalt 1 "$(printf '%064d' 1)/$(vp15_dsha 1-B.tokens.css)"
+check "15vp: 사람에게 보인 화면과 다른 선택은 생성 단계를 다시 띄우지 않는다" "$(vp15_redisp)" "$vp15_dno"
+vp15_dhalt 1 "$(vp15_dsha 1-B.html)/$(printf '%064d' 1)"
+check "15vp: 사람에게 보인 tokens.css 와 다른 선택은 생성 단계를 다시 띄우지 않는다" "$(vp15_redisp)" "$vp15_dno"
+vp15_dhalt 1
+check "15vp: 보인 값을 되돌리면 다시 띄운다 (위가 공허하지 않다)" "$(vp15_redisp)" " rc=0"
+vp15_answer 1 사람 '후보 1-A'
+check "15vp: 사람의 마지막 답이 다른 후보이면 생성 단계를 다시 띄우지 않는다" "$(vp15_redisp)" "$vp15_dno"
+vp15_answer 1 사람 '후보 1-B'
+vp15_dir 선택됨 '' '' '**선택**: 후보 1-B — 꼴이 틀린 줄'
+check "15vp: 형식이 어긋난 후보 기록의 술어는 모두 거짓이다" \
+  "$(vp15 "$VP15/m.md" - 'for f in visual_direction_state visual_direction_waiting visual_direction_handed_over visual_direction_chosen_here visual_direction_unpinned; do "$f" "$DOC"; printf "%s" "$?"; done')" "11111"
+vp15_dir 선택됨
+printf '# 시각 사이드카\n\n**상태**: 검토 통과\n**방향**: 후보 1-A — 사람 답 S2P#1.md\n' > "$SC15VP"
+check "15vp: 사이드카가 다른 후보를 적었으면 생성 단계를 다시 띄운다" "$(vp15_redisp)" " rc=0"
+printf '# 시각 사이드카\n\n**상태**: 검토 통과\n**방향**: 후보 1-B — 사람 답 S2P#1.md\n' > "$SC15VP"
+check "15vp: 사이드카가 고른 방향을 이미 적었으면 생성 단계를 다시 띄우지 않는다" "$(vp15_redisp)" \
+  "생성 단계 S2V 를 다시 띄우지 않습니다 — 이 문서의 시각 사이드카가 이미 고른 방향으로 만든 화면을 가리킵니다 rc=1"
+check "15vp: 사이드카가 고른 방향을 이미 적었으면 발행 단계의 산출이 아니다" \
+  "$(vp15 "$VP15/m.md" - 'visual_publish_artifact_complete "$1"; printf "rc=%s" "$?"' "$VP15/stream.txt")" "rc=1"
+rm -f "$SC15VP"
+
+# The confirmation line of a new design system may rest on the chosen
+# direction, whose tokens the person was shown.
+vp15_dconf() {  # vp15_dconf <record name> — a confirmation line on 1-B's tokens.css
+  printf '# 디자인 시스템\n\n**확인**: 사람 승인 — 문서 docs/fixture-design-15vp.md — tokens.css sha256 %s — 사람 답 %s — 런 R15VP — 2026-11-04T09:00:00Z\n' \
+    "$(vp15_dsha 1-B.tokens.css)" "$1" > "$SYS15VP"
+}
+vp15_dconf S2P#1.md
+check "15vp: 방향-판정 기록이 확인 줄의 출처로 선다" "$(vp15_ds_prov)" " rc=0"
+vp15_dhalt 1 "$(vp15_dsha 1-B.html)/$(printf '%064d' 1)"
+case "$(vp15_ds_prov)" in
+  *"방향-판정 기록 S2P#1.md 이 사람에게 보인 tokens.css("*")가 확인 줄의 값과 다르다 rc=1") ok "15vp: 방향-판정 이 보인 tokens.css 와 다른 확인 줄은 출처가 서지 않는다" ;;
+  *) bad "15vp: 방향-판정 이 보인 tokens.css 와 다른 확인 줄은 출처가 서지 않는다" "$(vp15_ds_prov)" ;;
+esac
+vp15_dhalt 1
+vp15_answer 1 사람 '고치거나 섞기'
+case "$(vp15_ds_prov)" in
+  *"사람의 마지막 답이 후보가 아니다 (고치거나 섞기) rc=1") ok "15vp: 후보가 아닌 답의 방향-판정 은 확인 줄의 출처가 아니다" ;;
+  *) bad "15vp: 후보가 아닌 답의 방향-판정 은 확인 줄의 출처가 아니다" "$(vp15_ds_prov)" ;;
+esac
+vp15_answer 1 사람 '후보 1-B'
+check "15vp: 후보 답을 되돌리면 출처가 다시 선다 (위가 공허하지 않다)" "$(vp15_ds_prov)" " rc=0"
+vp15_halt 2 '디자인-시스템-판정 — 다시 묻기'
+case "$(vp15_ds_prov)" in
+  *"통틀어 가장 마지막 기록 S2P#2.md 이 아니다 rc=1") ok "15vp: 뒤에 디자인-시스템-판정 기록이 있으면 방향-판정 은 확인 줄의 출처가 아니다" ;;
+  *) bad "15vp: 뒤에 디자인-시스템-판정 기록이 있으면 방향-판정 은 확인 줄의 출처가 아니다" "$(vp15_ds_prov)" ;;
+esac
+printf '**관측 상세**: 제시 tokens.css=%s\n' "$(vp15_dsha 1-B.tokens.css)" >> "$VP15/R15VP/halt/S2P#2.md"
+vp15_answer 2 사람 승인
+vp15_dconf S2P#2.md
+check "15vp: 방향-판정 뒤의 디자인-시스템-판정 승인은 확인 줄의 출처로 선다" "$(vp15_ds_prov)" " rc=0"
+vp15_dhalt 3
+case "$(vp15_ds_prov)" in
+  *"통틀어 가장 마지막 기록 S2P#3.md 이 아니다 rc=1") ok "15vp: 뒤에 방향-판정 기록이 있으면 앞의 디자인-시스템-판정 은 확인 줄의 출처가 아니다" ;;
+  *) bad "15vp: 뒤에 방향-판정 기록이 있으면 앞의 디자인-시스템-판정 은 확인 줄의 출처가 아니다" "$(vp15_ds_prov)" ;;
+esac
+
+# A choice given to an earlier run's record: the copy in this run carries the
+# answer, and the selection line may name either the copy or the earlier name.
+vp15_dfresh
+vp15_dhalt chained-R-OLD
+printf -- '- `중단 답` | 중단 기록=%s | 답한 주체=사람 | 선택지=후보 1-B | 출처 기록=/runs/R-OLD/halt/S2P#4.md\n' \
+  "$VP15/R15VP/halt/S2P#chained-R-OLD.md" >> "$VP15/led.md"
+vp15_dir 선택됨 S2P#chained-R-OLD.md
+check "15vp: 넘어온 답으로 고른 후보도 생성 단계를 다시 띄운다" "$(vp15_redisp)" " rc=0"
+vp15_dir 선택됨 S2P#4.md
+check "15vp: 넘어온 답의 앞선 런 이름을 든 선택도 생성 단계를 다시 띄운다" "$(vp15_redisp)" " rc=0"
+vp15_dconf S2P#4.md
+check "15vp: 넘어온 방향-판정 의 앞선 런 이름도 확인 줄의 출처로 선다" "$(vp15_ds_prov)" " rc=0"
+vp15_dir 선택됨 S2P#9.md
+check "15vp: 어느 기록의 이름도 아닌 선택은 생성 단계를 다시 띄우지 않는다" "$(vp15_redisp)" "$vp15_dno"
+
+vp15_dfresh
+vp15_dir 대기
+vp15_dhalt 1
+vp15_answer 1 라우터 거부
+check "15vp: 방향-판정 의 사람이 아닌 거부는 거부를 세우지 않는다" \
+  "$(vp15 "$VP15/m.md" - 'gate_visual_halt_refusal || printf 없음')" "없음"
+vp15_answer 1 사람 거부
+check "15vp: 방향-판정 의 사람 거부는 거부다" \
+  "$(vp15 "$VP15/m.md" - 'gate_visual_halt_refusal' | cut -f1,3)" "거부	거부"
+check "15vp: 방향-판정 거부 뒤의 종결 문구는 발행 단계의 산출이다" \
+  "$(vp15 "$VP15/m.md" - 'visual_publish_artifact_complete "$1"; printf "rc=%s" "$?"' "$VP15/stream.txt")" "rc=0"
+printf -- '- `승인` | 승인 id=J6 | 상태=대기 | 판단 부류=시각-승인 | 질문 문면=화면 승인\n' >> "$VP15/led.md"
+vp15_answer 1 사람 거부
+vp15 "$VP15/m.md" - 'gate_visual_halt_linked_close J6' >/dev/null
+case "$(grep -F '| 승인 id=J6 |' "$VP15/led.md" | tail -1)" in
+  *"| 상태=거부 |"*"답변 문면=중단 답 연동(기록 S2P#1.md, 선택지 거부)"*) ok "15vp: 방향-판정 거부도 시각-승인 을 연동해 닫는다" ;;
+  *) bad "15vp: 방향-판정 거부도 시각-승인 을 연동해 닫는다" "$(grep -F '| 승인 id=J6 |' "$VP15/led.md" | tail -1)" ;;
+esac
+rm -f "$DP15VP".*
+rmdir "$DV15VP" 2>/dev/null || true
 if [ -n "$tokbak15vp" ]; then mv "$tokbak15vp" "$TOK15VP"; else rm -f "$TOK15VP"; fi
 if [ -n "$sysbak15vp" ]; then mv "$sysbak15vp" "$SYS15VP"; else rm -f "$SYS15VP"; rmdir "$(dirname "$SYS15VP")" 2>/dev/null || true; fi
 rm -f "$WT/docs/fixture-design-15vp.md"
@@ -19670,6 +19854,18 @@ case "$msg" in
   *"시각 발행 단계의 사람 전용 질문입니다"*"디자인-시스템-판정"*) ok "15vp: 그 거부는 사람 전용 질문을 든다" ;;
   *) bad "15vp: 그 거부는 사람 전용 질문을 든다" "$msg" ;;
 esac
+dir15vr="$RD15VR/halt/S2P#2.md"
+sed -e 's/^\*\*스텝\*\*: .*/**스텝**: 방향-판정 — 회차 1 · 고치기 0회/' -e 's/^- `승인` — .*/- `후보 1-A` — 이 방향으로 화면을 만든다/' \
+  -e 's/stage=S2P#1/stage=S2P#2/' "$rec15vr" > "$dir15vr"
+CC_CMDS_AUTOPILOT_AUTO_RESOLVE=1 gateL act --manifest "$WORK/plan-R15VR.md" --kind halt-answer --target infra --segment S2P --cutpoint 커밋 --surface 읽기 \
+      --snapshot-digest "$(au15_H R15VR)" --rationale x \
+      -- "중단 기록=$dir15vr" '선택지=후보 1-A' '답한 주체=좌석' '근거=좌석 추천'
+check "15vp: 방향-판정 의 좌석 답은 거부된다" "$rc" "3"
+case "$msg" in
+  *"시각 발행 단계의 사람 전용 질문입니다"*"방향-판정"*) ok "15vp: 방향-판정 의 그 거부도 사람 전용 질문을 든다" ;;
+  *) bad "15vp: 방향-판정 의 그 거부도 사람 전용 질문을 든다" "$msg" ;;
+esac
+rm -f "$dir15vr"
 gateL act --manifest "$WORK/plan-R15VR.md" --kind halt-answer --target infra --segment S2P --cutpoint 커밋 --surface 읽기 \
       --snapshot-digest "$(au15_H R15VR)" --rationale x \
       -- "중단 기록=$rec15vr" '선택지=승인' '답한 주체=사람' '근거=사람이 팔레트를 승인함'
@@ -68431,7 +68627,7 @@ esac
 
 # ---------------------------------------------------------------------------
 # 95c. 재진입 표의 구현·토론·단독·분할 행은 원장 값 칸을 게이트가 지어 대조한다
-# --- section: 95c | group: ledger_series | covers: act, gate_carry_check, gate_ci_join_line_refuse,gate_carry_ledger_frame, gate_carry_frame_reads, gate_carry_prompt_of, gate_carry_origin_cap, gate_carry_cap_row, gate_answered_halts_json, gate_adoption_halt_carry, gate_carry_import_row, gate_carry_frame_build, gate_carry_origin, gate_reentry_row_of, gate_carry_doc_of, gate_carry_routed_elsewhere, gate_carry_untabled_after | needs: 95 | anchors: 95c: 재진입 표는 열네 행이다, 95c: 다음 런에 들인 수정 사이클 구현 정지의 carry_prompt 는 출처 원장의 사이클과 수정 대상을 싣는다, 95c: 다음 런에 들인 구현 정지의 carry_prompt 를 그대로 낸 운반은 새 세션으로 뜨고 그 바이트를 받는다, 95c: 다음 런에 들인 구현 정지를 이 런 원장 값으로 낸 운반은 19 가 아니라 상한 행 하나와 18 이고 그 뒤 일반 파견은 3 이다, 95c: 다음 런에 들인 베이스 해소 정지의 운반은 19 가 아니라 상한 행 하나와 18 이고 그 뒤 일반 파견은 3 이다, 95c: 다음 런에 들인 표 밖 정지의 운반은 19 가 아니라 상한 행 하나와 18 이고 그 뒤 일반 파견은 3 이다, 95c: 연쇄로 들인 분할 정지의 carry_prompt 를 그대로 낸 운반은 새 세션으로 뜨고 그 바이트를 받는다, 95c: 같은 런의 표 밖 정지 운반은 여전히 19·행 없음이고 재부착을 시킨다, 95c: 사이클 행 없는 구현 정지의 운반은 사이클 1 이고 수정 대상이 없다, 95c: 다음 이 수정 인 구현 정지의 운반은 수정 대상을 싣는다, 95c: 사이클 칸이 다른 구현 운반은 exit 19·행 없음, 95c: 문서가 다른 구현 운반은 exit 3·행 없음, 95c: 다음 이 베이스 해소 인 구현 정지의 틀 운반은 exit 19 다, 95c: 다음 이 CI 수정 인 구현 정지의 틀 운반은 exit 19 다, 95c: 토론 설계 정지의 운반은 매니페스트 의도를 싣는다, 95c: 분할 정지의 운반은 분할 형식이다, 95c: 베이스 설계 모드의 정지는 표 밖이라 exit 19 다 ---
+# --- section: 95c | group: ledger_series | covers: act, gate_carry_check, gate_ci_join_line_refuse,gate_carry_ledger_frame, gate_carry_frame_reads, gate_carry_prompt_of, gate_carry_origin_cap, gate_carry_cap_row, gate_answered_halts_json, gate_adoption_halt_carry, gate_carry_import_row, gate_carry_frame_build, gate_carry_origin, gate_reentry_row_of, gate_carry_doc_of, gate_carry_routed_elsewhere, gate_carry_untabled_after | needs: 95 | anchors: 95c: 재진입 표는 열여섯 행이다, 95c: 다음 런에 들인 수정 사이클 구현 정지의 carry_prompt 는 출처 원장의 사이클과 수정 대상을 싣는다, 95c: 다음 런에 들인 구현 정지의 carry_prompt 를 그대로 낸 운반은 새 세션으로 뜨고 그 바이트를 받는다, 95c: 다음 런에 들인 구현 정지를 이 런 원장 값으로 낸 운반은 19 가 아니라 상한 행 하나와 18 이고 그 뒤 일반 파견은 3 이다, 95c: 다음 런에 들인 베이스 해소 정지의 운반은 19 가 아니라 상한 행 하나와 18 이고 그 뒤 일반 파견은 3 이다, 95c: 다음 런에 들인 표 밖 정지의 운반은 19 가 아니라 상한 행 하나와 18 이고 그 뒤 일반 파견은 3 이다, 95c: 연쇄로 들인 분할 정지의 carry_prompt 를 그대로 낸 운반은 새 세션으로 뜨고 그 바이트를 받는다, 95c: 같은 런의 표 밖 정지 운반은 여전히 19·행 없음이고 재부착을 시킨다, 95c: 사이클 행 없는 구현 정지의 운반은 사이클 1 이고 수정 대상이 없다, 95c: 다음 이 수정 인 구현 정지의 운반은 수정 대상을 싣는다, 95c: 사이클 칸이 다른 구현 운반은 exit 19·행 없음, 95c: 문서가 다른 구현 운반은 exit 3·행 없음, 95c: 다음 이 베이스 해소 인 구현 정지의 틀 운반은 exit 19 다, 95c: 다음 이 CI 수정 인 구현 정지의 틀 운반은 exit 19 다, 95c: 토론 설계 정지의 운반은 매니페스트 의도를 싣는다, 95c: 분할 정지의 운반은 분할 형식이다, 95c: 베이스 설계 모드의 정지는 표 밖이라 exit 19 다 ---
 #
 # 구현·설계 토론·리드 단독 설계·베이스 분할의 정지는 보통 파견과 같은 틀로 운반된다.
 # 그 틀의 칸 중 문서 말고는 모두 원장에서 오므로, 게이트가 같은 원장에서 값을 지어
@@ -68463,9 +68659,9 @@ lsr95c_go() {
 lsr95c_ok='0|GRANT|first||u2|/h/.claude-u2'
 lsr95c_q() { printf '"%s"' "$1"; }
 
-check "95c: 재진입 표는 열네 행이다" \
+check "95c: 재진입 표는 열여섯 행이다" \
   "$(lsr93_in "$lsr_root/ta0/ledger.md" gate_reentry_table 2>/dev/null | cut -d'|' -f1,3 | paste -sd, -)" \
-  "design-audit-unattended|audit,design-reconverge|reconverge,visual-publish-unattended|visual-publish,visual-publish-unattended|visual-publish,visual-publish-unattended|visual-publish,visual-publish-unattended|visual-publish,visual-publish-unattended|visual-publish,visual-publish-unattended|visual-publish,visual-publish-unattended|visual-publish,visual-publish-unattended|visual-publish,implement-unattended|implement,design-discuss-unattended|design,design-solo-unattended|design,design-base-unattended|split"
+  "design-audit-unattended|audit,design-reconverge|reconverge,visual-publish-unattended|visual-publish,visual-publish-unattended|visual-publish,visual-publish-unattended|visual-publish,visual-publish-unattended|visual-publish,visual-publish-unattended|visual-publish,visual-publish-unattended|visual-publish,visual-publish-unattended|visual-publish,visual-publish-unattended|visual-publish,visual-publish-unattended|visual-publish,visual-publish-unattended|visual-publish,implement-unattended|implement,design-discuss-unattended|design,design-solo-unattended|design,design-base-unattended|split"
 check "95c: 픽스처 매니페스트의 의도 첫 줄" \
   "$(lsr93_in "$lsr_root/ta0/ledger.md" manifest_intent_line 2>/dev/null)" "테스트"
 

@@ -8585,7 +8585,7 @@ surface_of_argv0() {
       esac ;;
     visual-check.sh)
       case "${1:-}" in
-        scan|scan-new|size|approval|drift|drift-disposition|bundle|binding|system|confirm|system-users|runtime-users|runtime-repin|approval-rescan|run-state|reuse|since-approval|approval-standing|answer-current|screen-states|next-batch) printf '읽기' ;;
+        scan|scan-new|size|approval|drift|drift-disposition|bundle|binding|system|confirm|system-users|runtime-users|runtime-repin|approval-rescan|run-state|direction|reuse|since-approval|approval-standing|answer-current|screen-states|next-batch) printf '읽기' ;;
         pin)
           if [ "$#" -eq 2 ] && gate_caller_may_pin && gate_visual_doc_is_run_doc "$2"; then
             printf '트리밖쓰기'
@@ -14495,10 +14495,16 @@ gate_visual_redispatch_why() {
   # or publish step may be dispatched again; on 1 prints why not.
   #
   # A STEP WHOSE LAST ROW ENDED `정상 완료` IS DISPATCHED AGAIN ONLY FOR THE
-  # DESIGN SYSTEM ROUND TRIP, NEW SCREENS, OR A PERSON'S APPROVAL THAT BROKE ON
-  # ITS INPUTS. The predecessor check reads only `depends_on`, so without this a
-  # router could re-run a finished generate stage over screens already made, or
-  # a finished publish stage with nothing new to publish.
+  # DIRECTION OR DESIGN SYSTEM ROUND TRIP, NEW SCREENS, OR A PERSON'S APPROVAL
+  # THAT BROKE ON ITS INPUTS. The predecessor check reads only `depends_on`, so
+  # without this a router could re-run a finished generate stage over screens
+  # already made, or a finished publish stage with nothing new to publish.
+  # - The generate step runs again when its last row ended on the direction
+  #   candidates (`시각 종단=방향 후보`), a person chose one of them in this run
+  #   (`visual_direction_chosen_here`), and this document's sidecar does not
+  #   carry that choice yet (`visual_direction_unpinned`). The screens made from
+  #   the choice write it into the sidecar and end on a row of their own, and
+  #   either closes this again.
   # - The generate step runs again when its last row ended on the design system
   #   (`시각 종단=디자인 시스템`, read by `visual_row_end`; a row without the
   #   field ended on the screens), the confirmation line is a person's approval
@@ -14530,6 +14536,17 @@ gate_visual_redispatch_why() {
   case "$k" in
     visual)
       vend=$(visual_row_end "$last")
+      if [ "$vend" = '방향 후보' ]; then
+        if ! visual_direction_chosen_here "${DOC:-}"; then
+          printf '생성 단계 %s 는 방향 후보 종단으로 끝났지만, 이 런에서 사람이 후보를 고르지 않았습니다 — 방향-판정 에 사람이 후보로 답하고 발행 단계가 선택을 적은 뒤 다시 띄웁니다' "$key"
+          return 1
+        fi
+        if ! visual_direction_unpinned "${DOC:-}"; then
+          printf '생성 단계 %s 를 다시 띄우지 않습니다 — 이 문서의 시각 사이드카가 이미 고른 방향으로 만든 화면을 가리킵니다' "$key"
+          return 1
+        fi
+        return 0
+      fi
       if [ "$vend" != '디자인 시스템' ]; then
         printf '생성 단계 %s 는 화면 종단(시각 종단=%s)으로 정상 완료했습니다 — 같은 런에서 다시 띄우는 것은 디자인 시스템 종단 뒤 사람이 그 디자인 시스템을 승인했을 때뿐입니다' "$key" "$vend"
         return 1
@@ -33626,7 +33643,7 @@ gate_reentry_table() {
   # A review's halts are not here, and neither are the re-convergence scopes the
   # gate cannot check — a problem identity, `설계 수준 잔여` and `상한 P0 잔여`.
   #
-  # The visual publish stage's four person-only questions are here, each as
+  # The visual publish stage's five person-only questions are here, each as
   # the bare prefix and the prefix followed by ` — `, the two forms a step
   # matches a prefix in.
   printf '%s\n' \
@@ -33640,6 +33657,8 @@ gate_reentry_table() {
     'visual-publish-unattended|발행-실패 — *|visual-publish|/cc-cmds:visual-publish-unattended <문서>' \
     'visual-publish-unattended|디자인-시스템-판정|visual-publish|/cc-cmds:visual-publish-unattended <문서>' \
     'visual-publish-unattended|디자인-시스템-판정 — *|visual-publish|/cc-cmds:visual-publish-unattended <문서>' \
+    'visual-publish-unattended|방향-판정|visual-publish|/cc-cmds:visual-publish-unattended <문서>' \
+    'visual-publish-unattended|방향-판정 — *|visual-publish|/cc-cmds:visual-publish-unattended <문서>' \
     'implement-unattended|*|implement|/cc-cmds:implement-unattended <문서> "세그먼트 <세그먼트> (사이클 <사이클>) · 선언 파일: <선언 파일>[ · 수정 대상: <리포트> 의 P0·P1]"' \
     'design-discuss-unattended|*|design|/cc-cmds:design-discuss-unattended <문서> "<의도>"' \
     'design-solo-unattended|*|design|/cc-cmds:design-solo-unattended <문서> "<의도>"' \
@@ -46635,8 +46654,8 @@ gate_row_stamp_at_or_above() {
 gate_visual_halt_refusal() {
   # gate_visual_halt_refusal — the run's standing refusal from the visual
   # publish stage, as `<상태>\t<중단 기록>\t<선택지>`: the last `중단 답` row a
-  # person wrote to a `시각-판정`, `디자인-시스템-판정` or `발행-실패` record of
-  # `S2P`, when it chose `거부` (state `거부`) or `발행하지 않음` (state
+  # person wrote to a `시각-판정`, `디자인-시스템-판정`, `방향-판정` or
+  # `발행-실패` record of `S2P`, when it chose `거부` (state `거부`) or `발행하지 않음` (state
   # `무효`). Nothing when the last such answer was anything else, or there is
   # none: a later `승인` supersedes an earlier refusal. The `시각-판정` answers
   # are read screen by screen whatever line the sidecar carries, so a later
@@ -46649,9 +46668,9 @@ gate_visual_halt_refusal() {
 gate_visual_halt_linked_close() {
   # gate_visual_halt_linked_close [<승인 id>] — closes the run's open
   # `시각-승인` questions (or the one named) by the person's refusal at the
-  # visual publish stage (`gate_visual_halt_refusal`): `거부` for a `시각-판정`
-  # answered `거부`, `무효` for a `발행-실패` answered `발행하지 않음`. 0 when
-  # it closed at least one, 1 when there was no refusal or nothing open.
+  # visual publish stage (`gate_visual_halt_refusal`): `거부` for a `시각-판정`,
+  # `디자인-시스템-판정` or `방향-판정` answered `거부`, `무효` for a `발행-실패`
+  # answered `발행하지 않음`. 0 when it closed at least one, 1 when there was no refusal or nothing open.
   #
   # NOT AN AUTO-RESOLUTION. `gate_auto_close_approval` writes `처분 사유=자동
   # 해소` and only ever adopts a recommendation; this close carries a person's
@@ -46667,8 +46686,8 @@ gate_visual_halt_linked_close() {
   # refused one of them, while other screens still wait to be asked: no later
   # batch asks a refused screen again. A slice listing only screens nobody
   # refused stays open. A slice that lists none waits for every screen, so its
-  # question closes when the run's refusal stands. A standing `발행하지 않음` or
-  # design system refusal closes them all.
+  # question closes when the run's refusal stands. A standing `발행하지 않음`,
+  # design system refusal or direction refusal closes them all.
   local only="${1:-}" ref='' st='' rec='' opt='' id n=0 q refs='' bseg bscr hit cst crec copt
   if ref=$(gate_visual_halt_refusal); then
     st=${ref%%$'\t'*}; ref=${ref#*$'\t'}
@@ -53865,13 +53884,14 @@ EOF
       # the append.
       # THE PUBLISH STAGE'S JUDGMENT QUESTIONS ARE A PERSON'S. Whether the
       # published screens are right, whether a candidate joins the forbidden
-      # list, whether a failed publish is given up and whether a new design
-      # system's palette is right are answered by looking at the screens or the
-      # design system, which neither the seat's recommendation nor a shift has
+      # list, whether a failed publish is given up, whether a new design
+      # system's palette is right and which direction candidate the screens
+      # follow are answered by looking at the screens, the design system or the
+      # candidates, which neither the seat's recommendation nor a shift has
       # done; the answer is refused before anything else is checked.
       if [ "$hby" != "사람" ] \
-         && halt_step_is_visual_publish_site "$hrec" '시각-판정' '금지-후보' '발행-실패' '디자인-시스템-판정'; then
-        warn "이 중단 기록은 시각 발행 단계의 사람 전용 질문입니다(시각-판정·금지-후보·발행-실패·디자인-시스템-판정) — 답한 주체=사람 의 답만 기록합니다: $hrec"
+         && halt_step_is_visual_publish_site "$hrec" '시각-판정' '금지-후보' '발행-실패' '디자인-시스템-판정' '방향-판정'; then
+        warn "이 중단 기록은 시각 발행 단계의 사람 전용 질문입니다(시각-판정·금지-후보·발행-실패·디자인-시스템-판정·방향-판정) — 답한 주체=사람 의 답만 기록합니다: $hrec"
         return "$GATE_EXIT_RULE"
       fi
       # SO IS THE APPROVED-SCREEN REFLECTION'S STOP. The decision that settles a
@@ -54473,13 +54493,13 @@ EOF
       # when a fresh session can take it up; all three writes above end here.
       gate_halt_answer_defer_after_end "$alias" "$seg" "$hrec" "${hskill:-미상}"
       # A PERSON'S NO AT THE PUBLISH STAGE CLOSES THE SCREENS' QUESTION IN THE
-      # SAME ACT: `거부` on a `시각-판정` or `디자인-시스템-판정` record closes
-      # the run's open `시각-승인` as `거부`, `발행하지 않음` on a `발행-실패`
+      # SAME ACT: `거부` on a `시각-판정`, `디자인-시스템-판정` or `방향-판정`
+      # record closes the run's open `시각-승인` as `거부`, `발행하지 않음` on a `발행-실패`
       # record closes it as `무효`. Left open, the question would wait for an
       # answer the person has already given. An answer by screen refuses in its
       # `화면 판정` field, whatever its option reads.
       if [ "$hby" = "사람" ] \
-         && { { [[ "$hopt" = "거부" || "$hsv" = *:거부* ]] && halt_step_is_visual_publish_site "$hrec" '시각-판정' '디자인-시스템-판정'; } \
+         && { { [[ "$hopt" = "거부" || "$hsv" = *:거부* ]] && halt_step_is_visual_publish_site "$hrec" '시각-판정' '디자인-시스템-판정' '방향-판정'; } \
               || { [ "$hopt" = "발행하지 않음" ] && halt_step_is_visual_publish_site "$hrec" '발행-실패'; }; }; then
         gate_visual_halt_linked_close || true
       fi
@@ -74480,8 +74500,8 @@ gate_continuation_argv() {
   case "$skind" in
     design) unmet="동결된 설계 문서도 정지 기록도 없다" ;;
     audit)  unmet="판독자 리포트 파일(docs/design-audit/<slug>.reader-*.md)도 감사 종결 문구($LIT_AUDIT_TERMINAL)도 없다" ;;
-    visual) unmet="검토 통과로 확정된 시각 사이드카와 시각 종결 문구($LIT_VISUAL_TERMINAL)도, 사람 확인을 기다리는 디자인 시스템과 그 종결 문구($LIT_VISUAL_DS_TERMINAL)도, 정지 기록도 없다" ;;
-    visual-publish) unmet="발행 종결 문구($LIT_VISUAL_PUBLISH_TERMINAL)와 함께 발행됨 상태의 시각 사이드카나 사람의 거부(시각-판정·디자인-시스템-판정)·발행하지 않음 답, 또는 이 런에서 사람이 승인해 화면을 다시 만들어야 하는 이 문서의 디자인 시스템이 없고, 정지 기록도 없다" ;;
+    visual) unmet="검토 통과로 확정된 시각 사이드카와 시각 종결 문구($LIT_VISUAL_TERMINAL)도, 사람 확인을 기다리는 디자인 시스템과 그 종결 문구($LIT_VISUAL_DS_TERMINAL)도, 사람 선택을 기다리는 이 런의 방향 후보 셋 이상과 그 종결 문구($LIT_VISUAL_DIRECTION_TERMINAL)도, 정지 기록도 없다" ;;
+    visual-publish) unmet="발행 종결 문구($LIT_VISUAL_PUBLISH_TERMINAL)와 함께 발행됨 상태의 시각 사이드카나 사람의 거부(시각-판정·디자인-시스템-판정·방향-판정)·발행하지 않음 답, 또는 이 런에서 사람이 승인해 화면을 다시 만들어야 하는 이 문서의 디자인 시스템이나 사람이 골라 화면을 만들어야 하는 방향 후보가 없고, 정지 기록도 없다" ;;
     # An implement attempt filed `공허한 성공` for its residual share names the
     # missing headings verbatim, so the continued session can find each item.
     # A process A whose segment open decisions reach is told those first: no
