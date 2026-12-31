@@ -928,8 +928,19 @@ check "(12) 그 표본의 부류·계정·런은 그 시도의 것이다" \
 # and every gate call of a pinned run hops into the run's own copy, so the
 # stand-in replaces that copy's `gate.sh` for this one dispatch — a gate outside
 # the run directory would be hopped past. Swapped and restored by `mv`, so a
-# process still reading the file keeps the bytes it opened.
+# process still reading the file keeps the bytes it opened. A copy whose load
+# set matches its record reads the set and not its own `gate.sh`, so the set's
+# `id` is moved aside for as long as the file is swapped; only the `id`, so a
+# process already running from the set still finds its function files.
 PINNED_GATE="$RD/plugin/cc-cmds/orchestrator/gate.sh"
+PINNED_SET_ID="$RD/plugin/cc-cmds/orchestrator/load-set.d/id"
+PINNED_SET_ID_WAS=$(cat "$PINNED_SET_ID" 2>/dev/null || true)
+set_aside() {  # set_aside — the pinned copy reads its sources; nothing to do on a copy with no set
+  if [ -f "$PINNED_SET_ID" ]; then mv "$PINNED_SET_ID" "$WORK/pinned-set-id"; fi
+}
+set_back() {  # set_back — the pinned copy reads its set again
+  if [ -f "$WORK/pinned-set-id" ]; then mv "$WORK/pinned-set-id" "$PINNED_SET_ID"; fi
+}
 check "(12) 런이 고정 사본을 들고 있다" "$( [ -f "$PINNED_GATE" ] && printf yes || printf no)" "yes"
 cp -p "$PINNED_GATE" "$WORK/pinned-gate.sh"
 awk '/^gate_record_stage_outcome\(\) \{/ { inrec = 1 } inrec && /^}$/ { print "  return 1"; inrec = 0 } { print }' \
@@ -937,7 +948,9 @@ awk '/^gate_record_stage_outcome\(\) \{/ { inrec = 1 } inrec && /^}$/ { print " 
 check "(12) 사본의 기록기는 1 을 돌려준다" \
   "$(awk '/^gate_record_stage_outcome\(\) \{/ { f = 1 } f && /^}$/ { print prev; exit } { prev = $0 }' "$WORK/recfail-gate.sh")" "  return 1"
 seg L
+set_aside
 mv "$WORK/recfail-gate.sh" "$PINNED_GATE"
+check "(12) 바꿔 끼운 동안 사본에 적재 세트의 id 가 없다" "$( [ -e "$PINNED_SET_ID" ] && printf yes || printf no)" "no"
 CC_CLAUDE_BIN="$STUB_COST" CC_STUB_HOLD="$WORK/hold-L" dispatch L >/dev/null
 : > "$WORK/hold-L"
 stage_over L
@@ -945,8 +958,10 @@ g wait --manifest "$MANIFEST" --segment L --interval 1 --timeout 60 >/dev/null
 sup_done L
 cp -p "$WORK/pinned-gate.sh" "$WORK/pinned-gate.back"
 mv "$WORK/pinned-gate.back" "$PINNED_GATE"
+set_back
 check "(12) 고정 사본이 원래 바이트로 돌아왔다" \
   "$(cmp -s "$PINNED_GATE" "$WORK/pinned-gate.sh" && printf yes || printf no)" "yes"
+check "(12) 적재 세트의 id 가 원래 값으로 돌아왔다" "$(cat "$PINNED_SET_ID" 2>/dev/null || true)" "$PINNED_SET_ID_WAS"
 if grep -qF 'the stage result recorder ended non-zero (L#1 rc=1)' "$RD/log/L#1.sup.log" 2>/dev/null; then
   ok "(12) 그 시도의 감독자가 기록기 실패를 적는다"
 else
@@ -999,11 +1014,14 @@ ha_seat() {  # ha_seat <segment> <card line or ""> — a hand-written routed tok
 }
 # The run's pinned copy is taken from whatever tree the pin resolves to, which
 # need not be this checkout, so for these two dispatches the copy's gate and
-# driver are this checkout's — swapped and restored by `mv`, as above.
+# driver are this checkout's — swapped and restored by `mv`, with the set's `id`
+# aside, as above.
 cp -p "$PINNED_GATE" "$WORK/ha-pinned-gate.sh"
 cp -p "$RD/plugin/cc-cmds/orchestrator/run.sh" "$WORK/ha-pinned-run.sh"
+set_aside
 cp -p "$GATE" "$WORK/ha-gate.sh" && mv "$WORK/ha-gate.sh" "$PINNED_GATE"
 cp -p "$ORCH/run.sh" "$WORK/ha-run.sh" && mv "$WORK/ha-run.sh" "$RD/plugin/cc-cmds/orchestrator/run.sh"
+check "(12) 답 카드 시험 동안 사본에 적재 세트의 id 가 없다" "$( [ -e "$PINNED_SET_ID" ] && printf yes || printf no)" "no"
 ha_seat HA 7
 check "(12) 카드를 받은 시도의 스테이지 환경이 카드 경로와 부여된 디렉터리를 싣는다" \
   "$(cat "$WORK/ha-HA" 2>/dev/null)" "$RD/halt-answer/HA#1.md|$R12_CFG"
@@ -1081,8 +1099,10 @@ check "(12) 첫 프레임의 세션 id 가 모양에 맞지 않으면 종단 행
   "$(hold_row HG | grep -c '종단 부류=의도된 park' || true)/$(hold_row HG | grep -c '| 세션 id=미상 |' || true)" "1/1"
 mv "$WORK/ha-pinned-gate.sh" "$PINNED_GATE"
 mv "$WORK/ha-pinned-run.sh" "$RD/plugin/cc-cmds/orchestrator/run.sh"
+set_back
 check "(12) 답 카드 시험 뒤 고정 사본이 원래 바이트로 돌아왔다" \
   "$(cmp -s "$PINNED_GATE" "$WORK/pinned-gate.sh" && printf yes || printf no)" "yes"
+check "(12) 답 카드 시험 뒤 적재 세트의 id 가 원래 값으로 돌아왔다" "$(cat "$PINNED_SET_ID" 2>/dev/null || true)" "$PINNED_SET_ID_WAS"
 
 # The routing record is compared with the baseline before anything else: a
 # record that is neither absent nor `1` beside a regular baseline is a pair no
