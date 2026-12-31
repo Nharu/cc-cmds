@@ -3132,6 +3132,12 @@ ps_is "drift --screens: 줄이 없는 화면은 빈 출력과 종료 0" "0 " "$(
 ps_is "drift --screens: 고른 화면의 찾지 못한 줄만 내고 종료 2" "2 $PL2" "$(ps_run drift "$PD" --screens home,pay)"
 ps_is "drift: 인자가 없으면 블록 전체를 본다" "2 $PL2" "$(ps_run drift "$PD")"
 ps_is "drift --screens: 사이드카에 없는 화면은 종료 1" "1 어긋남 줄 없음 — 사이드카에 없는 화면 (ghost)" "$(ps_run drift "$PD" --screens ghost)"
+# The completeness findings left stand right before the drift block, their
+# lines opening with a screen id as drift lines do.
+ps_left_views() { ps_run drift "$PD"; echo; ps_run drift "$PD" --screens cart,home; echo; ps_run bundle "$PD" --screen home --lines; }
+PNOLEFT=$(ps_left_views)
+printf '%s\n' "### 남은 완성도 발견" "- home · 정렬 · 첫 화면 카드 세 장 — 금액 칸의 시작선이 다르다" "- cart · 위계 · 첫 화면 머리 — 제목과 라벨의 크기가 같다" "" "### 설계 문서 어긋남" "$PL1" "$PL2" "$PL3" "$PL4" > "$PP/after"; ps_write
+ps_is "남은 완성도 발견 블록이 있어도 drift 와 bundle --screen 의 출력이 같다" "$PNOLEFT" "$(ps_left_views)"
 rm -f "$PP/after"; ps_write
 case "$(ps_run drift "$PD" --screens home)" in "1 어긋남 블록 없음 — "*) pass "drift --screens: 블록이 없으면 종료 1" ;; *) fail "drift --screens 블록 없음 = $(ps_run drift "$PD" --screens home)" ;; esac
 

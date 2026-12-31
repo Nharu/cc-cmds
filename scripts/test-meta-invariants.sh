@@ -2489,7 +2489,8 @@ for h in '#### Dispatching the audit stage' \
          '#### Merging and applying a segment' \
          '#### Re-dispatching the implementation after review findings' \
          '### Merging a segment and recording it' \
-         '### Stopping one segment for a person'; do
+         '### Stopping one segment for a person' \
+         '### Holding a key whose stage halt waits for a person'; do
   n_body=$(grep -cxF -- "$h" "$RS_SKILL" || true)
   n_refs=$(grep -lxF -- "$h" "$RS_REFS"/*.md | wc -l | tr -d ' ')
   check "교대 「${h#\#* }」 가 본문에 없고 references 한 파일에만 표제로 있다" "${n_body:-0}|${n_refs}" "0|1"
@@ -2749,6 +2750,89 @@ for f in _common/approval-reflection.md design-reconverge/SKILL.md; do
   n=$(grep -cF -- '실패 — <종단>' "$SK/$f" || true)
   n2=$(grep -cF -- '실패 — <the end>' "$SK/$f" || true)
   check "반영 종단 ${f} 가 두 번째 같은 종단에 실패 줄을 쓰지 않는다" "$(( ${n:-0} + ${n2:-0} ))" "0"
+done
+# ---------------------------------------------------------------------------
+# The visual review judges completeness on the render, and what it could not
+# get fixed reaches the person who approves. The contract holds the axis, its
+# four items, the cap pass and the author's look at its own render; the two
+# generating skills each name the cap pass where they stop at the cap and keep
+# the third round's bytes unpolished; the two places that ask for approval show
+# the findings left. A copy that loses one passes a plain screen on zero
+# findings, passes bytes no reviewer saw, stops where it should go on, or
+# drops the findings left without anyone seeing them, and stays green.
+# ---------------------------------------------------------------------------
+while IFS='|' read -r who file lit; do
+  [ -n "$file" ] || continue
+  n=$(grep -cF -- "$lit" "$SK/$file" || true)
+  check "$who ${file} 가 「${lit}」 을 싣는다" "$([ "${n:-0}" -ge 1 ] && echo 예 || echo 아니오)" "예"
+done <<'EOF'
+완성도 축|visual/references/contract.md|**여섯 축**
+완성도 축|visual/references/contract.md|6. **시각적 완성도** — 렌더 이미지에서 아래 네 항목을 화면마다 판정한다.
+완성도 축|visual/references/contract.md|- `위계` — 첫 화면에서 이 화면의 주된 정보나 행동이
+완성도 축|visual/references/contract.md|- `여백과 밀도` — 한 그룹 안의 간격이
+완성도 축|visual/references/contract.md|- `구성` — 쓰임이 다른 구역이 눈으로 갈리고
+완성도 축|visual/references/contract.md|- `정렬` — 같은 단의 요소가 시작선이나 끝선을 함께 쓰고
+완성도 축|visual/references/contract.md|렌더가 있는데 이 줄이나 항목이 빠진 회차는 판정을 내지 못한 회차다.
+상한 통과|visual/references/contract.md|셋째 회차가 유효한 판정을 냈고, 막는 발견이 시각적 완성도 발견뿐이면 상한 통과다.
+상한 통과|visual/references/contract.md|하나라도 있거나 셋째 회차가 판정을 내지 못했으면 상한 통과가 아니고
+상한 통과|visual/references/contract.md|수정 반영 회차에는 상한 통과가 없다
+상한 통과|visual/SKILL.md|except on a 상한 통과 (`contract.md` §3), when only completeness findings are left after a third round that gave a valid verdict
+상한 통과|visual/SKILL.md|After the third failed round that is not a 상한 통과, AskUserQuestion
+상한 통과|visual/SKILL.md|On `ACCEPT` or a 상한 통과 (`contract.md` §3)
+상한 통과|visual-unattended/SKILL.md|The one exception is a 상한 통과 (`contract.md` §3)
+상한 통과|visual-unattended/SKILL.md|After the third failed round, a 상한 통과 (`contract.md` §3) goes to Step 4; any other halts at `review-cap`
+셋째 회차 바이트|visual/references/contract.md|**생성 검토의 셋째 회차는 `REJECT` 여도 다듬지 않는다.** 그 회차의 검토자가 본 뒤에는 화면 파일의 바이트를 바꾸지 않는다
+셋째 회차 바이트|visual/references/contract.md|다듬기도 토큰 블록 채우기도 하지 않는다. 그래서 그 회차의 `scan` 에 남은 토큰 블록 발견은 수정 목록 건수에 그대로 센다.
+셋째 회차 바이트|visual/references/contract.md|`3회 — 수정 목록 <n>건 — 건너뜀`
+셋째 회차 바이트|visual/references/contract.md|수정 반영 회차는 저자가 검토보다 먼저 고치므로 이 문단에 해당하지 않는다
+셋째 회차 바이트|visual/references/sidecar.md|생성 검토의 셋째 회차는 수정 목록이 있어도 `건너뜀` 이다
+셋째 회차 바이트|visual/SKILL.md|`REJECT` in round 1 or 2 → build the fix list and polish it
+셋째 회차 바이트|visual/SKILL.md|but do not polish: the screen files keep the bytes that round's reviewer saw
+셋째 회차 바이트|visual/SKILL.md|`REJECT` in round 3 → build the fix list and write the `**다듬기**` line with `건너뜀`
+셋째 회차 바이트|visual-unattended/SKILL.md|in rounds 1 and 2 polish it per `contract.md` §7
+셋째 회차 바이트|visual-unattended/SKILL.md|in round 3 do not polish it: the screen files keep the bytes that round's reviewer saw, and the `**다듬기**` line reads `건너뜀`
+자기 확인|visual/references/contract.md|**자기 확인.** 생성한 화면을 쓰고 토큰 블록을 채운 뒤, 첫 검토 회차 전에
+자기 확인|visual/SKILL.md|run the 자기 확인 of `contract.md` §6 once before the first review round
+자기 확인|visual-unattended/SKILL.md|run the 자기 확인 of `contract.md` §6 once before the first review round
+남은 완성도 발견|visual/references/sidecar.md|- <화면 id> · <항목> · <렌더의 자리> — <까닭>
+남은 완성도 발견|visual/SKILL.md|that screen's lines of `### 남은 완성도 발견`
+남은 완성도 발견|visual/SKILL.md|「완성도 판정 안 함 — 렌더 불가」
+남은 완성도 발견|visual-publish-unattended/SKILL.md|a group headed 「남은 완성도 발견 — 발행을 막지 않음」 with those screens' lines alone
+남은 완성도 발견|visual-publish-unattended/SKILL.md|「완성도 판정 안 함 — 렌더 불가」
+남은 완성도 발견|visual/SKILL.md|shown whatever `**검토 렌더**` reads
+남은 완성도 발견|visual/SKILL.md|「아래 발견은 렌더를 찍은 마지막 검토의 것이고, 그 뒤 바뀐 화면은 다시 판정하지 않았습니다」
+남은 완성도 발견|visual-publish-unattended/SKILL.md|The group, the count and the added risk stand whatever the sidecar's `**검토 렌더**` reads.
+남은 완성도 발견|visual-publish-unattended/SKILL.md|「아래 발견은 렌더를 찍은 마지막 검토의 것이고, 그 뒤 바뀐 화면은 다시 판정하지 않았습니다」
+검토 렌더 쓰기|visual/references/sidecar.md|`**검토**` 줄을 쓰는 모든 쓰기가 같은 쓰기에서 이 줄도 쓴다
+검토 렌더 쓰기|visual/references/sidecar.md|`**검토**` 줄을 쓰지 않는 쓰기는 이 줄을 바이트 그대로 옮긴다
+검토 렌더 쓰기|visual/references/contract.md|같은 쓰기에서 `**검토 렌더**` 줄도 `sidecar.md` §2 의 규칙으로 쓴다
+검토 렌더 쓰기|visual/SKILL.md|update `**검토**` and, in the same write, `**검토 렌더**` by the rule of `sidecar.md` §2
+검토 렌더 쓰기|visual/SKILL.md|write `**검토**` as that paragraph says and `**검토 렌더**` by the rule of `sidecar.md` §2 in the same write
+검토 렌더 쓰기|visual/SKILL.md|in the same sidecar write that sets `**검토**` and `**검토 렌더**` (`sidecar.md` §2)
+검토 렌더 쓰기|visual-unattended/SKILL.md|writes the `**검토 렌더**` line by the rule of `sidecar.md` §2
+검토 렌더 쓰기|visual-publish-unattended/SKILL.md|That write also sets the `**검토 렌더**` line by the rule of `sidecar.md` §2
+이관 수정본의 발견|visual-publish-unattended/SKILL.md|`${CC_PIPELINE_RUN_DIR}/visual-migration/<s>.<the screen file's name>.review`
+이관 수정본의 발견|visual-publish-unattended/SKILL.md|Write the record first and the copy after it
+이관 수정본의 발견|visual-publish-unattended/SKILL.md|A name ending `.review` is a review record, never a copy
+이관 수정본의 발견|visual-publish-unattended/SKILL.md|When sub-step 2 published a regeneration copy, whichever invocation wrote it, the same write takes the revision's result from the review record beside that copy
+이관 수정본의 발견|visual-publish-unattended/SKILL.md|and it replaces this screen's lines of `### 남은 완성도 발견` with the record's
+이관 수정본의 발견|visual-publish-unattended/SKILL.md|「화면 <id> 의 남은 완성도 발견을 갱신하지 못했습니다 — 보이는 발견은 앞선 버전의 것입니다」
+이관 수정본의 발견|visual-publish-unattended/SKILL.md|a record with no copy of its name beside it, or whose `**사본 sha256**` is not that copy's, was cut off between the two writes and is not read
+이관 수정본의 발견|visual-publish-unattended/SKILL.md|or the one line `그대로` when there is no such record
+이관 수정본의 발견|visual-publish-unattended/SKILL.md|in the latest record of every other screen whose copy is not published yet, and leaves the rest of that record byte for byte
+검토 렌더 쓰기|visual/references/sidecar.md|국면이 시작할 때 값이 `불가(환경)` 이었고 그 국면이 사이드카의 화면을 모두 검토하지는 않았으면 `불가(환경)` 으로 둔다
+이관 수정본의 발견|visual-publish-unattended/SKILL.md|remove every regeneration copy of that screen, of any serial, and every review record of it
+이관 수정본의 발견|visual/references/sidecar.md|수정본을 발행한 화면에서는 `**검토**`·`**검토 렌더**`·`**다듬기**`·`**레퍼런스 입력**` 줄과 그 화면의 `### 남은 완성도 발견` 줄도 같은 쓰기에서 바뀐다
+EOF
+# A copy an earlier invocation wrote is published by a later one, so a write
+# tied to the invocation that made the copy leaves the previous version's lines.
+n=$(grep -cF -- 'of this invocation wrote' "$SK/visual-publish-unattended/SKILL.md" || true)
+check "이관 수정본의 발견 visual-publish-unattended/SKILL.md 가 이번 호출이 쓴 사본으로 좁히지 않는다" "${n:-0}" "0"
+# The notice that nothing was rendered is added to the findings left; a copy
+# that shows it in their place hides them from the person who approves.
+for file in visual/SKILL.md visual-publish-unattended/SKILL.md; do
+  n=$(grep -cF -- '「완성도 판정 안 함 — 렌더 불가」 instead' "$SK/$file" || true)
+  check "남은 완성도 발견 ${file} 가 렌더 불가 안내로 발견을 대신하지 않는다" "${n:-0}" "0"
 done
 # ---------------------------------------------------------------------------
 # A base resolution narrows its push check to the files both sides of the merge

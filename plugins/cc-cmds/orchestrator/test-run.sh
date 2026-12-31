@@ -1505,7 +1505,10 @@ if machine_slept_since "$(now_epoch)"; then bad "절전 판별자" "미래 시�
 # 12. Ledger is append-only and machine-readable
 # ---------------------------------------------------------------------------
 ledger_row 'stage-result' "세그먼트=segA" "스테이지=S4" "종료 코드=0" "종단 부류=정상 완료"
-check "원장 마지막 값 조회" "$(ledger_last 'stage-result' '종단 부류')" "정상 완료"
+case "$(grep -F '`stage-result`' "$LEDGER" | tail -1)" in
+  *'| 종단 부류=정상 완료 |'*) ok "원장 마지막 행이 넘긴 필드를 싣는다" ;;
+  *) bad "원장 마지막 행이 넘긴 필드를 싣는다" "$(grep -F '`stage-result`' "$LEDGER" | tail -1)" ;;
+esac
 before=$(grep -c . "$LEDGER")
 ledger_row 'cost' "누적 usd=0.42"
 after=$(grep -c . "$LEDGER")
@@ -4076,7 +4079,8 @@ if sed -n '/^past_deadline()/,/^}/p' "$DRIVER" | grep_all_q -E 'kill|reap_orphan
 else
   ok "마감은 kill 신호가 아니다"
 fi
-if sed -n '/^segment_cycle()/,/^}/p' "$DRIVER" | grep -B8 'merge_gate "\$seg"' | grep_all_q 'past_deadline'; then
+if sed -n '/^segment_cycle()/,/^}/p' "$DRIVER" | grep -B8 'merge_gate "\$seg"' | grep_all_q 'driver_merge_fresh_loop' \
+   && sed -n '/^driver_merge_fresh_loop()/,/^}/p' "$DRIVER" | grep_all_q 'past_deadline'; then
   ok "마감 이후에는 머지하지 않는다 (인라인 실행이라 「비행 중 완주」에 덮이지 않는다)"
 else
   bad "마감" "마감 뒤에도 머지가 난다"
@@ -5738,8 +5742,8 @@ done
 LEDGER_SAVE="$LEDGER"
 LEDGER="$WORK/ledger-norm.md"; : > "$LEDGER"
 ledger_row 'segment' "id=SP" "선행=SA|SB" "사유=파이프 | 가 든 산문"
-# 행 텍스트를 직접 본다 — `ledger_last` 는 마지막 필드가 아닌 값에 후행 공백을
-# 남기므로, 그것으로 재면 정규화가 아니라 판독기의 손질을 재게 된다.
+# 행 텍스트를 직접 본다 — 필드를 떼어 읽는 판독기로 재면 정규화가 아니라 그
+# 판독기의 손질을 재게 된다.
 case "$(grep -F 'id=SP' "$LEDGER")" in
   *'| 선행=SA/SB |'*) ok "값 안의 파이프가 슬래시로 바뀐다" ;;
   *) bad "필드 정규화" "$(grep -F 'id=SP' "$LEDGER")" ;;
@@ -7686,6 +7690,25 @@ check "마감이 지났으면 예산이 남아도 기다리지 않는다" "$(pr_
 check "마감이 지났으면 재조회가 없다" "$(grep -c . "$GH27/calls" || printf 0)" "1"
 eval "$PD27_SAVE"
 
+# 예산은 세그먼트마다 하나다. 머지 루프는 바퀴마다 머지 게이트를 통째로 다시 부르므로,
+# 부를 때마다 새로 세면 루프를 도는 만큼 대기가 늘어난다. 명령 치환이 아니라 그 셸에서
+# 불러야 쓴 수가 남는다.
+: > "$GH27/calls"; printf '8\n' > "$GH27/codes"
+CC_ORCH_CHECKS_WAIT_SEC=3; export CC_ORCH_CHECKS_WAIT_SEC
+CHECKS_TRIES_SPENT=0
+pr_checks_settle o/r 1 0 >/dev/null
+check "대기는 예산만큼 다시 묻고 마지막 코드를 PR_CHECKS_RC 에 남긴다" \
+  "$PR_CHECKS_RC/$CHECKS_TRIES_SPENT/$(grep -c . "$GH27/calls" || printf 0)" "8/3/4"
+pr_checks_settle o/r 1 0 >/dev/null
+check "다시 불러도 예산은 새로 생기지 않는다" \
+  "$PR_CHECKS_RC/$CHECKS_TRIES_SPENT/$(grep -c . "$GH27/calls" || printf 0)" "8/3/5"
+merge_unknown_retry seg27 "시험" 2>/dev/null; RC27A=$?
+CHECKS_TRIES_SPENT=2
+merge_unknown_retry seg27 "시험" 2>/dev/null; RC27B=$?
+check "판정 미상의 재시도도 같은 예산을 쓴다 — 남으면 3, 다 쓰면 4" \
+  "$RC27A/$RC27B/$CHECKS_TRIES_SPENT" "4/3/3"
+CHECKS_TRIES_SPENT=0
+
 # 그리고 머지 게이트가 그 값을 실제로 갈라 읽는가. 위 셋이 전부 초록인 채로
 # 게이트가 여전히 참/거짓으로 읽으면 밤은 그대로 잃는다.
 #
@@ -7724,6 +7747,25 @@ case "$PARK27" in
   *"체크 실패"*|*"체크가 실패"*) bad "머지 게이트" "진행 중인 체크를 실패로 적었다: $PARK27" ;;
   *) ok "진행 중인 체크를 실패로 적지 않는다" ;;
 esac
+# 상한에서 끊긴 조회는 답이 아니다. 「PR 이 없다」나 「체크 실패」로 읽으면 네트워크가
+# 느렸을 뿐인 세그먼트가 사람을 기다리는 park 가 된다.
+cut27() {  # cut27 <예산> — PR 조회가 상한에서 끊긴 머지 게이트의 종료 코드
+  (
+    CC_ORCH_CHECKS_WAIT_SEC=$1; CHECKS_TRIES_SPENT=0
+    park() { printf '%s\n' "$*" >> "$PARK27_FILE"; }
+    seg_alias()  { printf 'home'; }
+    alias_slug() { printf 'o/r'; }
+    authorized() { return 0; }
+    gh() { return "$GH_READ_CUT"; }
+    merge_gate seg27 br27 >/dev/null 2>&1
+    printf '%s' "$?"
+  )
+}
+: > "$PARK27_FILE"
+check "끊긴 PR 조회는 park 가 아니라 재시도(3), 예산이 없으면 park 없는 4 다" \
+  "$(cut27 1)/$(cut27 0)/$(grep -c . "$PARK27_FILE" || true)" "3/4/0"
+unset -f cut27
+
 # 그리고 `--required` 를 쓸지 말지를 고르는 선택자가 실제로 갈리는가. 위 스텁은
 # `*"pr checks"*` 한 팔로 두 철자를 모두 받으므로 이 배선에 커버리지가 0 이었고,
 # 그 사이 `required_rows` 는 어떤 입력으로도 "0" 이 되지 않아 선택자가 1 에
@@ -7802,6 +7844,49 @@ case "$(cat "$REQ27/park")" in
   *) bad "머지 게이트" "비필수 실패 팔에 도달하지 못했다: $(cat "$REQ27/park")" ;;
 esac
 unset -f req27_run req27_polled
+
+# 재합류한 HEAD 의 검사 목록은 push 뒤로 계속 늘어난다. 읽은 순간의 줄이 모두 통과여도 한 폴링
+# 간격 뒤의 목록이 같을 때만 머지하고, 리뷰한 HEAD 그대로면 목록을 더 읽지 않는다.
+RJ27="$WORK/rj27"; mkdir -p "$RJ27/wt"
+( cd "$RJ27/wt" && git init -q && git -c user.email=t@example.invalid -c user.name=T \
+    -c commit.gpgsign=false commit -q --allow-empty -m one ) >/dev/null 2>&1
+RJ27_HEAD=$( cd "$RJ27/wt" && git rev-parse HEAD )
+rj27() {  # rj27 <리뷰 HEAD> <첫 목록> <둘째 목록> — 종료 코드/머지 횟수/목록을 읽은 횟수
+  : > "$RJ27/lists"; : > "$RJ27/merges"
+  (
+    CC_ORCH_CHECKS_WAIT_SEC=5; CHECKS_TRIES_SPENT=0; DOC=""
+    RJ27_RV=$1; RJ27_A=$2; RJ27_B=$3
+    park() { :; }; warn() { :; }; ledger_row() { :; }; base_fetch() { :; }
+    seg_alias() { printf 'home'; }; alias_slug() { printf 'o/r'; }; authorized() { return 0; }
+    wt_path() { printf '%s' "$RJ27/wt"; }; base_sha() { printf 'b'; }; plan_deps() { :; }
+    review_head_of() { printf '%s' "$RJ27_RV"; }; review_next_of() { printf '머지'; }
+    merge_head_is_reviewed() { return 0; }; run_gate_call() { return 0; }
+    gh() {
+      case "$*" in
+        *"pr list"*) printf '77\n' ;;
+        *"pr view"*) printf '%s\n' "$RJ27_HEAD" ;;
+        *"pr merge"*) printf 'x\n' >> "$RJ27/merges" ;;
+        *"--json name,workflow,bucket"*)
+          printf 'x\n' >> "$RJ27/lists"
+          if [ "$(grep -c . "$RJ27/lists")" = 1 ]; then printf '%b' "$RJ27_A"; else printf '%b' "$RJ27_B"; fi ;;
+        *"pr checks"*--required*) return 1 ;;
+      esac
+    }
+    rc=0; merge_gate seg27 br27 >/dev/null 2>&1 || rc=$?
+    printf '%s/%s/%s' "$rc" "$(grep -c . "$RJ27/merges" || true)" "$(grep -c . "$RJ27/lists" || true)"
+  )
+}
+RJ27_P='W1\tc1\tpass\n'
+check "재합류한 HEAD 의 둘째 목록에 진행 중 줄이 늘었으면 머지하지 않고 3 이다" \
+  "$(rj27 old "$RJ27_P" "${RJ27_P}W1\tc2\tpending\n")" "3/0/2"
+check "재합류한 HEAD 의 두 목록이 같아도 진행 중 줄이 있으면 3 이다" \
+  "$(rj27 old "${RJ27_P}W1\tc2\tpending\n" "${RJ27_P}W1\tc2\tpending\n")" "3/0/2"
+check "재합류한 HEAD 의 두 목록이 같고 취소된 줄이 있으면 다시 읽지 않고 행위 park 로 2 다" \
+  "$(rj27 old "${RJ27_P}W1\tc2\tcancel\n" "${RJ27_P}W1\tc2\tcancel\n")" "2/0/2"
+check "재합류한 HEAD 의 두 목록이 같고 모두 통과면 머지한다" "$(rj27 old "$RJ27_P" "$RJ27_P")" "0/1/2"
+check "재합류한 HEAD 의 목록이 비었으면 3 이다" "$(rj27 old '' '')" "3/0/1"
+check "HEAD 가 리뷰한 그대로면 목록을 더 읽지 않고 머지한다" "$(rj27 "$RJ27_HEAD" '' '')" "0/1/0"
+unset -f rj27
 unset CC_ORCH_CHECKS_POLL_SEC CC_ORCH_CHECKS_WAIT_SEC
 
 # `gh` 만 걷는다 — 이것은 드라이버의 함수가 아니라 PATH 의 실물이라 지워야 뒤쪽

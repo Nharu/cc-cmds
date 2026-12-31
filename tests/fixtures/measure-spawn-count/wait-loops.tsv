@@ -27,6 +27,9 @@ plugins/cc-cmds/orchestrator/ci-budget.sh	cc_ci_budget_count	제외	살아 있�
 plugins/cc-cmds/orchestrator/route.sh	route__lock_acquire	제외	살아 있는 스테이지를 기다리지 않는다 — 라우팅 표의 락을 대기 예산 안에서 다시 시도한다
 plugins/cc-cmds/orchestrator/fleet.sh	fleet_shift_chain	제외	폴링 대기가 아니다 — 교대 호출을 전경에서 다시 부르는 반복이고, 한 바퀴는 교대 하나가 끝난 뒤에 돈다
 plugins/cc-cmds/orchestrator/fleet.sh	fleet_job_wait_repairs	제외	살아 있는 스테이지를 기다리지 않는다 — 잡 끝에서 수리 런이 끝나기를 FLEET_REPAIR_WAIT_MAX_SECONDS 안에서 1초마다 본다
+plugins/cc-cmds/orchestrator/merge-fresh.sh	merge_turn__lock	제외	살아 있는 스테이지를 기다리지 않는다 — 머지 차례 임계 구역의 락을 0.2초 간격으로 MERGE_TURN_LOCK_WAIT_SECONDS 안에서 다시 시도한다
+plugins/cc-cmds/orchestrator/run.sh	driver_merge_fresh_loop	제외	살아 있는 스테이지를 기다리지 않는다 — 베이스 신선도와 머지 차례를 검사 폴링 간격으로 다시 읽고, 차례를 기다리는 동안은 마감이, 읽지 못한 판정은 검사 시도 예산이 끝을 정한다
+plugins/cc-cmds/orchestrator/run.sh	driver_wait_pushed_head	제외	살아 있는 스테이지를 기다리지 않는다 — push 한 HEAD 의 검사가 PR 에 등록되기를 MERGE_TURN_REGISTER_SECS 안에서 원격 조회로 폴링한다
 plugins/cc-cmds/orchestrator/fleet.sh	fleet_lane_census	제외	살아 있는 스테이지를 기다리지 않는다 — 레인 조사 자식을 정해진 예산(밀리초) 안에서 0.1초마다 본다
 plugins/cc-cmds/orchestrator/fleet.sh	fleet_backlog_lock	제외	살아 있는 스테이지를 기다리지 않는다 — 백로그 락을 FLEET_BACKLOG_LOCK_WAIT_SECONDS 초 안에서 다시 시도한다
 plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_gh	제외	살아 있는 스테이지를 기다리지 않는다 — gh 호출 자식 하나를 FLEET_MASTER_GH_SECONDS 초 안에서 0.2초마다 본다

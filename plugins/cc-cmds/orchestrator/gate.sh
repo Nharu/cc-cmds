@@ -36835,6 +36835,7 @@ gate_shift_halt_site_table() {
 push원격불일치|없음|원격 가지가 왜 어긋났고 어느 쪽을 남길지는 원격을 본 사람만 안다|사람이 원격 가지를 맞춘 뒤, 다음 교대가 이 세그먼트의 push 를 다시 시도한다
 도달 거부|없음|그 행위가 닿는 곳에 이 런이 닿아도 되는지는 사람만 정한다|막힌 행위가 CI 재실행이면, 사람이 GitHub 에서 실패한 실행을 다시 돌려 그 결과가 나온 뒤(또는 지금 실패를 그대로 이 head 의 재실행 결과로 받기로 하고) 고른다 — 다음 교대의 재실행 행위가 이 답을 이 head 의 재실행 회차로 기록하고 게이트는 재실행을 내지 않는다. 막힌 행위가 라벨 인정이면, 다음 교대가 이 head 의 실패한 워크플로 실행 전체를 다시 돌리는 회차를 열고(CI 시간이 한 번 더 든다) 그 결과로 다시 판정한다 — 라벨이 있어야 통과하는 체크면 GitHub 에서 라벨을 붙인 뒤 고른다 — 그 회차를 보낼 수 없으면 재실행 판정으로 다시 이 자리에 선다. 다른 행위는 다음 교대가 한 번 더 내고, 게이트가 같은 판정을 내리면 다시 park 되어 이 자리에 다시 선다
 베이스 해소 한도|없음|어느 베이스 위에 다시 쌓을지는 사람만 정한다|사람이 베이스를 정해 이 세그먼트의 가지에 해소를 올린 뒤, 다음 교대가 그 해소를 리뷰에 보낸다 — 코드 충돌 수는 세그먼트마다 쌓이므로 교대의 해소 파견은 다시 열리지 않는다
+재합류 한도|없음|줄 밖에서 머지가 거듭 들어오는 까닭과 이 세그먼트를 더 기다릴지는 사람만 정한다|되풀이할 행위는 없다 — 다음 교대가 이 세그먼트의 「다음」 을 다시 읽고 줄에 다시 선다. 재합류 셈은 이 답 뒤에만 처음부터 다시 센다
 워크트리 기록 없음|가능|교대가 기록에서 고를 근거를 찾지 못했다 — 어느 선택지인지는 사람이 고른다|다음 교대가 세그먼트 행의 워크트리를 다시 읽고 이 세그먼트를 다시 시도한다
 종료 조건 11 판독 불가|없음|리뷰가 덮지 않은 이 머지를 그대로 받아들일지는 사람만 정한다|사람이 워크트리를 머지 앞 가지 끝으로 되돌리거나 지워진 워크트리를 되살린 뒤, 다음 교대가 가지 끝을 다시 읽고 종료 조건 11 판정을 다시 시도한다
 대상 훅 거절|없음|대상 저장소의 훅 규칙이 그 행위를 왜 막는지, 규칙과 행위 중 어느 쪽을 바꿀지는 그 저장소를 맡은 사람만 정한다|사람이 대상 저장소의 훅이나 그 행위를 고친 뒤, 이 답이 거절 조건을 옮기므로 다음 교대가 이 세그먼트의 막힌 행위를 다시 시도한다
@@ -36931,6 +36932,8 @@ push원격불일치|세그먼트 park|이 세그먼트의 변경이 원격에 �
 도달 거부|세그먼트 park|막힌 행위가 이번 런에서 실행되지 않고 이 세그먼트와 기대는 세그먼트가 빠집니다
 베이스 해소 한도|재시도|사람이 해소를 올리기 전에 고르면 리뷰할 해소가 없어 같은 자리에 다시 섭니다
 베이스 해소 한도|세그먼트 park|이 세그먼트가 베이스와 충돌한 채 이번 런에서 빠지고, 다음 런에서 해소부터 다시 해야 합니다
+재합류 한도|재시도|줄 밖 머지가 계속되면 재합류를 다시 세 번까지 하고 같은 자리에 다시 서며, 그동안 CI 시간이 재합류마다 듭니다
+재합류 한도|세그먼트 park|이 세그먼트가 머지되지 않은 채 이번 런에서 빠지고, 이 세그먼트에 기대는 세그먼트도 함께 빠집니다
 워크트리 기록 없음|재시도|세그먼트 행의 워크트리가 여전히 읽히지 않으면 같은 자리에 다시 섭니다
 워크트리 기록 없음|세그먼트 park|이 세그먼트와 기대는 세그먼트가 이번 런에서 빠지고, 다시 넣으려면 사람이 park 를 풀어야 합니다
 종료 조건 11 판독 불가|재시도|상태를 바꾸지 않고 고르면 같은 거절에 다시 닿고, 같은 상태의 두 번째 재시도는 거절됩니다. 그동안 런이 끝나지 않습니다
@@ -41212,7 +41215,9 @@ gate_base_remote_tip() {
   # gate_base_remote_tip <alias> <dir> — T: the tip the remote reports for the
   # target's base branch, a 40-character sha, or 1 with the reason on stderr.
   # `GIT_TERMINAL_PROMPT=0` for the reason `base_fetch_ref` gives: a credential
-  # prompt in an unattended night is a wait nobody answers.
+  # prompt in an unattended night is a wait nobody answers. The read is bounded
+  # by GATE_MERGE_REMOTE_SECONDS: the merge guard calls it while a turn is held,
+  # and a remote that never answers must end in a refusal that can be retried.
   local al=$1 dir=$2 slug br out sha
   slug=$(target_field "$al" '원격 슬러그' 2>/dev/null || true)
   br=$(base_branch "$al" 2>/dev/null || true)
@@ -41220,8 +41225,9 @@ gate_base_remote_tip() {
     warn "cannot ask the remote for the base — target '$al' has no 원격 슬러그 or base branch"
     return 1
   fi
-  if ! out=$(cd "$dir" 2>/dev/null && GIT_TERMINAL_PROMPT=0 git ls-remote "https://github.com/$slug.git" "refs/heads/$br" 2>/dev/null); then
-    warn "git ls-remote did not answer for https://github.com/$slug.git refs/heads/$br"
+  if ! out=$(cd "$dir" 2>/dev/null && GIT_TERMINAL_PROMPT=0 gate_metrics_timed "$GATE_MERGE_REMOTE_SECONDS" \
+               git ls-remote "https://github.com/$slug.git" "refs/heads/$br" 2>/dev/null); then
+    warn "git ls-remote did not answer for https://github.com/$slug.git refs/heads/$br within ${GATE_MERGE_REMOTE_SECONDS}s"
     return 1
   fi
   sha=$(printf '%s\n' "$out" | GATE_FEQ_V="refs/heads/$br" awk '$2 == ENVIRON["GATE_FEQ_V"] { n++; s = $1 } END { if (n == 1) print s }')
@@ -41797,10 +41803,13 @@ gate_base_next() {
   # class there would turn a merge the rule lets through into a review.
   # A worktree or a sha that does not resolve leaves the table's value: the
   # merge rule reads the same HEAD and refuses on its own.
-  # After the conflict arm, a check of that subject that moved (`이동`) while
-  # GitHub reads the pull request at the worktree HEAD as `DIRTY` is
-  # `master 재합류` (`gate_base_github_rejoin_row_due`), once per segment.
-  local seg=$1 nx=$2 wt brow subj rc=0
+  # After the conflict arm come the merge turn's values (`gate_merge_turn_next`):
+  # the rejoin cap, a stale base under a held turn, and — under a held turn too
+  # — a check of that subject that moved (`이동`) while GitHub reads the pull
+  # request at the worktree HEAD as `DIRTY`, which is `master 재합류` once per
+  # segment (`gate_base_github_rejoin_row_due`); then a segment in line that
+  # cannot take the turn, `머지 차례 대기`.
+  local seg=$1 nx=$2 wt brow subj rc=0 mt
   subj=$(gate_base_subject "$seg" "$nx") || rc=$?
   case "$rc" in
     0) : ;;
@@ -41814,10 +41823,11 @@ gate_base_next() {
     if [ "$(gate_base_conflict_count "$seg")" -gt 3 ]; then printf '베이스 해소 한도'; else printf '베이스 해소'; fi
     return 0
   fi
-  if gate_base_github_rejoin_row_due "$seg" "$subj"; then
-    printf 'master 재합류'; return 0
-  fi
-  printf '%s' "$nx"
+  # Asked with GATE_MERGE_TURN_OVERLAY_OFF the turn's values are left out — what
+  # base-check reads to decide whether to stand in line.
+  if [ -n "${GATE_MERGE_TURN_OVERLAY_OFF:-}" ]; then printf '%s' "$nx"; return 0; fi
+  mt=$(gate_merge_turn_next "$seg" "$subj" "$brow" "$nx")
+  printf '%s' "${mt:-$nx}"
 }
 
 gate_base_subject() {
@@ -41919,6 +41929,579 @@ gate_base_github_read() {
   printf '%s\t%s' "$st" "$hh"
 }
 
+# ---------------------------------------------------------------------------
+# MERGE FRESHNESS AND THE MERGE TURN.
+#
+# A merge lands only when the base tip read inside the merge act is an ancestor
+# of the HEAD being merged, or what the HEAD lacks touches the repository's
+# release paths alone, and only from the run that holds the repository's merge
+# turn on this machine. The verdict and the turn are `merge-fresh.sh`'s; the
+# functions below wire them into the gate: the guard ahead of every act that
+# moves a base, the `신선도` field and the line of `base-check`, the turn's
+# values of the base overlay, the settle that hands a turn back, and what the
+# hand-off and the relay read.
+#
+# THE GUARD IS WHAT KEEPS A STALE MERGE OUT; THE TURN ONLY SAVES REWORK. A turn
+# handed out wrongly, or a merge from outside the line, still meets a base tip
+# read again right before the merge command.
+# ---------------------------------------------------------------------------
+GATE_MERGE_REMOTE_SECONDS=${GATE_MERGE_REMOTE_SECONDS:-60}
+GATE_MERGE_STUCK_SECONDS=${GATE_MERGE_STUCK_SECONDS:-3600}
+GATE_MERGE_UNKNOWN_WAKE_SECONDS=${GATE_MERGE_UNKNOWN_WAKE_SECONDS:-300}
+GATE_MERGE_UNKNOWN_MAX=${GATE_MERGE_UNKNOWN_MAX:-3}
+GATE_MERGE_REJOIN_MAX=${GATE_MERGE_REJOIN_MAX:-3}
+GATE_MERGE_BIND='해당없음'
+
+gate_base_tip() {
+  # gate_base_tip <alias> <dir> — T, the base tip a merge is judged against: the
+  # remote slug's tip (`gate_base_remote_tip`) when the target has a slug, else
+  # `origin`'s when the repository has that remote, else the local
+  # `refs/heads/<base>`. A remote read is bounded by GATE_MERGE_REMOTE_SECONDS;
+  # past it or on any failure, 1 with the reason on stderr, which the callers
+  # read as `미상`.
+  local al=$1 dir=$2 slug br out="" sha
+  slug=$(target_field "$al" '원격 슬러그' 2>/dev/null || true)
+  if [ -n "$slug" ]; then
+    gate_base_remote_tip "$al" "$dir"
+    return
+  fi
+  br=$(base_branch "$al" 2>/dev/null || true)
+  if [ -z "$br" ]; then
+    warn "cannot read the base tip — target '$al' has no base branch"
+    return 1
+  fi
+  if (cd "$dir" 2>/dev/null && git remote get-url origin >/dev/null 2>&1); then
+    if ! out=$(cd "$dir" 2>/dev/null && GIT_TERMINAL_PROMPT=0 gate_metrics_timed "$GATE_MERGE_REMOTE_SECONDS" \
+                 git ls-remote origin "refs/heads/$br" 2>/dev/null); then
+      warn "git ls-remote origin did not answer for refs/heads/$br within ${GATE_MERGE_REMOTE_SECONDS}s"
+      return 1
+    fi
+    sha=$(GATE_FEQ_V="refs/heads/$br" awk '$2 == ENVIRON["GATE_FEQ_V"] { n++; s = $1 } END { if (n == 1) print s }' <<<"$out")
+  else
+    sha=$(gate_commit_in "$dir" "refs/heads/$br" || true)
+  fi
+  case "$sha" in
+    *[!0-9a-f]*|'') warn "no single tip for refs/heads/$br: ${out:-(nothing)}"; return 1 ;;
+  esac
+  [ "${#sha}" -eq 40 ] || { warn "the base tip is not a full sha: $sha"; return 1; }
+  printf '%s' "$sha"
+}
+
+gate_merge_why_fit() {
+  # gate_merge_why_fit <계열> <사유> <field=value of the rest>… — the `사유` as
+  # the row can carry it: cut from its end to what GATE_ROW_MAX leaves beside
+  # the other fields, which are never cut. 1 when the row does not fit even so;
+  # the caller then writes no row.
+  local series=$1 why=$2 n room
+  shift 2
+  n=$(gate_row_projected_bytes "$series" "$@" '사유=')
+  room=$((GATE_ROW_MAX - n))
+  [ "$room" -ge 1 ] || return 1
+  why=$(gate_row_safe "${why:--}" "$room")
+  n=$(gate_row_projected_bytes "$series" "$@" "사유=$why")
+  [ "$n" -le "$GATE_ROW_MAX" ] || return 1
+  printf '%s' "$why"
+}
+
+gate_merge_turn_record() {
+  # gate_merge_turn_record <segment> <repo> <행위> <사유> <상대> <순번> — the
+  # recorder `merge-fresh.sh` calls whenever this run changes a turn: one
+  # `머지 차례` row in this run's ledger. The state directory answers who holds
+  # the turn now; the row is history and the rejoin count's ground.
+  local why at
+  at=$(now_iso)
+  if ! why=$(gate_merge_why_fit '머지 차례' "$4" "세그먼트=${1:--}" "레포=${2:--}" "행위=${3:--}" \
+               "상대=${5:--}" "순번=${6:--}" "기록 시각=$at"); then
+    warn "the \`머지 차례\` row (행위=$3, 세그먼트=$1) does not fit in ${GATE_ROW_MAX} bytes — not written"
+    return 0
+  fi
+  gate_append '머지 차례' "세그먼트=${1:--}" "레포=${2:--}" "행위=${3:--}" "사유=$why" \
+    "상대=${5:--}" "순번=${6:--}" "기록 시각=$at"
+}
+
+gate_merge_turn_rd() {
+  # gate_merge_turn_rd <alias> <dir> — the target's merge-turn directory, named
+  # by its remote slug, or by its git common directory when it has none.
+  local slug
+  slug=$(target_field "$1" '원격 슬러그' 2>/dev/null || true)
+  merge_turn_repo_dir "$slug" "$2"
+}
+
+gate_merge_turn_rd_of() {
+  # gate_merge_turn_rd_of <segment> — the merge-turn directory of the
+  # segment's target, or 1.
+  local al
+  al=$(gate_segment_target_alias "$1" || true)
+  [ -n "$al" ] || return 1
+  gate_merge_turn_rd "$al" "$(gate_segment_worktree "$1" || true)"
+}
+
+gate_merge_turn_repo_name() {
+  # gate_merge_turn_repo_name <repo dir> — the repository the state directory
+  # stands for, as its `name` file spells it.
+  local n=""
+  { IFS= read -r n; } 2>/dev/null < "$1/name" || :
+  printf '%s' "${n:-${1##*/}}"
+}
+
+gate_merge_turn_enter() {
+  # gate_merge_turn_enter <segment> <alias> <repo dir> — stand in line and try
+  # for the turn: 0 when this run's entry holds it, else `merge_turn_try`'s
+  # line and its status, 2 for an item of a format this version does not read.
+  # A driver's pid and fingerprint ride in MERGE_TURN_DRIVER_PID/FP, which
+  # `merge_turn_join` reads itself.
+  local rc=0 slug
+  slug=$(target_field "$2" '원격 슬러그' 2>/dev/null || true)
+  MERGE_TURN_REPO_NAME="$slug" merge_turn_join "$3" "$RUN_ID" "$RUN_DIR" "$1" gate_merge_turn_record || rc=$?
+  case "$rc" in
+    0) merge_turn_try "$3" "$RUN_ID" "$1" gate_merge_turn_record ;;
+    2) printf '형식 모름\t0\t\n'; return 2 ;;
+    *) printf '차례 없음\t0\t\n'; return 1 ;;
+  esac
+}
+
+gate_merge_turn_tally() {
+  # gate_merge_turn_tally <segment> — `<셈>\t<한도>\t<첫 재합류>` from the ledger:
+  # the segment's `재합류` rows with `사유=줄 밖 머지`, counted across turns and
+  # started over only by a person's `재시도`; 1 when its last `놓음 사유=재합류
+  # 한도` row has no `재시도` after it; and 1 when this turn — the rows since
+  # the last `잡음` — already had a rejoin.
+  [ -n "${LEDGER:-}" ] && [ -f "$LEDGER" ] || { printf '0\t0\t0'; return 0; }
+  GATE_FEQ_V="$1" LC_ALL=C awk '
+    function fld(line, key,   n, i, a) {
+      n = split(line, a, " [|] ")
+      for (i = 1; i <= n; i++) if (index(a[i], key "=") == 1) return substr(a[i], length(key) + 2)
+      return ""
+    }
+    BEGIN { seg = ENVIRON["GATE_FEQ_V"] }
+    index($0, "- `머지 차례` ") == 1 {
+      if (fld($0, "세그먼트") != seg) next
+      a = fld($0, "행위"); w = fld($0, "사유")
+      if (a == "잡음") f = 0
+      else if (a == "재합류") { f = 1; if (w == "줄 밖 머지") r++ }
+      else if (a == "놓음" && w == "재합류 한도") cap = 1
+      next
+    }
+    index($0, "- `중단 답` ") == 1 {
+      if (fld($0, "세그먼트") == seg && fld($0, "선택지") == "재시도") { cap = 0; r = 0 }
+    }
+    END { printf "%d\t%d\t%d", r, cap, f }
+  ' "$LEDGER" 2>/dev/null || printf '0\t0\t0'
+}
+
+gate_merge_turn_next() {
+  # gate_merge_turn_next <segment> <subject> <latest 베이스 판정 row> <table's
+  # value> — the merge turn's values of the base overlay, in order, or nothing
+  # for the table's value:
+  #   a `재합류 한도` release with no `재시도` after it      재합류 한도
+  #   held, stale, the count at the cap and this turn's
+  #     first rejoin already made                            재합류 한도
+  #   held, `이동` and stale                                 master 재합류
+  #   held, GitHub read `DIRTY` and that rejoin unspent       master 재합류
+  #   in line and the turn cannot be taken                    머지 차례 대기
+  # Only the latest row about the same subject counts as stale. Every value but
+  # the first stands only on a merging table value: a turn is taken for a
+  # merge, and an entry left in line must not hide another value. The state is
+  # read without a sweep, because the snapshot and the forecast only read.
+  local seg=$1 subj=$2 brow=$3 nx=$4 rd st tally n cap first wt
+  tally=$(gate_merge_turn_tally "$seg")
+  IFS=$'\t' read -r n cap first <<<"$tally"
+  if [ "$cap" = 1 ]; then printf '재합류 한도'; return 0; fi
+  case "$nx" in 머지|'이월 머지'|선머지) ;; *) return 0 ;; esac
+  rd=$(gate_merge_turn_rd_of "$seg" 2>/dev/null) || return 0
+  st=$(merge_turn_state "$rd" "$RUN_ID" "$seg"); st=${st%%$'\t'*}
+  case "$st" in
+    쥠)
+      wt=$(gate_segment_worktree "$seg")
+      if [ "$(gate_row_field "$brow" '신선도')" = '낡음' ] \
+         && [ "$(gate_commit_in "$wt" "$(gate_row_field "$brow" '판정 HEAD')" || true)" = "$subj" ]; then
+        if [ "$n" -ge "$GATE_MERGE_REJOIN_MAX" ] && [ "$first" = 1 ]; then printf '재합류 한도'; return 0; fi
+        if [ "$(gate_row_field "$brow" '판정')" = '이동' ]; then printf 'master 재합류'; return 0; fi
+      fi
+      if gate_base_github_rejoin_row_due "$seg" "$subj"; then printf 'master 재합류'; fi ;;
+    기다림) printf '머지 차례 대기' ;;
+  esac
+  return 0
+}
+
+gate_merge_stale_rejoin_due() {
+  # gate_merge_stale_rejoin_due <segment> — 0 when the overlay's `master 재합류`
+  # comes from a stale base under this run's turn, not from GitHub's reading.
+  local subj brow rd st wt
+  subj=$(gate_base_subject "$1") || return 1
+  brow=$(gate_base_last_row "$1")
+  [ "$(gate_row_field "$brow" '신선도')" = '낡음' ] || return 1
+  [ "$(gate_row_field "$brow" '판정')" = '이동' ] || return 1
+  wt=$(gate_segment_worktree "$1")
+  [ "$(gate_commit_in "$wt" "$(gate_row_field "$brow" '판정 HEAD')" || true)" = "$subj" ] || return 1
+  rd=$(gate_merge_turn_rd_of "$1" 2>/dev/null) || return 1
+  st=$(merge_turn_state "$rd" "$RUN_ID" "$1")
+  [ "${st%%$'\t'*}" = '쥠' ]
+}
+
+gate_merge_turn_rejoin_row() {
+  # gate_merge_turn_rejoin_row <segment> — the `행위=재합류` row the gate writes
+  # when it admits a rejoin a stale base called for. The first of a turn made up
+  # for what landed while the segment waited; a later one in the same turn means
+  # a merge landed from outside the line, and only those are counted.
+  local rd why='줄 밖 머지' tally
+  rd=$(gate_merge_turn_rd_of "$1" 2>/dev/null) || return 0
+  tally=$(gate_merge_turn_tally "$1")
+  [ "${tally##*$'\t'}" = 1 ] || why='대기 중 낡음'
+  merge_turn__read "$rd/q/$RUN_ID.$1"
+  gate_merge_turn_record "$1" "$(gate_merge_turn_repo_name "$rd")" '재합류' "$why" '' "$MT_SEQ"
+}
+
+gate_merge_turn_person_wait() {
+  # gate_merge_turn_person_wait <segment> — 0 when an open approval question or
+  # an unanswered halt record holds the segment for a person.
+  [ -z "$(gate_segment_person_hold "$1")" ] || return 0
+  [ -n "$(gate_person_halts_of_key "$1")" ]
+}
+
+gate_merge_turn_line_up() {
+  # gate_merge_turn_line_up <segment> <alias> <worktree> — base-check's line:
+  # when `다음` without the turn and the staleness reads `머지`, `이월 머지` or
+  # `선머지` and no person holds the segment, stand in line and try for the
+  # turn. Never a refusal.
+  local seg=$1 nx rd
+  if gate_merge_turn_person_wait "$seg"; then return 0; fi
+  nx=$(GATE_MERGE_TURN_OVERLAY_OFF=1 gate_segment_ci_next "$seg" || true)
+  case "$nx" in 머지|'이월 머지'|선머지) ;; *) return 0 ;; esac
+  rd=$(gate_merge_turn_rd "$2" "$3" 2>/dev/null) || return 0
+  gate_merge_turn_enter "$seg" "$2" "$rd" >/dev/null || true
+  return 0
+}
+
+gate_merge_turn_settle_why() {
+  # gate_merge_turn_settle_why <segment|-> <held 0|1> <expired 1|""> — why this
+  # run lets go of the turn its segment holds or of its place in line, or
+  # nothing to keep it. Both stay only while `다음` is one of `머지`, `이월
+  # 머지`, `선머지`, `머지 차례 대기`, `master 재합류`, `CI 대기` and `해소
+  # 리뷰` and no person holds the segment. An entry of no segment has no `다음`:
+  # its turn is over once the act that took it is, and its place in line stays
+  # until the line has passed it over once.
+  local seg=$1 nx
+  if [ "$seg" = '-' ]; then
+    if [ "$2" = 1 ]; then printf '세그먼트 없는 머지 뒤'
+    elif [ -n "$3" ]; then printf '맨 앞에서 잡지 않음'; fi
+    return 0
+  fi
+  if gate_segment_terminal "$seg"; then printf '종결'; return 0; fi
+  if gate_merge_turn_person_wait "$seg"; then printf '사람 대기'; return 0; fi
+  nx=$(gate_segment_ci_next "$seg" || true)
+  case "$nx" in
+    머지|'이월 머지'|선머지|'머지 차례 대기'|'master 재합류'|'CI 대기'|'해소 리뷰') ;;
+    '재합류 한도') printf '재합류 한도' ;;
+    *) printf '다음 %s' "${nx:--}" ;;
+  esac
+  return 0
+}
+
+gate_merge_turn_settle() {
+  # gate_merge_turn_settle — ahead of an act, a shift launch and a hand-off:
+  # every entry of this run, holding the turn or waiting in line, is checked
+  # against its segment, and let go when `gate_merge_turn_settle_why` names a
+  # reason: a place nobody will take holds up the line behind it. An entry a
+  # driver put in line is the driver's to leave. A run with no entry pays for a
+  # glob.
+  local e seg exp held why rd root hs hk ha
+  [ -n "${RUN_ID:-}" ] || return 0
+  merge_turn_root_into root
+  for e in "$root"/*/q/"$RUN_ID".*; do
+    [ -e "$e" ] || continue
+    rd=${e%/q/*}
+    merge_turn__read "$e"
+    [ "$MT_STATE" = ok ] && [ "$MT_RUN_ID" = "$RUN_ID" ] || continue
+    [ -z "$MT_DRIVER_PID" ] || continue
+    seg=$MT_SEG; exp=$MT_EXPIRED; held=0
+    merge_turn__holder "$rd" hs hk ha
+    if [ "$hk" = "${e##*/}" ]; then held=1; fi
+    why=$(gate_merge_turn_settle_why "$seg" "$held" "$exp")
+    [ -z "$why" ] || merge_turn_release "$rd" "$RUN_ID" "$seg" "$why" gate_merge_turn_record || true
+  done
+  return 0
+}
+
+gate_merge_turn_drop() {
+  # gate_merge_turn_drop <segment|-> <alias> <사유> — take one entry of this run
+  # out of the turn and the line; nothing when it is in neither.
+  local seg=${1:--} rd
+  [ -n "${RUN_ID:-}" ] || return 0
+  rd=$(gate_merge_turn_rd "$2" "$(gate_act_worktree "$2" "${seg#-}" 2>/dev/null || true)" 2>/dev/null) || return 0
+  [ -e "$rd/q/$RUN_ID.$seg" ] || return 0
+  merge_turn_release "$rd" "$RUN_ID" "$seg" "$3" gate_merge_turn_record || true
+  return 0
+}
+
+gate_merge_turn_release_run() {
+  # gate_merge_turn_release_run <사유> — leave every line and turn of this run,
+  # in every repository: a hand-off that does not wait for the next shift.
+  local e rd root last=""
+  [ -n "${RUN_ID:-}" ] || return 0
+  merge_turn_root_into root
+  for e in "$root"/*/q/"$RUN_ID".*; do
+    [ -e "$e" ] || continue
+    rd=${e%/q/*}
+    [ "$rd" != "$last" ] || continue
+    last=$rd
+    merge_turn_release "$rd" "$RUN_ID" '*' "$1" gate_merge_turn_record || true
+  done
+  return 0
+}
+
+gate_merge_fresh_last() {
+  # gate_merge_fresh_last <segment> — the segment's last `머지 신선도` row.
+  { gate_rows '머지 신선도' || true; } | gate_rows_field_eq '세그먼트' "$1" \
+    | awk 'NF { r = $0 } END { if (r != "") print r }'
+}
+
+gate_merge_fresh_unknown() {
+  # gate_merge_fresh_unknown <segment> — 0 when the segment's last `머지 신선도`
+  # verdict is `미상`.
+  local row
+  row=$(gate_merge_fresh_last "$1")
+  [ -n "$row" ] && [ "$(gate_row_field "$row" '판정')" = '미상' ]
+}
+
+gate_merge_unknown_streak() {
+  # gate_merge_unknown_streak <segment> — the segment's `미상` refusals in a row
+  # since the latest hand-off. Another verdict, or a new shift, starts over.
+  [ -n "${LEDGER:-}" ] && [ -f "$LEDGER" ] || { printf '0'; return 0; }
+  GATE_FEQ_V="$1" LC_ALL=C awk '
+    function fld(line, key,   n, i, a) {
+      n = split(line, a, " [|] ")
+      for (i = 1; i <= n; i++) if (index(a[i], key "=") == 1) return substr(a[i], length(key) + 2)
+      return ""
+    }
+    BEGIN { seg = ENVIRON["GATE_FEQ_V"] }
+    index($0, "- `handoff` ") == 1 { n = 0; next }
+    index($0, "- `머지 신선도` ") == 1 {
+      if (fld($0, "세그먼트") != seg) next
+      if (fld($0, "판정") == "미상" && fld($0, "결과") == "거절") n++; else n = 0
+    }
+    END { printf "%d", n }
+  ' "$LEDGER" 2>/dev/null || printf '0'
+}
+
+gate_merge_stuck_alert() {
+  # gate_merge_stuck_alert <segment> <repo dir, may be empty> — one `머지 차례
+  # 행위=알림` row per unbroken run of refusals a retry can clear (`미상`, or no
+  # turn because the turn's state could not be had) once it is
+  # GATE_MERGE_STUCK_SECONDS old, with the last refusal's reason. A wait behind
+  # another run's turn breaks the run, and so does a pass or any other refusal.
+  # The progress channel projects the row; no banner is raised.
+  local out s last e
+  [ -n "${LEDGER:-}" ] && [ -f "$LEDGER" ] || return 0
+  out=$(GATE_FEQ_V="$1" LC_ALL=C awk '
+    function fld(line, key,   n, i, a) {
+      n = split(line, a, " [|] ")
+      for (i = 1; i <= n; i++) if (index(a[i], key "=") == 1) return substr(a[i], length(key) + 2)
+      return ""
+    }
+    BEGIN { seg = ENVIRON["GATE_FEQ_V"] }
+    index($0, "- `머지 차례` ") == 1 {
+      if (fld($0, "세그먼트") == seg && fld($0, "행위") == "알림") told = 1
+      next
+    }
+    index($0, "- `머지 신선도` ") == 1 {
+      if (fld($0, "세그먼트") != seg) next
+      w = fld($0, "사유")
+      if (fld($0, "결과") == "거절" && index(w, "차례 기다림") != 1 \
+          && (fld($0, "판정") == "미상" || index(w, "차례 없음") == 1)) {
+        if (s == "") { s = fld($0, "기록 시각"); told = 0 }
+        last = w
+      } else { s = ""; last = "" }
+    }
+    END { if (s != "" && !told) printf "%s\t%s", s, last }
+  ' "$LEDGER" 2>/dev/null || true)
+  [ -n "$out" ] || return 0
+  s=${out%%$'\t'*}; last=${out#*$'\t'}
+  e=$(cc_iso_to_epoch "$s" || true)
+  case "$e" in ''|*[!0-9]*) return 0 ;; esac
+  [ $(( $(date -u +%s) - e )) -ge "$GATE_MERGE_STUCK_SECONDS" ] || return 0
+  gate_merge_turn_record "$1" "$( [ -z "$2" ] || gate_merge_turn_repo_name "$2")" '알림' "$last" '' ''
+  return 0
+}
+
+gate_merge_fresh_judge() {
+  # gate_merge_fresh_judge <segment|-> <alias> <dir> <head|미상> [<reason>] —
+  # the guard proper, shared by the gate's act path and the driver, which has
+  # its HEAD in hand and names itself in MERGE_FRESH_PATH: take the turn, read
+  # the base tip again, judge, and write the `머지 신선도` row. 0 on a pass (the
+  # turn held and the verdict `포함` or `릴리스만`), GATE_EXIT_RULE otherwise,
+  # with no park row and no blocked row. A row equal to the segment's last in
+  # every field but the time is not written again, except a `미상` refusal: the
+  # consecutive ones are counted, and in a shift the third gives the turn and
+  # the place in line back. A verdict whose row cannot be written is a refusal.
+  local seg=$1 al=$2 dir=$3 head=$4 why=${5:-} slug rd tw="" turn='없음' t='미상' vr v res
+  local path=${MERGE_FRESH_PATH:-라우터} f same=1 trc=0 ahead whose last at
+  local -a fields
+  slug=$(target_field "$al" '원격 슬러그' 2>/dev/null || true)
+  rd=$(gate_merge_turn_rd "$al" "$dir" 2>/dev/null || true)
+  if [ -n "$rd" ]; then
+    tw=$(gate_merge_turn_enter "$seg" "$al" "$rd") || trc=$?
+    if [ "$trc" = 0 ]; then turn='쥠'; fi
+  else
+    trc=1; tw=$'차례 없음\t0\t'
+  fi
+  if [ "$head" = '미상' ]; then
+    v='미상'; [ -n "$why" ] || why='머지할 HEAD 를 읽지 못했다'
+    t=$(gate_base_tip "$al" "$dir") || t='미상'
+  elif t=$(gate_base_tip "$al" "$dir"); then
+    vr=$(merge_fresh_verdict "$dir" "$slug" "$t" "$head")
+    v=${vr%%$'\t'*}; why=${vr#*$'\t'}
+  else
+    t='미상'; v='미상'; why='베이스 끝을 읽지 못했다 — fetch 한 뒤 다시 시도한다'
+  fi
+  res='거절'
+  if [ "$turn" = '쥠' ]; then
+    case "$v" in 포함|릴리스만) res='통과' ;; esac
+  else
+    tw=${tw##*$'\n'}
+    ahead=${tw#*$'\t'}; whose=${ahead#*$'\t'}; ahead=${ahead%%$'\t'*}
+    case "${tw%%$'\t'*}" in
+      기다림) why="차례 기다림 — 앞 ${ahead}개, ${whose}; $why" ;;
+      '형식 모름') v='미상'; why="차례 상태에 모르는 형식의 항목이 있다(${whose:--}); $why" ;;
+      '줄 밖') why="차례 없음 — 줄에 서지 못했다; $why" ;;
+      *) why="차례 없음 — 차례 상태를 얻지 못했다; $why" ;;
+    esac
+  fi
+  at=$(now_iso)
+  fields=("세그먼트=$seg" "대상=$al" "경로=$path" "베이스=$t" "HEAD=$head" "판정=$v" "차례=$turn" "결과=$res")
+  if ! why=$(gate_merge_why_fit '머지 신선도' "$why" "${fields[@]}" "기록 시각=$at"); then
+    warn "머지 거절 — \`머지 신선도\` 행이 ${GATE_ROW_MAX} 바이트에 들지 않아 판정을 남기지 못한다 (세그먼트 $seg, 판정 $v)"
+    return "$GATE_EXIT_RULE"
+  fi
+  last=$(gate_merge_fresh_last "$seg")
+  if [ -z "$last" ]; then same=0; fi
+  for f in "${fields[@]}" "사유=$why"; do
+    [ "$same" = 1 ] || break
+    [ "$(gate_row_field "$last" "${f%%=*}")" = "${f#*=}" ] || same=0
+  done
+  if [ "$same" = 0 ] || { [ "$v" = '미상' ] && [ "$res" = '거절' ]; }; then
+    gate_append '머지 신선도' "세그먼트=$seg" "대상=$al" "경로=$path" "베이스=$t" "HEAD=$head" \
+      "판정=$v" "차례=$turn" "결과=$res" "사유=$why" "기록 시각=$at"
+  fi
+  if [ "$res" = '통과' ]; then
+    log "머지 신선도 — $seg: $v (베이스 $t, HEAD $head)"
+    return 0
+  fi
+  if [ "$v" = '미상' ] && [ "$path" = '라우터' ] && [ -n "$rd" ] \
+     && [ "$(gate_merge_unknown_streak "$seg")" -ge "$GATE_MERGE_UNKNOWN_MAX" ]; then
+    merge_turn_release "$rd" "$RUN_ID" "$seg" "미상 ${GATE_MERGE_UNKNOWN_MAX}회" gate_merge_turn_record || true
+  fi
+  gate_merge_stuck_alert "$seg" "$rd"
+  warn "머지 거절 — 세그먼트 $seg: 판정 $v, 차례 $turn (베이스 ${t}, HEAD ${head}) — $why"
+  case "$v" in
+    낡음) warn "베이스를 fetch 한 뒤 base-check 를 부르고 「다음」 의 갈래로 갑니다" ;;
+    미상) warn "fetch 한 뒤 머지를 다시 시도합니다 — 같은 교대에서 ${GATE_MERGE_UNKNOWN_MAX}번 이어지면 게이트가 차례를 놓고, 교대는 '머지 차례 대기' 로 인계합니다" ;;
+    *) warn "「다음」 을 다시 읽습니다 — 「머지 차례 대기」 면 다른 세그먼트를 진행하고, 남은 것이 없으면 '머지 차례 대기' 로 인계합니다" ;;
+  esac
+  return "$GATE_EXIT_RULE"
+}
+
+gate_merge_moves_base() {
+  # gate_merge_moves_base <kind> <alias> <argv…> — 0 when the act moves a base:
+  # a remote merge spelling, with its binding left in GATE_MERGE_BIND, or a push
+  # that updates the base branch (GATE_PUSH_KIND `갱신`, or `여럿`, whose
+  # updates cannot be told apart). Read from the argv, never from the cutpoint:
+  # the router labels issue, comment and branch-push acts `머지` too. A push
+  # whose form the dry-run cannot reproduce is refused before this is asked.
+  local kind=$1
+  shift 2
+  GATE_MERGE_BIND='해당없음'
+  case "$kind" in
+    propose-done|skill|router-shift|apply|apply-settle|ci-rerun|ci-match|label-ack|review-post|doc-tidy|external-read|external-write) return 1 ;;
+  esac
+  [ "$#" -gt 0 ] || return 1
+  # Only these argv0 spellings can be a remote merge
+  # (`gate_merge_binding_of_argv0`); every other act leaves without a fork.
+  case "${1##*/}" in
+    gh|lockf|command|find|rg|env|timeout|nice|nohup|stdbuf|time)
+      GATE_MERGE_BIND=$(gate_merge_binding_of_argv0 "$@") ;;
+  esac
+  [ "$GATE_MERGE_BIND" = '해당없음' ] || return 0
+  [ "${GATE_PUSH_DONE:-0}" = 1 ] || return 1
+  case "${GATE_PUSH_KIND:-}" in 갱신|여럿) return 0 ;; esac
+  return 1
+}
+
+gate_merge_fresh_heads() {
+  # gate_merge_fresh_heads <segment|-> — what the act `gate_merge_moves_base`
+  # just read would merge, one `<HEAD|미상>\t<reason>` line per judgment. A
+  # pull-request merge's bound sha; a push to the base takes the segment
+  # branch's tip, or each pushed sha with no segment: a commit merged locally
+  # always contains the base, and judging it would let a combination no check
+  # ran on through.
+  local seg=$1 h
+  if [ "$GATE_MERGE_BIND" = '없음' ]; then
+    printf '미상\t결속 없는 머지 — gh api -X PUT repos/<owner>/<repo>/pulls/<n>/merge -f sha=<머지할 HEAD 40자> 로 다시 부른다\n'
+  elif [ "$GATE_MERGE_BIND" != '해당없음' ]; then
+    printf '%s\t\n' "$GATE_MERGE_BIND"
+  elif [ "$GATE_PUSH_KIND" = '여럿' ]; then
+    printf '미상\t한 행위에 push 가 여럿이다 — push 를 하나씩 나눠 부른다\n'
+  elif [ "$seg" != '-' ]; then
+    h=$(gate_segment_tip "$seg" 2>/dev/null || true)
+    printf '%s\t%s\n' "${h:-미상}" "$( [ -n "$h" ] || printf '세그먼트 브랜치 끝을 읽지 못했다')"
+  else
+    while IFS= read -r h; do
+      [ -n "$h" ] || continue
+      h=${h%%$'\t'*}
+      printf '%s\t%s\n' "${h:-미상}" "$( [ -n "$h" ] || printf '베이스를 지우는 push 다')"
+    done <<<"$GATE_PUSH_UPDATES"
+  fi
+  return 0
+}
+
+gate_check_merge_fresh() {
+  # gate_check_merge_fresh <segment> <alias> — the merge guard, asked of an act
+  # `gate_merge_moves_base` answered 0 for. Every HEAD the act would merge is
+  # judged, and one refusal refuses the act.
+  local seg=${1:--} al=$2 dir h rc=0
+  dir=$(gate_act_worktree "$al" "${seg#-}" 2>/dev/null || true)
+  while IFS= read -r h <&8; do
+    gate_merge_fresh_judge "$seg" "$al" "$dir" "${h%%$'\t'*}" "${h#*$'\t'}" || rc=$?
+  done 8<<<"$(gate_merge_fresh_heads "$seg")"
+  return "$rc"
+}
+
+gate_merge_fresh_forecast() {
+  # gate_merge_fresh_forecast <segment> <alias> — `plan`'s line for the guard:
+  # the same reading, with no turn taken and no row written. Nothing for an act
+  # an earlier check parks.
+  local seg=${1:--} al=$2 dir h head why t vr
+  [ -z "${GATE_PARK_CELL:-}" ] || return 0
+  dir=$(gate_act_worktree "$al" "${seg#-}" 2>/dev/null || true)
+  while IFS= read -r h <&8; do
+    head=${h%%$'\t'*}; why=${h#*$'\t'}
+    if [ "$head" != '미상' ] && t=$(gate_base_tip "$al" "$dir" 2>/dev/null); then
+      vr=$(merge_fresh_verdict "$dir" "$(target_field "$al" '원격 슬러그' 2>/dev/null || true)" "$t" "$head")
+      printf '머지 신선도 예보: 판정=%s 베이스=%s HEAD=%s — %s\n' "${vr%%$'\t'*}" "$t" "$head" "${vr#*$'\t'}"
+    else
+      printf '머지 신선도 예보: 판정=미상 HEAD=%s — %s\n' "$head" "${why:-베이스 끝을 읽지 못했다}"
+    fi
+  done 8<<<"$(gate_merge_fresh_heads "$seg")"
+  return 0
+}
+
+gate_snapshot_merge_turn_json() {
+  # gate_snapshot_merge_turn_json <segment> — `, "머지 차례": {…}`: the state,
+  # how many stand ahead, when the turn was taken and the rejoins counted for
+  # the segment. A segment out of line reads `줄 밖`, 0 and an empty time. Read
+  # without a sweep, and kept out of the snapshot digest: another run's line
+  # moving must not make this run's digest stale.
+  local rd st='줄 밖' ah=0 tk="" n
+  if rd=$(gate_merge_turn_rd_of "$1" 2>/dev/null); then
+    IFS=$'\t' read -r st ah tk <<<"$(merge_turn_state "$rd" "$RUN_ID" "$1")" || :
+  fi
+  case "$ah" in ''|*[!0-9]*) ah=0 ;; esac
+  case "$tk" in ''|*[!0-9]*) tk='' ;; *) tk=$(cc_epoch_to_iso "$tk") ;; esac
+  n=$(gate_merge_turn_tally "$1"); n=${n%%$'\t'*}
+  printf ', "머지 차례": {"상태": "%s", "앞에 선 수": %s, "잡은 시각": "%s", "센 재합류 수": %s}' \
+    "$(gate_json_escape "$st")" "$ah" "$(gate_json_escape "$tk")" "${n:-0}"
+}
+
 gate_base_check_row() {
   # gate_base_check_row <segment> <alias> <argv…> — the `base-check` arm: judge
   # the segment's R (or the head of its renumbering chain) against the remote's
@@ -41938,8 +42521,11 @@ gate_base_check_row() {
   # clause keeps a `릴리스 메타` row one the conflict cap never counts.
   # The row also carries what GitHub reads for the segment's open pull request
   # at the worktree HEAD (`GitHub 상태`, `GitHub HEAD`, `gate_base_github_read`);
-  # a read that fails is `미상`, never a refusal.
-  local seg=$1 al=$2 wt r head subj from t last v cf cls rc=0 mt n ghr gs ghh
+  # a read that fails is `미상`, never a refusal. `신선도` is the subject's
+  # freshness against that base (`merge_fresh_verdict`). After the row, and
+  # after the check that wrote none, a segment ready to merge stands in line
+  # for the repository's merge turn (`gate_merge_turn_line_up`).
+  local seg=$1 al=$2 wt r head subj from t last v cf cls rc=0 mt n ghr gs ghh fr
   shift 2
   if [ $# -gt 0 ]; then
     warn "\`base-check\` takes nothing after -- — R, the base and the verdict are the gate's: $*"
@@ -41952,7 +42538,7 @@ gate_base_check_row() {
     return "$GATE_EXIT_RULE"
   fi
   head=$(gate_worktree_tip "$wt") || { warn "cannot read the HEAD of $wt"; return "$GATE_EXIT_RULE"; }
-  t=$(gate_base_remote_tip "$al" "$wt") || return "$GATE_EXIT_RULE"
+  t=$(gate_base_tip "$al" "$wt") || return "$GATE_EXIT_RULE"
   if ! gate_commit_in "$wt" "$t" >/dev/null; then
     warn "the base tip $t the remote reports is not in this repository — fetch the base first (the gate does not fetch), then call base-check again"
     return "$GATE_EXIT_RULE"
@@ -41975,8 +42561,11 @@ gate_base_check_row() {
   # verdict is taken from the row, and only GitHub is read again for a verdict
   # that is not `충돌`: a copy of the row is written when GitHub now answers
   # with a state that is not `미상` and differs from the row's, so the base
-  # overlay reads the latest answer. A conflict copy is never written, so the
-  # cap's count does not move.
+  # overlay reads the latest answer. A row with no `신선도` is copied once with
+  # it filled in, its GitHub fields kept when GitHub reads `미상`. A conflict
+  # copy is never written, so the cap's count does not move.
+  fr=$(merge_fresh_verdict "$wt" "$(target_field "$al" '원격 슬러그' 2>/dev/null || true)" "$t" "$subj")
+  fr=${fr%%$'\t'*}
   last=$(gate_base_last_row "$seg")
   if [ -n "$last" ] && [ "$(gate_row_field "$last" '리뷰 HEAD')" = "$r" ] \
      && [ "$(gate_row_field "$last" '판정 HEAD')" = "$subj" ] && [ "$(gate_row_field "$last" '베이스')" = "$t" ]; then
@@ -41984,14 +42573,21 @@ gate_base_check_row() {
     if [ "$v" = '이동' ] || [ "$v" = '일치' ]; then
       ghr=$(gate_base_github_read "$al" "$seg" "$wt" "$head")
       gs=${ghr%%$'\t'*}; ghh=${ghr#*$'\t'}
-      if [ "$gs" != '미상' ] \
-         && { [ "$gs" != "$(gate_row_field "$last" 'GitHub 상태')" ] || [ "$ghh" != "$(gate_row_field "$last" 'GitHub HEAD')" ]; }; then
+      if [ "$gs" = '미상' ] && [ -n "$(gate_row_field "$last" 'GitHub 상태')" ]; then
+        gs=$(gate_row_field "$last" 'GitHub 상태'); ghh=$(gate_row_field "$last" 'GitHub HEAD')
+      fi
+      if [ -z "$(gate_row_field "$last" '신선도')" ] \
+         || { [ "$gs" != '미상' ] \
+              && { [ "$gs" != "$(gate_row_field "$last" 'GitHub 상태')" ] || [ "$ghh" != "$(gate_row_field "$last" 'GitHub HEAD')" ]; }; }; then
         gate_append '베이스 판정' "세그먼트=$seg" "리뷰 HEAD=$r" "판정 HEAD=$subj" "베이스=$t" \
           "판정=$v" "충돌 파일=$(gate_row_field "$last" '충돌 파일')" "부류=$(gate_row_field "$last" '부류')" \
-          "판정 근거=$(gate_row_field "$last" '판정 근거')" "GitHub 상태=$gs" "GitHub HEAD=$ghh" "기록 시각=$(now_iso)"
-        log "베이스 판정 — $seg: $v, GitHub $gs (다음=$(gate_segment_ci_next "$seg"))"
+          "판정 근거=$(gate_row_field "$last" '판정 근거')" "GitHub 상태=$gs" "GitHub HEAD=$ghh" \
+          "신선도=$fr" "기록 시각=$(now_iso)"
+        gate_merge_turn_line_up "$seg" "$al" "$wt"
+        log "베이스 판정 — $seg: $v, 신선도 $fr, GitHub $gs (다음=$(gate_segment_ci_next "$seg"))"
         return 0
       fi
+      gate_merge_turn_line_up "$seg" "$al" "$wt"
     fi
     log "베이스 판정 — $seg 는 이미 같은 판정이 있습니다: $v (다음=$(gate_segment_ci_next "$seg"))"
     return 0
@@ -42031,8 +42627,9 @@ gate_base_check_row() {
   fi
   gate_append '베이스 판정' "세그먼트=$seg" "리뷰 HEAD=$r" "판정 HEAD=$subj" "베이스=$t" \
     "판정=$v" "충돌 파일=$cf" "부류=$cls" "판정 근거=$from" "GitHub 상태=$gs" "GitHub HEAD=$ghh" \
-    "기록 시각=$(now_iso)"
-  log "베이스 판정 — $seg: $v$( [ "$cls" = '-' ] || printf ' (%s)' "$cls")$( [ "$gs" = '-' ] || printf ', GitHub %s' "$gs") (다음=$(gate_segment_ci_next "$seg"))"
+    "신선도=$fr" "기록 시각=$(now_iso)"
+  [ "$v" = '충돌' ] || gate_merge_turn_line_up "$seg" "$al" "$wt"
+  log "베이스 판정 — $seg: $v$( [ "$cls" = '-' ] || printf ' (%s)' "$cls"), 신선도 $fr$( [ "$gs" = '-' ] || printf ', GitHub %s' "$gs") (다음=$(gate_segment_ci_next "$seg"))"
 }
 
 gate_meta_merge() {
@@ -52570,18 +53167,44 @@ EOF
         warn "\`재검사 대기\` segment $hrk has no \`recheck_next[]\` element that reads \`다음\`=\`대기\` or \`재검사\` now (${GATE_RKN_NEXT:-원소 없음}) — read the snapshot again"
         return "$GATE_EXIT_RULE"
       done
+      # `머지 차례 대기` NAMES THE SEGMENTS WAITING FOR THIS REPOSITORY'S MERGE
+      # TURN, in the grammar of `master 대기`, never narrowed, and taken only on
+      # a `대기` handoff and only for a segment whose `다음` reads `머지 차례
+      # 대기` now or whose last freshness verdict is `미상`. The turn is settled
+      # first, so `다음` is read after this run gave back what it cannot use.
+      local hmt hmk
+      hmt=$(gate_field_of '머지 차례 대기' "$@")
+      hmt=${hmt// /}
+      [ "$hmt" != "-" ] || hmt=""
+      case "$hmt" in
+        *[!A-Za-z0-9._,-]*)
+          warn "\`머지 차례 대기\` has to be segment ids joined by ',' (received: $hmt)"
+          return "$GATE_EXIT_VOCAB" ;;
+      esac
+      if [ -n "$hmt" ] && [ "$hwhy" != "대기" ]; then
+        warn "\`머지 차례 대기\` belongs to a \`대기\` handoff only (received with \`사유=$hwhy\`)"
+        return "$GATE_EXIT_VOCAB"
+      fi
+      gate_merge_turn_settle
+      for hmk in ${hmt//,/ }; do
+        if gate_merge_fresh_unknown "$hmk"; then continue; fi
+        if [ "$(gate_segment_ci_next "$hmk")" != '머지 차례 대기' ]; then
+          warn "\`머지 차례 대기\` segment $hmk reads neither \`다음\`=\`머지 차례 대기\` nor a last \`머지 신선도\` verdict of \`미상\` now — read the snapshot again"
+          return "$GATE_EXIT_RULE"
+        fi
+      done
       # `대기` HANDS THE WAIT TO THE SEAT CALL'S RELAY, SO IT NEEDS SOMETHING TO
       # WAIT ON. Without a live stage or supervisor, without a `CI 대기`,
-      # `master 대기` or `재검사 대기` segment, without a `리셋 대기` key,
-      # without a `확인 대기` record and without a held push the relay would
-      # wake at once and the successor would find the same nothing — a shift
-      # turn spent to learn it. Refused without a row; a shift with nothing to
-      # wait on hands off with another reason. The held pushes are read from the
-      # job budget's queue, so the handoff names none of them.
-      if [ "$hwhy" = "대기" ] && [ -z "$hci" ] && [ -z "$hrs" ] && [ -z "$hms" ] && [ -z "$hcw" ] && [ -z "$hrw" ] \
+      # `master 대기`, `재검사 대기` or `머지 차례 대기` segment, without a `리셋
+      # 대기` key, without a `확인 대기` record and without a held push the relay
+      # would wake at once and the successor would find the same nothing — a
+      # shift turn spent to learn it. Refused without a row; a shift with nothing
+      # to wait on hands off with another reason. The held pushes are read from
+      # the job budget's queue, so the handoff names none of them.
+      if [ "$hwhy" = "대기" ] && [ -z "$hci" ] && [ -z "$hrs" ] && [ -z "$hms" ] && [ -z "$hcw" ] && [ -z "$hrw" ] && [ -z "$hmt" ] \
          && [ -z "$(cc_relay_wait_stages "$RUN_DIR")" ] \
          && [ -z "$(gate_push_hold_members "$(date -u +%s)")" ]; then
-        warn "nothing to wait on — no live stage or supervisor, no \`CI 대기\`, \`master 대기\` or \`재검사 대기\` segment, no \`리셋 대기\` key, no \`확인 대기\` record and no push held by the CI job budget, so a \`대기\` handoff is refused"
+        warn "nothing to wait on — no live stage or supervisor, no \`CI 대기\`, \`master 대기\`, \`재검사 대기\` or \`머지 차례 대기\` segment, no \`리셋 대기\` key, no \`확인 대기\` record and no push held by the CI job budget, so a \`대기\` handoff is refused"
         return "$GATE_EXIT_RULE"
       fi
       # `종단` SAYS THE RUN HAS ENDED, SO IT IS TAKEN ONLY FROM A RUN THAT HAS.
@@ -52692,6 +53315,7 @@ EOF
       [ -z "$hms" ] || hrsf="$hrsf | master 대기=$hms"
       [ -z "$hcw" ] || hrsf="$hrsf | 확인 대기=$hcw"
       [ -z "$hrw" ] || hrsf="$hrsf | 재검사 대기=$hrw"
+      [ -z "$hmt" ] || hrsf="$hrsf | 머지 차례 대기=$hmt"
       [ -z "$haw" ] || hrsf="$hrsf | 답 대기 기록=$haw"
       [ -z "$hre" ] || hrsf="$hrsf | 이관 재기동=$hre"
       while [ "$hw" -ge 40 ]; do
@@ -52705,16 +53329,22 @@ EOF
         hw=$((hw - 40))
       done
       if [ "$hlen" -gt "$GATE_ROW_MAX" ]; then
-        warn "the handoff row does not fit in ${GATE_ROW_MAX} bytes even with its free text narrowed to the floor — \`CI 대기\`, \`리셋 대기\`, \`master 대기\`, \`확인 대기\`, \`재검사 대기\`, \`답 대기 기록\` and \`이관 재기동\` are never cut, so nothing is written"
+        warn "the handoff row does not fit in ${GATE_ROW_MAX} bytes even with its free text narrowed to the floor — \`CI 대기\`, \`리셋 대기\`, \`master 대기\`, \`확인 대기\`, \`재검사 대기\`, \`머지 차례 대기\`, \`답 대기 기록\` and \`이관 재기동\` are never cut, so nothing is written"
         return "$GATE_EXIT_VOCAB"
       fi
       gate_append 'handoff' "교대=$hn" "사유=$hwhy" \
         "버린 선택지=$hd" "막힌 지점=$hb" "다음 후보=$hc" "CI 대기=${hci:--}" \
         ${hrs:+"리셋 대기=$hrs"} ${hms:+"master 대기=$hms"} ${hcw:+"확인 대기=$hcw"} \
-        ${hrw:+"재검사 대기=$hrw"} \
+        ${hrw:+"재검사 대기=$hrw"} ${hmt:+"머지 차례 대기=$hmt"} \
         ${haw:+"답 대기 기록=$haw"} ${hre:+"이관 재기동=$hre"} \
         "대상=$alias" "기록 시각=$(now_iso)"
       log "교대 $hn 기록 — 사유 $hwhy"
+      # A run that stops for a person or for good gives the merge turn and its
+      # places in line back; `대기` and `상한` are followed by a successor that
+      # still uses them.
+      case "$hwhy" in
+        승인|중단|종단|이월) gate_merge_turn_release_run "인계 $hwhy" ;;
+      esac
       [ -z "$hre" ] || log "교대 $hn 의 중단 인계는 판독기 실패로 이관이 거부된 종단 뒤 절 때문이다 — 다음 교대를 사람 없이 사유=중단 으로 띄운다"
       # A RUN WHOSE WORK IS ALL HELD BY BOUND-RESUME CONES ENDS HERE. The shift
       # handed off because it had nothing left to launch, and every key left
@@ -69403,7 +70033,7 @@ gate_verb_act() {
     # cycle budget. It is dispatched only while `다음` is `베이스 해소`, and only
     # onto the base the segment's latest `베이스 판정` row named: a base the
     # router picked would merge a tree no check judged.
-    local br_dir br_gh_rejoin="" br_gh_head="" br_gh_base=""
+    local br_dir br_gh_rejoin="" br_gh_head="" br_gh_base="" br_turn_rejoin=""
     br_dir=""
     if [ "${1:-}" = "implement" ] && [ -z "$rk_ok" ]; then
       br_dir=$(printf '%s\n' "$(gate_skill_prompt_of "$@")" | awk '
@@ -69453,8 +70083,11 @@ gate_verb_act() {
       # A rejoin GitHub's conflict reading grounds is spent by its dispatch:
       # the `CI 처분` row `처분=재합류` is written once the act passes every
       # check (below the pass log), so a forecast and a refused act spend
-      # nothing.
-      if [ -n "$br_rejoin" ] && gate_base_github_rejoin_due "$segment"; then
+      # nothing. One grounded on a stale base is counted on the `머지 차례` rows
+      # instead, written in the same place, and spends nothing here.
+      if [ -n "$br_rejoin" ] && gate_merge_stale_rejoin_due "$segment"; then
+        br_turn_rejoin=1
+      elif [ -n "$br_rejoin" ] && gate_base_github_rejoin_due "$segment"; then
         br_gh_rejoin=1
         br_gh_head=$(gate_worktree_tip "$br_wt" || true)
         br_gh_base=$br_c2
@@ -69598,7 +70231,7 @@ gate_verb_act() {
         case "$cj_prompt" in
           *'수정 대상: '*' 의 P0·P1'*|*' 의 P0·P1'*'수정 대상: '*)
             case "$cj_next" in
-              'CI 대기'|'CI 재실행'|'CI 대기 한도'|'CI 수정 중단'|'CI 대조'|'master 대기'|'master 재합류'|'master 수리 불가')
+              'CI 대기'|'CI 재실행'|'CI 대기 한도'|'CI 수정 중단'|'CI 대조'|'master 대기'|'master 재합류'|'master 수리 불가'|'머지 차례 대기'|'재합류 한도')
                 warn "세그먼트 ${segment} 의 다음 처분은 「${cj_next}」 입니다 — CI 판정이 서기 전에는 리뷰 지적 수정을 파견하지 않습니다"
                 warn "스냅숏의 review_next[] 의 「다음」 을 읽고 그 처분으로 가세요"
                 exit "$GATE_EXIT_RULE" ;;
@@ -71322,6 +71955,10 @@ gate_verb_act() {
             "$_fn" "$(gate_pair_dispatch_id)"
         fi ;;
     esac
+    # The merge guard's verdict, read only: no turn is taken and no row written.
+    if ! gate_kind_is_bookkeeping "$kind" && gate_merge_moves_base "$kind" "$alias" "$@"; then
+      gate_merge_fresh_forecast "$segment" "$alias"
+    fi
     return 0
   fi
 
@@ -71426,6 +72063,14 @@ gate_verb_act() {
     # timeout is not, since a ticket would let the real guard's late refusal
     # go unrecorded.
     if gate_admit_pred_passes "$_admit_pred"; then
+      # A BARE COMMAND THAT MOVES A BASE GETS NO TICKET. It would run after this
+      # process returned, so the base tip could not be read right before the
+      # merge. Refused before the ticket is prepared, with no turn taken and no
+      # row written.
+      if gate_merge_moves_base "$kind" "$alias" "$@"; then
+        warn "베이스를 옮기는 명령은 맨 형태로 받지 않습니다 — 머지 바로 앞에서 베이스 끝을 다시 읽어야 하므로, 같은 명령을 exec 로 내세요"
+        exit "$GATE_EXIT_RULE"
+      fi
       gate_admit_prepare "$alias" "$segment" "$actor" "$graded"
       _admit_tid="$GATE_ADMIT_TID"
     fi
@@ -71451,6 +72096,22 @@ gate_verb_act() {
   if gate_kind_is_bookkeeping "$kind"; then
     bookkeeping=1
     gate_record_row "$kind" "$segment" "$alias" "$@" || return $?
+  fi
+
+  # THE MERGE TURNS THIS RUN HOLDS AND ITS PLACES IN LINE ARE SETTLED AHEAD OF
+  # EVERY ACT, and right behind a bookkeeping row that may have moved a segment
+  # on, so a segment that no longer merges does not keep the line waiting.
+  gate_merge_turn_settle
+
+  # THE MERGE GUARD IS THE LAST CHECK THAT CAN REFUSE. It takes the turn and
+  # writes the `머지 신선도` row, so every other refusal stands above it: one
+  # below would leave a turn taken and a pass on record for a merge that never
+  # ran. It refuses with GATE_EXIT_RULE, never a park, because what it found is
+  # retried after a fetch or a rejoin.
+  local merge_guarded=
+  if [ -z "$bookkeeping" ] && gate_merge_moves_base "$kind" "$alias" "$@"; then
+    merge_guarded=1
+    gate_check_merge_fresh "$segment" "$alias" || exit $?
   fi
 
   # TWO FIELDS AND NOT ONE. `절단점` is what the gate ADJUDICATED this act as and
@@ -71566,6 +72227,9 @@ gate_verb_act() {
     gate_append 'CI 처분' "세그먼트=$segment" "PR=-" "head sha=$br_gh_head" "처분=재합류" "상태=-" \
       "회차=-" "실행=-" "워크플로=-" "실패 체크=-" "기본 브랜치=-" "베이스=$br_gh_base" "응답=-" \
       "관측=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  fi
+  if [ "$verb" = "act" ] && [ -n "${br_turn_rejoin:-}" ]; then
+    gate_merge_turn_rejoin_row "$segment"
   fi
 
   # THE PACE ROW RIDES ON THE APPROVAL ROW AND ON NOTHING ELSE. `snapshot` is a
@@ -71715,6 +72379,13 @@ gate_verb_act() {
   # crash mid-act still leaves a record; adding the outcome to that row would
   # mean holding it until the act returned, which is the property being bought
   # by writing early.
+  #
+  # A merge that went through lets go of the merge turn at once: the segment's
+  # `머지됨` row is another act's, and until it lands `다음` still reads a
+  # merging value, so the settle ahead of the next act would keep the turn.
+  if [ "$rc" = "0" ] && [ -n "$merge_guarded" ]; then
+    gate_merge_turn_drop "$segment" "$alias" '머지 성공'
+  fi
   if [ "$rc" != "0" ]; then
     warn "the act failed (rc=$rc) — the row is already in the ledger"
     gate_append '자율 승인' "kind=$kind" "결정=결과" "대상=$alias" "세그먼트=$segment" \
@@ -72097,6 +72768,9 @@ gate_issue_act_approval() {
   # condition — and an act blocked twice produces one pending approval and one
   # banner rather than a queue of either.
   gate_notify_approval "$id" "$q — $alias / $cut / $grade"
+  # A segment waiting on a person neither holds the merge turn nor stands in
+  # its line.
+  gate_merge_turn_drop "$seg" "$alias" '승인 대기'
   warn "approval wait issued $id — $alias / $cut / $grade"
   gate_warn_canon_prompt "$id" "$q"
 }
@@ -82306,14 +82980,17 @@ gate_snapshot_master_keys_json() {
   # `master 재합류` carries the segment's latest `베이스 판정` row's `베이스`
   # and `판정`: the commit a rejoin dispatch names on its `베이스 해소:` line,
   # once base-check has written that row, and `-` before it has. `재합류 근거`
-  # says why: `GitHub 충돌` when GitHub read the pull request as conflicting
-  # where the local check found none (`gate_base_github_rejoin_due`), else
-  # `CI 대조` (the base fixed a failure the segment's CI waits on).
+  # says why: `낡은 베이스` when this run holds the merge turn and the HEAD's
+  # checks ran on a base that has moved since (`gate_merge_stale_rejoin_due`),
+  # `GitHub 충돌` when GitHub read the pull request as conflicting where the
+  # local check found none (`gate_base_github_rejoin_due`), else `CI 대조`
+  # (the base fixed a failure the segment's CI waits on).
   if [ "$nx" = 'master 재합류' ]; then
     local brow bb bv bg='CI 대조'
     brow=$(gate_base_last_row "$s")
     bb=$(gate_row_field "$brow" '베이스'); bv=$(gate_row_field "$brow" '판정')
-    if gate_base_github_rejoin_due "$s"; then bg='GitHub 충돌'; fi
+    if gate_merge_stale_rejoin_due "$s"; then bg='낡은 베이스'
+    elif gate_base_github_rejoin_due "$s"; then bg='GitHub 충돌'; fi
     printf ', "베이스": "%s", "판정": "%s", "재합류 근거": "%s"' \
       "$(gate_json_escape "${bb:--}")" "$(gate_json_escape "${bv:--}")" "$(gate_json_escape "$bg")"
     return 0
@@ -82367,7 +83044,8 @@ gate_snapshot_review_next_json() {
   # `CI 재실행`, `CI 대기`, `CI 대기 한도`, `CI 수정`, `CI 수정 중단`,
   # `CI 합류 수정`, `CI 리뷰`, `CI 기존 실패`, `CI 수정 한도`, `CI 라벨 인정`,
   # `CI 대조`, `master 대기`, `master 재합류`, `master 수리 불가` — it carries
-  # the keys `gate_snapshot_ci_keys_json` names.
+  # the keys `gate_snapshot_ci_keys_json` names. Every element ends with its
+  # `머지 차례` object (`gate_snapshot_merge_turn_json`).
   #
   # A merge-first segment past its merge (`gate_segment_post_merge`) has an
   # element whether or not it has a cycle row, `머지됨` included: its review is
@@ -82410,6 +83088,7 @@ gate_snapshot_review_next_json() {
              || [ "$nx" = 'master 수리 불가' ]; then
               gate_snapshot_ci_keys_json "$s" "$nx"
           fi
+          gate_snapshot_merge_turn_json "$s"
           printf '},\n'
         done <<< "$GATE_SEGIDS_LIST" )
   [ -n "$out" ] || return 0
@@ -82484,6 +83163,7 @@ gate_implement_next_of() {
   case "$nx" in
     'CI '*|'master '*) gate_snapshot_ci_keys_json "$seg" "$nx" ;;
   esac
+  gate_snapshot_merge_turn_json "$seg"
   printf '},\n'
 }
 
@@ -84162,6 +84842,8 @@ gate_launch_shift() {
   # The hand-back leaves `relay.live` in place: its `handback=` line is what the
   # watcher measures the next seat turn from, and a dead relay reads as dead.
   gate_relay_before_launch "$reason" || return 0
+  # The successor inherits only the turns its segments still merge with.
+  gate_merge_turn_settle
 
   # THE REMOTE STATE OF EVERY OPEN SEGMENT, read before the successor starts so
   # its first snapshot already says which segment needs a push, a pull request
@@ -84954,6 +85636,77 @@ gate_relay_recheck_segments() {
   ' "$LEDGER" 2>/dev/null || true
 }
 
+gate_relay_merge_segments() {
+  # The `머지 차례 대기` segments of the reference row — the latest `handoff`,
+  # when it is `대기` — comma-joined, or empty; read as
+  # `gate_relay_master_segments` reads its field.
+  [ -n "${LEDGER:-}" ] && [ -f "$LEDGER" ] || return 0
+  LC_ALL=C awk -F'|' '
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    /^- `handoff` / {
+      mt = ""
+      if (index($0, " | 사유=대기 | ") == 0) next
+      for (i = 2; i <= NF; i++) {
+        f = trim($i)
+        if (index(f, "머지 차례 대기=") == 1) mt = substr(f, length("머지 차례 대기=") + 1)
+      }
+    }
+    END { if (mt != "-") printf "%s", mt }
+  ' "$LEDGER" 2>/dev/null || true
+}
+
+gate_relay_handoff_epoch() {
+  # The epoch of the latest `handoff` row's `기록 시각`, or nothing.
+  local r
+  r=$( { gate_rows 'handoff' || true; } | tail -1)
+  [ -n "$r" ] || return 0
+  cc_iso_to_epoch "$(gate_row_field "$r" '기록 시각')" || true
+}
+
+gate_relay_merge_wake() {
+  # gate_relay_merge_wake <segments> <now> — 0 when one of the `머지 차례 대기`
+  # segments is the next shift's to act on, with the reason in
+  # GATE_RELAY_MERGE_WHY. The dead entries of its line are cleared first, then
+  # the state is read; the relay never takes a turn itself.
+  #
+  # A turn that can be taken wakes at once. A segment behind another entry
+  # sleeps whatever its last verdict: the next shift could not merge it. A
+  # segment whose line holds an entry of a format this version does not read, or
+  # one outside the line or already holding the turn whose last `머지 신선도`
+  # verdict is `미상`, waits GATE_MERGE_UNKNOWN_WAKE_SECONDS from the hand-off:
+  # what it waits for is a file or a remote that answers again. Any other
+  # segment outside the line or holding the turn wakes at once.
+  local s now=$2 rd st he
+  for s in ${1//,/ }; do
+    st='줄 밖'
+    if rd=$(gate_merge_turn_rd_of "$s" 2>/dev/null); then
+      merge_turn_sweep "$rd" gate_merge_turn_record "$s" || true
+      st=$(merge_turn_state "$rd" "$RUN_ID" "$s" || true)
+      st=${st%%$'\t'*}
+    fi
+    if [ "$st" = '잡을 수 있음' ]; then
+      GATE_RELAY_MERGE_WHY="세그먼트 $s 가 머지 차례를 잡을 수 있다"
+      return 0
+    fi
+    [ "$st" != '기다림' ] || continue
+    if [ "$st" = '형식 모름' ] || gate_merge_fresh_unknown "$s"; then
+      he=$(gate_relay_handoff_epoch)
+      case "$he" in
+        ''|*[!0-9]*) : ;;
+        *) [ "$now" -ge $((he + GATE_MERGE_UNKNOWN_WAKE_SECONDS)) ] || continue ;;
+      esac
+      GATE_RELAY_MERGE_WHY="세그먼트 $s 의 머지 신선도를 다시 읽을 때가 됐다"
+      return 0
+    fi
+    case "$st" in
+      '줄 밖'|쥠)
+        GATE_RELAY_MERGE_WHY="세그먼트 $s 의 머지 차례 상태가 「${st}」 이다"
+        return 0 ;;
+    esac
+  done
+  return 1
+}
+
 gate_relay_recheck_wake() {
   # gate_relay_recheck_wake <segments> <now> — 0 when a segment whose push check
   # waits for the load is the next shift's to act on, with the reason in
@@ -85394,10 +86147,11 @@ gate_relay_wake_timeout() {
   # the grace, the `이월` clock, a failover wait's resume time, each confirmation
   # record's next run, each `master 대기` reading going stale, each CI wait's
   # time arms, for each `재검사 대기` segment its first sample, its forced
-  # re-check and the load's next sample, and each held push's next job count
-  # and its cap. A deadline already past is not counted: a missed wake is
-  # caught by the next round, and counting it would turn the sleep into a busy
-  # loop.
+  # re-check and the load's next sample, while a `머지 차례 대기` segment is
+  # waited on one poll period and the hand-off plus
+  # GATE_MERGE_UNKNOWN_WAKE_SECONDS, and each held push's next job count and
+  # its cap. A deadline already past is not counted: a missed wake is caught
+  # by the next round, and counting it would turn the sleep into a busy loop.
   local now="$1" best="$GATE_WAKE_MAX_SECONDS" d e k n c poll s al slug br st ob
   local ds=""
   ds="$((GATE_RELAY_SEAT_START + $(gate_relay_hold)))"
@@ -85436,6 +86190,11 @@ gate_relay_wake_timeout() {
   if [ -n "${GATE_RELAY_W_RECHECK_ENDS:-}" ] && [ -n "${GATE_RELAY_LOAD_AT:-}" ]; then
     poll=$(gate_confirm_test_value "$GATE_LOAD_WAIT_SAMPLE_SECONDS" "${CC_GATE_LOAD_WAIT_SAMPLE_TEST_SECONDS:-}")
     ds="$ds $((GATE_RELAY_LOAD_AT + poll))"
+  fi
+  if [ -n "${GATE_RELAY_W_MERGE:-}" ]; then
+    [ "$best" -le "$GATE_WAIT_POLL_SECONDS" ] || best=$GATE_WAIT_POLL_SECONDS
+    d=$(gate_relay_handoff_epoch)
+    case "$d" in ''|*[!0-9]*) : ;; *) ds="$ds $((d + GATE_MERGE_UNKNOWN_WAKE_SECONDS))" ;; esac
   fi
   # A held push: the next count of the account's jobs, and the hold's cap.
   if cc_ci_budget_run_queued "${RUN_DIR##*/}"; then
@@ -85514,7 +86273,15 @@ gate_relay_wait() {
   # stage and no router session is kept while it waits. The watcher's keys do
   # not carry this member.
   #
-  # A HELD PUSH IS THE NINTH. The pushes of this run the CI job budget holds
+  # THE MERGE TURN IS THE NINTH. The `머지 차례 대기` segments of the reference
+  # row hold the set open; on every poll the relay clears the dead entries of
+  # their line and wakes when a turn can be taken or a segment stands outside
+  # the line (`gate_relay_merge_wake`). It never takes a turn itself, and
+  # `relay.live` and the watcher's keys do not carry this member. Another run
+  # letting go of a turn changes no file of this run, so while the set holds
+  # one the sleep is at most GATE_WAIT_POLL_SECONDS.
+  #
+  # A HELD PUSH IS THE TENTH. The pushes of this run the CI job budget holds
   # keep the set open, read again on every poll from the budget's queue
   # (`gate_push_hold_members`, which leaves out a `park` or `완료` segment) and
   # never from the handoff row. Each poll gives out the turns there is room for
@@ -85535,7 +86302,7 @@ gate_relay_wait() {
   # every GATE_WAIT_POLL_SECONDS as before. The order of the checks and the
   # refresh of `relay.live` on every round do not change, and every return
   # closes the FIFO first.
-  local stages ci reset defer resume hold now mw cw rw pm ws clock0 clock0_s
+  local stages ci reset defer resume hold now mw cw rw mt pm ws clock0 clock0_s
   # A detached clause execution whose runner is gone is settled before the
   # wait set is read, so its dead `cx:` key does not hold the relay, and again
   # on every poll while the set holds one.
@@ -85550,6 +86317,8 @@ gate_relay_wait() {
   gate_relay_confirm_set "$cw"
   rw=$(gate_relay_recheck_segments)
   GATE_RELAY_W_RECHECK_ENDS='' GATE_RELAY_LOAD_AT='' GATE_RELAY_LOAD_LOW='' GATE_RELAY_RECHECK_WHY=''
+  mt=$(gate_relay_merge_segments)
+  GATE_RELAY_W_MERGE=$mt GATE_RELAY_MERGE_WHY=''
   GATE_RELAY_W_STAGES=$stages GATE_RELAY_W_CI=$ci GATE_RELAY_W_RESET=$reset
   # THE CLOCK IS READ ONCE, as in `gate_verb_wait`: each poll's time is this
   # reading plus the seconds bash counted since, so a poll forks no `date`.
@@ -85561,7 +86330,7 @@ gate_relay_wait() {
   if cc_ci_budget_run_queued "${RUN_DIR##*/}"; then
     pm=$(gate_push_hold_members "$clock0" | cut -f1 | paste -sd, -)
   fi
-  log "교대 대기 — 스테이지·감독자 ${stages:--} · CI ${ci:--} · 리셋 ${reset:--} · 이월 ${defer:--} · 계정 이전 ${resume:--} · master ${mw:--} · 확인 ${GATE_RELAY_CONFIRM_SET:--} · push 보류 ${pm:--} · 재검사 ${rw:--}"
+  log "교대 대기 — 스테이지·감독자 ${stages:--} · CI ${ci:--} · 리셋 ${reset:--} · 이월 ${defer:--} · 계정 이전 ${resume:--} · master ${mw:--} · 확인 ${GATE_RELAY_CONFIRM_SET:--} · push 보류 ${pm:--} · 재검사 ${rw:--} · 머지 차례 ${mt:--}"
   gate_wake_open relay
   while :; do
     ws=$SECONDS; now=$((clock0 + ws - clock0_s))
@@ -85584,7 +86353,7 @@ gate_relay_wait() {
     pm=""
     if cc_ci_budget_run_queued "${RUN_DIR##*/}"; then pm=$(gate_push_hold_members "$now"); fi
     if [ -z "$stages" ] && [ -z "$ci" ] && [ -z "$reset" ] && [ -z "$defer" ] && [ -z "$resume" ] && [ -z "$mw" ] \
-       && [ -z "$GATE_RELAY_CONFIRM_SET" ] && [ -z "$rw" ] && [ -z "$pm" ]; then
+       && [ -z "$GATE_RELAY_CONFIRM_SET" ] && [ -z "$rw" ] && [ -z "$mt" ] && [ -z "$pm" ]; then
       gate_wake_close
       if [ "$GATE_RELAY_CONFIRM_SPENT" = "1" ]; then
         gate_relay_hand_back "$stages" "$ci" "$reset" "확인 소진"
@@ -85625,6 +86394,11 @@ gate_relay_wait() {
     if [ -n "$rw" ] && gate_relay_recheck_wake "$rw" "$now"; then
       gate_wake_close
       log "교대 대기 끝 — $GATE_RELAY_RECHECK_WHY"
+      return 0
+    fi
+    if [ -n "$mt" ] && gate_relay_merge_wake "$mt" "$now"; then
+      gate_wake_close
+      log "교대 대기 끝 — $GATE_RELAY_MERGE_WHY"
       return 0
     fi
     if [ -n "$pm" ]; then
