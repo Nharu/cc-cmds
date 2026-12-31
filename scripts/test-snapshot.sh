@@ -3020,6 +3020,31 @@ printf -- '- `stage-result` | 교대=2 | 세그먼트=S5 | 스테이지=S5 | 종
 check "그 키의 stage-result 도 교대 기록의 답을 소비한다" "$(shr_read)" '[["S6","reject"]]'
 rm -rf "$SHR_DIR"
 
+# A direction choice waits in `awaiting_halts[]` like any record that puts
+# options before a person, and a person's answer takes it out.
+DIRH_DIR=$(mktemp -d "${TMPDIR:-/tmp}/cc-snap-dirhalt.XXXXXX")
+DIRH_LEDGER="$DIRH_DIR/ledger.md"
+mkdir -p "$DIRH_DIR/halt"
+: > "$DIRH_LEDGER"
+printf '%s\n' '<!-- cc-pipeline-halt v1; writer=stage; reader=orchestrator; stage=S2P#1; run=R -->' \
+  '**스킬**: visual-publish-unattended' '**스텝**: 방향-판정 — 회차 1 · 고치기 0회' '**분류**: gate-unanswerable' \
+  '**질문 문면**: 어느 방향으로 만들지' '**선택지**:' '- `후보 1-A` — 이 방향' '- `새 후보` — 다시 만든다' '- `거부` — 멈춘다' \
+  '<!-- /cc-pipeline-halt v1 -->' > "$DIRH_DIR/halt/S2P#1.md"
+dirh_read() {  # dirh_read — `[[key, record, step], …]` of awaiting_halts on that run
+  local frag
+  frag=$(CC_GATE_SOURCE_ONLY=1 bash -c '
+    . "$1" >/dev/null 2>&1; set +e +u
+    LEDGER="$2"; MANIFEST=/nonexistent; RUN_ID=R; RUN_DIR="$3"
+    gate_awaiting_halts_json 2>/dev/null' _ "$GATE" "$DIRH_LEDGER" "$DIRH_DIR")
+  printf '[%s]' "$frag" | jq -c '[.[] | [.["키"], .["기록"], .["스텝"]]]'
+}
+check "답 없는 방향-판정 기록이 awaiting_halts 에 오른다" "$(dirh_read)" \
+  '[["S2P","halt/S2P#1.md","방향-판정 — 회차 1 · 고치기 0회"]]'
+printf -- '- `중단 답` | 교대=0 | 세그먼트=- | 중단 기록=%s | 스킬=visual-publish-unattended | 선택지=후보 1-A | 답한 주체=사람 | 근거=x | prev=0\n' \
+  "$DIRH_DIR/halt/S2P#1.md" >> "$DIRH_LEDGER"
+check "사람이 답한 방향-판정 기록은 awaiting_halts 에서 빠진다" "$(dirh_read)" '[]'
+rm -rf "$DIRH_DIR"
+
 # ---------------------------------------------------------------------------
 # 12. A carried halt answer — the sentences no fixture can execute
 #

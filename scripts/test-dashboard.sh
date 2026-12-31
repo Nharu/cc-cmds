@@ -2151,6 +2151,8 @@ vx_halt() {
 U1=https://example.test/a/s1
 vx_run vis-pub; vx_doc 's1, s3'; vx_side "s1=$U1" 's2=(미발행)'
 vx_halt 'S2P#1.md' '시각-판정 — 첫 판정' 600; vx_halt 'S2P#2.md' '디자인-시스템-판정'; vx_halt 'S2P#3.md' '금지-후보'
+vx_run vis-dir; vx_doc 's1'; vx_side "s1=$U1"
+vx_halt 'S2P#1.md' '시각-판정 — 첫 판정' 600; vx_halt 'S2P#2.md' '방향-판정 — 회차 1 · 고치기 0회'; vx_halt 'S2P#3.md' '금지-후보'
 vx_run vis-all; vx_doc -; vx_side "s1=$U1" 's2=(미발행)'
 vx_run vis-none; vx_doc 's1'
 vx_run vis-noblk; vx_doc 's1'; printf '# 시각 사이드카\n\n### 묶음\n' > "$VXB/docs/visual/docs-vdoc.md"
@@ -2175,6 +2177,8 @@ check "T44 슬라이스 화면 목록이 있으면 그 화면만 목록 순서�
   "('B', [{'id': 's1', 'url': '$U1'}, {'id': 's3', 'url': None}], None)"
 check "T44 답할 중단 기록은 시각-판정·디자인-시스템-판정 가운데 늦은 것이다" \
   "$(vq vis-pub 'v["answer_ref"].endswith("/halt/S2P#2.md")')" "True"
+check "T44 앞선 시각-판정 보다 늦은 방향-판정 이 답할 중단 기록이다" \
+  "$(vq vis-dir 'v["answer_ref"].endswith("/halt/S2P#2.md")')" "True"
 check "T44 판단 부류가 다른 승인에는 visual 이 없다" \
   "$(vq vis-pub '[("visual" in w) for w in d["waiting"] if w.get("ref") == "V2"]')" "[False]"
 check "T44 상세를 만든 뒤에도 summary 의 대기 항목에 visual 이 없다" \

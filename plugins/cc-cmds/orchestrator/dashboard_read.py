@@ -2535,10 +2535,11 @@ def _visual_halts(waiting, prefixes):
 
 
 def visual_answer_ref(waiting):
-    """The `ref` of the latest visual-judgement or design-system halt among
-    `waiting`, or None. An item with no `since` counts as the earliest."""
+    """The `ref` of the latest visual-judgement, design-system or direction
+    halt among `waiting`, or None. An item with no `since` counts as the
+    earliest."""
     best = None
-    for w in _visual_halts(waiting, ("시각-판정", "디자인-시스템-판정")):
+    for w in _visual_halts(waiting, ("시각-판정", "디자인-시스템-판정", "방향-판정")):
         if best is None or (w.get("since") or 0) >= (best.get("since") or 0):
             best = w
     return best["ref"] if best else None

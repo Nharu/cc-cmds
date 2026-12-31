@@ -342,6 +342,9 @@ readonly LIT_VISUAL_TERMINAL='시각 디자인을 검토 통과로 확정했습�
 # The last line of the run-scope visual stage when it hands a design system it
 # made, or one waiting for a person, to the publish stage instead of screens.
 readonly LIT_VISUAL_DS_TERMINAL='디자인 시스템을 사람 확인으로 넘겼습니다.'
+# The last line of the run-scope visual stage when it hands the direction
+# candidates it made to the publish stage, before any screen is made.
+readonly LIT_VISUAL_DIRECTION_TERMINAL='방향 후보를 사람 선택으로 넘겼습니다.'
 # The last line of the run-scope visual publish stage
 # (`visual-publish-unattended`).
 readonly LIT_VISUAL_PUBLISH_TERMINAL='시각 발행 단계를 마쳤습니다.'
@@ -11469,13 +11472,112 @@ visual_system_unpinned() {
   [ "$want" != "$norm" ] && [ "$want" != "$full" ]
 }
 
+visual_direction_state() {
+  # visual_direction_state <document path> — the lines `visual-check.sh
+  # direction` prints for the document's direction candidates and this run's
+  # `방향-판정` records. 1 and nothing printed when the helper cannot read them
+  # or the candidate record is malformed (`후보 상태 형식 오류 — …`), so every
+  # predicate over these lines is false then.
+  local out
+  [ -n "${1:-}" ] && [ -f "$1" ] && [ -n "${RUN_DIR:-}" ] && [ -n "${LEDGER:-}" ] || return 1
+  out=$(bash "$ORCH_DIR/visual-check.sh" direction "$1" --run-dir "$RUN_DIR" \
+    --ledger "$LEDGER" 2>/dev/null) || return 1
+  case "$out" in '후보 상태 형식 오류'*) return 1 ;; esac
+  printf '%s\n' "$out"
+}
+
+visual_direction_value() {
+  # visual_direction_value <visual_direction_state lines> <label> — the value
+  # of one line. The lines are in a fixed order and one label begins another
+  # (`후보` and `후보 상태`), so a line is found by its place as well.
+  LC_ALL=C awk -v k="$2" '
+    BEGIN { split("후보 상태|런|입력|회차|후보|선택|선택 화면|선택 tokens.css|선택 사람 답|선택 런|방향-판정 기록|방향-판정 사람 답|고치기 횟수|새 후보 횟수", L, "|") }
+    L[NR] == k && index($0, k " ") == 1 { print substr($0, length(k) + 2) }
+  ' <<< "$1"
+}
+
+visual_direction_waiting() {
+  # visual_direction_waiting <document path> — 0 when direction candidates this
+  # run made wait for a person to choose one.
+  local st
+  st=$(visual_direction_state "${1:-}") || return 1
+  [ -n "${RUN_ID:-}" ] || return 1
+  [ "$(visual_direction_value "$st" '후보 상태')" = '대기' ] \
+    && [ "$(visual_direction_value "$st" '런')" = "$RUN_ID" ]
+}
+
+visual_direction_handed_over() {
+  # visual_direction_handed_over <document path> — 0 when the candidates wait
+  # (`visual_direction_waiting`) and at least three of them stand: what the
+  # visual stage owes when it ends on them.
+  local st
+  visual_direction_waiting "${1:-}" || return 1
+  st=$(visual_direction_state "$1") || return 1
+  [ "$(visual_direction_value "$st" '후보' | tr ',' '\n' \
+       | grep -cE '^ *[1-9][0-9]*-[A-Z]$' || true)" -ge 3 ]
+}
+
+visual_direction_shown() {
+  # visual_direction_shown <halt record> <candidate id> — `<screen
+  # sha256>/<tokens.css sha256|없음>` of that candidate as the `방향-판정` record
+  # showed it to the person (its `제시 후보 <id>=` piece). 1 when there is none.
+  local v
+  [[ "${2:-}" =~ ^[1-9][0-9]*-[A-Z]$ ]] || return 1
+  v=$( { grep -oE "제시 후보 $2=[0-9a-f]{64}/([0-9a-f]{64}|없음)" "$1" 2>/dev/null || true; } | tail -1)
+  [ -n "$v" ] || return 1
+  printf '%s' "${v#*=}"
+}
+
+visual_direction_chosen_here() {
+  # visual_direction_chosen_here <document path> — 0 when the direction on the
+  # candidate record's selection line was chosen by a person in this run: the
+  # record is `선택됨` (its files still have the hashes of that line), the line's
+  # run is this one, the record it names is the run's latest `방향-판정` record
+  # or a name that record had in an earlier run (`visual_record_has_name`), a
+  # person's last answer to it is that candidate, the screen and token hashes
+  # it showed are the line's, and no refusal stands. A choice made in an
+  # attended call names no record and does not count.
+  local st id rec shown
+  st=$(visual_direction_state "${1:-}") || return 1
+  [ -n "${RUN_ID:-}" ] || return 1
+  [ "$(visual_direction_value "$st" '후보 상태')" = '선택됨' ] || return 1
+  [ "$(visual_direction_value "$st" '선택 런')" = "$RUN_ID" ] || return 1
+  rec=$(visual_direction_value "$st" '방향-판정 기록')
+  [ "$rec" != '없음' ] || return 1
+  rec="$RUN_DIR/halt/$rec"
+  visual_record_has_name "$rec" "$(visual_direction_value "$st" '선택 사람 답')" || return 1
+  id=$(visual_direction_value "$st" '선택')
+  [ "$(visual_direction_value "$st" '방향-판정 사람 답')" = "후보 $id" ] || return 1
+  shown=$(visual_direction_shown "$rec" "$id") || return 1
+  [ "$shown" = "$(visual_direction_value "$st" '선택 화면')/$(visual_direction_value "$st" '선택 tokens.css')" ] || return 1
+  ! visual_publish_standing_refusal >/dev/null
+}
+
+visual_direction_unpinned() {
+  # visual_direction_unpinned <document path> — 0 when this document's sidecar
+  # is absent, has no `**방향**: 후보 <id> — 사람 답 <record>` line, or names
+  # another candidate or another answer than the candidate record's selection:
+  # the screens, if any, were not made from the chosen direction.
+  local st sc line
+  st=$(visual_direction_state "${1:-}") || return 1
+  sc=$(visual_sidecar_path "$1") || return 1
+  [ -f "$sc" ] || return 0
+  line=$(awk -v k='**방향**:' '/^### / { exit } index($0, k) == 1 { v = substr($0, length(k) + 1); gsub(/^[[:space:]]+|[[:space:]]+$/, "", v); print v; exit }' "$sc")
+  [ "$line" != "후보 $(visual_direction_value "$st" '선택') — 사람 답 $(visual_direction_value "$st" '선택 사람 답')" ]
+}
+
 visual_generate_artifact_complete() {
   # visual_generate_artifact_complete <stream file> — the visual stage produced
   # what it owes: its screen terminal literal is in the stream and the sidecar
-  # is `검토 통과` or `발행됨`, or its design system terminal literal is there
-  # and the design system waits for a person (`visual_confirm_waiting`). The
-  # driver's `predicate_visual` and the gate's stage predicate both call this.
+  # is `검토 통과` or `발행됨`, or its direction terminal literal is there and
+  # three candidates or more of this run wait for a person
+  # (`visual_direction_handed_over`), or its design system terminal literal is
+  # there and the design system waits for a person (`visual_confirm_waiting`).
+  # The driver's `predicate_visual` and the gate's stage predicate both call this.
   if grep -qF "$LIT_VISUAL_TERMINAL" "$1" 2>/dev/null && visual_sidecar_complete "${DOC:-}"; then
+    return 0
+  fi
+  if grep -qF "$LIT_VISUAL_DIRECTION_TERMINAL" "$1" 2>/dev/null && visual_direction_handed_over "${DOC:-}"; then
     return 0
   fi
   grep -qF "$LIT_VISUAL_DS_TERMINAL" "$1" 2>/dev/null && visual_confirm_waiting "${DOC:-}"
@@ -11489,7 +11591,9 @@ visual_row_pieces() {
   # generate stage's row (`<kind>` is `visual`) the `시각 종단` piece right
   # before `종단 부류`. Every writer of such a row (the gate's two and the
   # driver's `visual_arm`) builds it here, so the value and its place in the
-  # row are decided once. The value is `디자인 시스템` when the stream carries
+  # row are decided once. The value is `방향 후보` when the stream carries the
+  # direction terminal literal and the candidates wait for a person
+  # (`visual_direction_handed_over`), `디자인 시스템` when it carries
   # the design system terminal literal and the design system waits for a person
   # (`visual_confirm_waiting`), `화면` otherwise: the literal alone is not the
   # stage's state. A `시각 종단` piece a caller passes is dropped, never
@@ -11499,7 +11603,9 @@ visual_row_pieces() {
   shift 2
   VISUAL_ROW_PIECES=()
   if [ "$kind" = "visual" ]; then
-    if grep -qF "$LIT_VISUAL_DS_TERMINAL" "$out" 2>/dev/null && visual_confirm_waiting "${DOC:-}"; then
+    if grep -qF "$LIT_VISUAL_DIRECTION_TERMINAL" "$out" 2>/dev/null && visual_direction_handed_over "${DOC:-}"; then
+      vend='방향 후보'
+    elif grep -qF "$LIT_VISUAL_DS_TERMINAL" "$out" 2>/dev/null && visual_confirm_waiting "${DOC:-}"; then
       vend='디자인 시스템'
     else
       vend='화면'
@@ -11517,8 +11623,9 @@ visual_row_pieces() {
 }
 
 visual_row_end() {
-  # visual_row_end <row> — the `시각 종단` value of a `stage-result` row, and
-  # `화면` for a row without the field.
+  # visual_row_end <row> — the `시각 종단` value of a `stage-result` row
+  # (`화면`, `디자인 시스템` or `방향 후보`), and `화면` for a row without the
+  # field.
   local v
   v=$(printf '%s' "$1" | tr '|' '\n' | sed -n 's/^ *시각 종단=//p' | sed 's/[[:space:]]*$//' | tail -1)
   printf '%s' "${v:-화면}"
@@ -11539,8 +11646,12 @@ visual_publish_artifact_complete() {
   # a `시각-판정`, `발행하지 않음` to a `발행-실패`), which ends the stage with
   # nothing left to publish. The decline is the refusal that still stands
   # (`visual_publish_standing_refusal`): a `거부` the person later replaced
-  # with a `승인` is not one. A `거부` to a `디자인-시스템-판정` is such a
-  # decline too. The design system phase ends the stage as well: the
+  # with a `승인` is not one. A `거부` to a `디자인-시스템-판정` or a
+  # `방향-판정` is such a decline too. The direction phase ends the stage as
+  # well: a person chose a candidate in this run
+  # (`visual_direction_chosen_here`) and the sidecar does not carry that choice
+  # yet (`visual_direction_unpinned`), so the screens are the re-dispatched
+  # visual stage's work. So does the design system phase: the
   # confirmation line is a person's approval naming this document, a person's
   # `승인` to the run's `디자인-시스템-판정` record stands behind it
   # (`visual_ds_confirm_provenance`), and this document's sidecar is absent or
@@ -11549,6 +11660,7 @@ visual_publish_artifact_complete() {
   grep -qF "$LIT_VISUAL_PUBLISH_TERMINAL" "$1" 2>/dev/null || return 1
   visual_sidecar_published "${DOC:-}" && return 0
   visual_publish_standing_refusal >/dev/null && return 0
+  visual_direction_chosen_here "${DOC:-}" && visual_direction_unpinned "${DOC:-}" && return 0
   visual_confirm_approved_here "${DOC:-}" \
     && visual_ds_confirm_provenance "${DOC:-}" >/dev/null \
     && visual_system_unpinned "${DOC:-}"
@@ -19779,7 +19891,7 @@ slice_is_screen() {
 # ---------------------------------------------------------------------------
 # The visual publish stage (`S2P`, kind `visual-publish`). It runs after the
 # visual stage, publishes the screens at the pinned lane and halts on the
-# questions only a person answers. Its five halt sites are named by the step
+# questions only a person answers. Its six halt sites are named by the step
 # prefix of the record, each with the classification the record carries: one
 # `<prefix> <분류>` per line. A step matches a prefix when it equals it or
 # starts with `<prefix> — `.
@@ -19791,7 +19903,8 @@ readonly VISUAL_PUBLISH_HALT_STEPS='전제-불일치 precondition-failed
 발행-실패 precondition-failed
 시각-판정 gate-unanswerable
 금지-후보 gate-unanswerable
-디자인-시스템-판정 gate-unanswerable'
+디자인-시스템-판정 gate-unanswerable
+방향-판정 gate-unanswerable'
 
 manifest_has_visual_publish_step() {
   [ -n "${MANIFEST:-}" ] || return 1
@@ -19933,6 +20046,37 @@ visual_ds_carried_record() {
   printf '%s' "$RUN_DIR/halt/${f##*/}"
 }
 
+visual_last_palette_record() {
+  # visual_last_palette_record — the path of the run's last record of the two
+  # sites whose answer settles a palette, `디자인-시스템-판정` and `방향-판정`,
+  # taken together: the `S2P#<n>.md` of either site with the largest attempt
+  # number, else the copy of an earlier run's record that the last person's
+  # answer row naming one points at (`visual_person_answer_rows`). A record of
+  # this run comes after every copy. 1 when there is none.
+  local f b n row best='' bestn=-1
+  [ -n "${RUN_DIR:-}" ] && [ -d "$RUN_DIR/halt" ] || return 1
+  for f in "$RUN_DIR"/halt/S2P#*.md; do
+    [ -f "$f" ] || continue
+    b=${f##*/}; n=${b#S2P#}; n=${n%.md}
+    case "$n" in ''|*[!0-9]*) continue ;; esac
+    halt_step_is_visual_publish_site "$f" '디자인-시스템-판정' '방향-판정' || continue
+    if [ "$((10#$n))" -gt "$bestn" ]; then bestn=$((10#$n)); best=$f; fi
+  done
+  if [ -z "$best" ]; then
+    while IFS= read -r row; do
+      [ -n "$row" ] || continue
+      [ "$(visual_row_value "$row" '답한 주체')" = "사람" ] || continue
+      f=$(visual_row_value "$row" '중단 기록'); f="$RUN_DIR/halt/${f##*/}"
+      halt_step_is_visual_publish_site "$f" '디자인-시스템-판정' '방향-판정' || continue
+      best=$f
+    done <<EOF
+$(visual_person_answer_rows)
+EOF
+  fi
+  [ -n "$best" ] || return 1
+  printf '%s' "$best"
+}
+
 visual_ds_confirm_provenance() {
   # visual_ds_confirm_provenance <document path> — 0 when the person's
   # approval on the confirmation line stands in this run, as
@@ -19959,7 +20103,15 @@ visual_ds_confirm_provenance() {
   # palette is read from the copy. The
   # refusal stays this run's: the gate does not bring in an approval a refusal
   # of the earlier run had already voided.
-  local sc base sys line src rec rid latest ans tok shown ref st want crow
+  #
+  # THE LINE MAY NAME A `방향-판정` RECORD INSTEAD: choosing a candidate of a new
+  # design system approves the palette it carries. The record is then this
+  # run's latest `방향-판정` record (`visual_direction_state`), which an earlier
+  # run's name may stand for (`visual_record_has_name`); a person's last answer
+  # to it is a candidate; and the palette shown is that candidate's
+  # `제시 후보` token hash. Either kind of record has to be the last of the two
+  # kinds taken together (`visual_last_palette_record`).
+  local sc base sys line src rec rid latest ans tok shown ref st want crow last kind='디자인-시스템-판정'
   sc=$(visual_sidecar_path "$1") || { printf '확인 출처 없음 — 설계 문서의 베이스를 풀 수 없다'; return 1; }
   base=${sc%/docs/visual/*}
   sys="$base/docs/visual-system/system.md"
@@ -19979,8 +20131,21 @@ visual_ds_confirm_provenance() {
     printf '확인 출처 없음 — 확인 줄의 런 %s 가 이 런(%s)이 아니다' "${rid:-(없음)}" "${RUN_ID:-(없음)}"
     return 1
   fi
+  last=$(visual_last_palette_record || true)
+  if [ "$rid" = "$RUN_ID" ] && ! halt_step_has_prefix "${RUN_DIR:-}/halt/$src" "$kind"; then
+    if halt_step_has_prefix "${RUN_DIR:-}/halt/$src" '방향-판정' \
+       || { halt_step_has_prefix "$last" '방향-판정' && visual_record_has_name "$last" "$src"; }; then
+      kind='방향-판정'
+    fi
+  fi
   want=$src
-  if [ "$rid" = "$RUN_ID" ]; then
+  if [ "$kind" = '방향-판정' ]; then
+    if ! st=$(visual_direction_state "$1"); then
+      printf '확인 출처 없음 — 확인 줄의 사람 답 %s 가 든 방향 후보 기록을 읽을 수 없다' "$src"
+      return 1
+    fi
+    rec="$RUN_DIR/halt/$(visual_direction_value "$st" '방향-판정 기록')"
+  elif [ "$rid" = "$RUN_ID" ]; then
     rec="${RUN_DIR:-}/halt/$src"
     st=$(visual_run_state "$1" || true)
   else
@@ -19988,19 +20153,35 @@ visual_ds_confirm_provenance() {
     want=$(visual_row_value "$crow" '출처 기록'); want=${want##*/}
     st=$(visual_source_run_state "$1" "$(visual_row_value "$crow" '출처 런')" || true)
   fi
-  if [ -z "${RUN_DIR:-}" ] || ! halt_step_has_prefix "$rec" '디자인-시스템-판정'; then
-    printf '확인 출처 없음 — 확인 줄의 사람 답 %s 가 이 런의 디자인-시스템-판정 기록이 아니다' "$src"
+  if [ -z "${RUN_DIR:-}" ] || ! halt_step_has_prefix "$rec" "$kind"; then
+    printf '확인 출처 없음 — 확인 줄의 사람 답 %s 가 이 런의 %s 기록이 아니다' "$src" "$kind"
     return 1
   fi
-  latest=$(printf '%s\n' "$st" | sed -n 's/^디자인-시스템-판정 기록 //p')
-  if [ "$latest" != "$want" ]; then
-    printf '확인 출처 없음 — 확인 줄의 사람 답 %s 가 가장 마지막 디자인-시스템-판정 기록 %s 이 아니다' "$src" "${latest:-(없음)}"
-    return 1
-  fi
-  ans=$(printf '%s\n' "$st" | sed -n 's/^디자인-시스템-판정 사람 답 //p')
-  if [ "$ans" != '승인' ]; then
-    printf '확인 출처 없음 — 디자인-시스템-판정 기록 %s 에 대한 사람의 마지막 답이 「승인」 이 아니다 (%s)' "$src" "${ans:-없음}"
-    return 1
+  if [ "$kind" = '방향-판정' ]; then
+    if [ "$rec" != "$last" ] || ! visual_record_has_name "$rec" "$src"; then
+      printf '확인 출처 없음 — 확인 줄의 사람 답 %s 가 디자인-시스템-판정·방향-판정 을 통틀어 가장 마지막 기록 %s 이 아니다' "$src" "${last##*/}"
+      return 1
+    fi
+    ans=$(visual_direction_value "$st" '방향-판정 사람 답')
+    case "$ans" in '후보 '?*) ;; *)
+      printf '확인 출처 없음 — 방향-판정 기록 %s 에 대한 사람의 마지막 답이 후보가 아니다 (%s)' "$src" "${ans:-없음}"
+      return 1 ;;
+    esac
+  else
+    latest=$(printf '%s\n' "$st" | sed -n 's/^디자인-시스템-판정 기록 //p')
+    if [ "$latest" != "$want" ]; then
+      printf '확인 출처 없음 — 확인 줄의 사람 답 %s 가 가장 마지막 디자인-시스템-판정 기록 %s 이 아니다' "$src" "${latest:-(없음)}"
+      return 1
+    fi
+    if halt_step_has_prefix "$last" '방향-판정'; then
+      printf '확인 출처 없음 — 확인 줄의 사람 답 %s 가 디자인-시스템-판정·방향-판정 을 통틀어 가장 마지막 기록 %s 이 아니다' "$src" "${last##*/}"
+      return 1
+    fi
+    ans=$(printf '%s\n' "$st" | sed -n 's/^디자인-시스템-판정 사람 답 //p')
+    if [ "$ans" != '승인' ]; then
+      printf '확인 출처 없음 — 디자인-시스템-판정 기록 %s 에 대한 사람의 마지막 답이 「승인」 이 아니다 (%s)' "$src" "${ans:-없음}"
+      return 1
+    fi
   fi
   if ref=$(visual_publish_standing_refusal); then
     ref=${ref#*$'\t'}
@@ -20008,9 +20189,13 @@ visual_ds_confirm_provenance() {
     return 1
   fi
   tok=$(printf '%s\n' "$line" | sed -nE 's/^.* — tokens\.css sha256 ([0-9a-f]{64}) — .*$/\1/p')
-  shown=$(grep -oE '제시 tokens\.css=[0-9a-f]{64}' "$rec" 2>/dev/null | tail -1 | sed 's/^제시 tokens\.css=//')
+  if [ "$kind" = '방향-판정' ]; then
+    shown=$(visual_direction_shown "$rec" "${ans#후보 }" || true); shown=${shown#*/}
+  else
+    shown=$(grep -oE '제시 tokens\.css=[0-9a-f]{64}' "$rec" 2>/dev/null | tail -1 | sed 's/^제시 tokens\.css=//')
+  fi
   if [ -z "$shown" ] || [ "$shown" != "$tok" ]; then
-    printf '확인 출처 없음 — 디자인-시스템-판정 기록 %s 이 사람에게 보인 tokens.css(%s)가 확인 줄의 값과 다르다' "$src" "${shown:-(없음)}"
+    printf '확인 출처 없음 — %s 기록 %s 이 사람에게 보인 tokens.css(%s)가 확인 줄의 값과 다르다' "$kind" "$src" "${shown:-(없음)}"
     return 1
   fi
   return 0
@@ -20331,8 +20516,8 @@ visual_publish_unrefused_waiting() {
 visual_publish_standing_refusal() {
   # visual_publish_standing_refusal — the run's standing refusal from the
   # visual publish stage, as `<상태>\t<중단 기록>\t<선택지>`: the last `중단 답`
-  # row a person wrote to a `시각-판정`, `디자인-시스템-판정` or `발행-실패`
-  # record of `S2P`, when it chose `거부` (state `거부`) or `발행하지 않음`
+  # row a person wrote to a `시각-판정`, `디자인-시스템-판정`, `방향-판정` or
+  # `발행-실패` record of `S2P`, when it chose `거부` (state `거부`) or `발행하지 않음`
   # (state `무효`). 1 when the last such answer was anything else, or there is
   # none: a later `승인` supersedes an earlier refusal. The other answers to a
   # `발행-실패`, `다시 발행` and `다른 계정으로 이동`, are such an answer: they
@@ -20348,7 +20533,7 @@ visual_publish_standing_refusal() {
   # answer refused last. It stands only while every screen still to be asked was
   # refused in this run (`visual_publish_unrefused_waiting`): a refusal of some
   # screens leaves the others to be asked, and the slices that wait on them go
-  # on. An answer to a `디자인-시스템-판정` or a `발행-실패` that refuses
+  # on. An answer to a `디자인-시스템-판정`, a `방향-판정` or a `발행-실패` that refuses
   # nothing judges no screen, so the refusals by screen are there after it as
   # `visual_publish_refused_screens` reads them. The answer alone decides this,
   # never the shape of the sidecar: a document-level `**구현 승인**` line left
@@ -20386,7 +20571,7 @@ EOS
       else
         st=''; out=''
       fi
-    elif halt_step_has_prefix "$rec" '디자인-시스템-판정'; then
+    elif halt_step_is_visual_publish_site "$rec" '디자인-시스템-판정' '방향-판정'; then
       if [ "$opt" = "거부" ]; then st='거부'; out="$rec"$'\t'"$opt"; else st=''; out=''; fi
     elif halt_step_has_prefix "$rec" '발행-실패'; then
       if [ "$opt" = "발행하지 않음" ]; then st='무효'; out="$rec"$'\t'"$opt"; else st=''; out=''; fi
@@ -20775,9 +20960,13 @@ visual_approval_blocked_screen() {
 visual_approval_route_hint() {
   # visual_approval_route_hint — where a person goes to approve the screens:
   # in a run with the publish stage, the stage's latest `시각-판정` record,
-  # answered `승인`; otherwise the fixed seat's /cc-cmds:visual. While the
+  # answered `승인`; otherwise the fixed seat's /cc-cmds:visual. While this
+  # run's direction candidates wait for a person (`visual_direction_waiting`)
+  # there is no screen to approve yet, so that is read before anything else: a
+  # run with the publish stage is pointed at the latest `방향-판정` record, and
+  # a run without it gets `VISUAL_DIRECTION_WAIT_REPORT`. While the
   # design system waits for a person (`visual_confirm_waiting`) the screens
-  # wait on it whatever the plan holds, so that is read first: a run with the
+  # wait on it whatever the plan holds, so that is read next: a run with the
   # publish stage is pointed at the stage's latest `디자인-시스템-판정`
   # record, and a run without it gets the morning report sentence
   # (`VISUAL_DS_WAIT_REPORT`), since a screen approval written at the fixed
@@ -20822,6 +21011,20 @@ visual_approval_route_hint() {
   # what the person is told; nor is a document-level line's, when that line
   # does not stand in this run and its screens are listed.
   local latest pl sc dl tl screens="${1:-}" sid='' per=''
+  if visual_direction_waiting "${DOC:-}"; then
+    if ! manifest_has_visual_publish_step; then
+      printf '%s' "$VISUAL_DIRECTION_WAIT_REPORT"
+      return 0
+    fi
+    latest=$(visual_direction_state "$DOC" || true)
+    latest=$(visual_direction_value "$latest" '방향-판정 기록')
+    if [ -n "$latest" ] && [ "$latest" != '없음' ]; then
+      printf '방향 후보가 사람 선택을 기다린다 — 시각 발행 단계(S2P)의 방향-판정 중단 기록 %s 에 사람이 답하세요' "$RUN_DIR/halt/$latest"
+    else
+      printf '방향 후보가 사람 선택을 기다린다 — 시각 발행 단계(S2P)가 방향-판정 중단 기록을 남길 때까지 기다렸다가, 그 기록에 사람이 답하세요'
+    fi
+    return 0
+  fi
   if visual_confirm_waiting "${DOC:-}"; then
     if ! manifest_has_visual_publish_step; then
       printf '%s' "$VISUAL_DS_WAIT_REPORT"
@@ -20962,6 +21165,8 @@ visual_approval_why() {
 # stay held; the line names where the answer is given and never tells the
 # person to remove the waiting line.
 readonly VISUAL_DS_WAIT_REPORT='디자인 시스템이 사람 확인을 기다린다 — 라우팅이 켜진 런에서 디자인 시스템 판정에 답한다'
+# The same line for a run whose direction candidates wait for a person.
+readonly VISUAL_DIRECTION_WAIT_REPORT='방향 후보가 사람 선택을 기다린다 — 라우팅이 켜진 런에서 방향 판정에 답한다'
 
 visual_arm() {
   local plugin_dir skill_file cmd src rc pred class acct prior prior_class om ro re
@@ -20975,6 +21180,10 @@ visual_arm() {
   prior=$(run_section_rows 'stage-result' | { grep -F '| 스테이지=S2V |' || true; } | tail -1)
   if [ -n "$prior" ]; then
     prior_class=$(printf '%s' "$prior" | tr '|' '\n' | sed -n 's/^ *종단 부류=//p' | sed 's/[[:space:]]*$//' | tail -1)
+    if visual_direction_waiting "$DOC"; then
+      report_append "시각" "$VISUAL_DIRECTION_WAIT_REPORT"
+      return 1
+    fi
     if visual_confirm_waiting "$DOC"; then
       report_append "시각" "$VISUAL_DS_WAIT_REPORT"
       return 1
@@ -21014,6 +21223,11 @@ visual_arm() {
   ledger_row 'stage-result' "${VISUAL_ROW_PIECES[@]}"
   absorb_stage_judgment S2V S2V "$(home_alias)"
   visual_overwrite_report "$DOC" "$RUN_DIR/S2V.sidecar-before"
+  if [ "$pred" = "0" ] && [ "$class" = "정상 완료" ] && visual_direction_waiting "$DOC"; then
+    report_append "시각" "$VISUAL_DIRECTION_WAIT_REPORT"
+    spawn_lineage_release S2V
+    return 0
+  fi
   if [ "$pred" = "0" ] && [ "$class" = "정상 완료" ] && visual_confirm_waiting "$DOC"; then
     report_append "시각" "$VISUAL_DS_WAIT_REPORT"
     spawn_lineage_release S2V
