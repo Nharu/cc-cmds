@@ -20241,16 +20241,20 @@ unset vn15_r vn15_b vn15_long vn15_m vn15_acct vn15_side
 rm -rf "$VN15"
 
 # ---------------------------------------------------------------------------
-# 15vc. The visual publish stage reads only the comments sent to Claude
-# --- section: 15vc | group: base | covers: - | anchors: 15vc: 한 화면 시각-판정 질문지의 수정 요청 설명이 고정 문장으로 끝난다, 15vc: 여러 화면 질문지의 화면별 수정 요청 설명이 고정 문장으로 끝난다, 15vc: 첫 디자인-시스템-판정 질문지의 수정 요청 설명이 고정 문장으로 끝난다, 15vc: 발행 스킬은 읽은 코멘트가 없으면 보낸 것 없음 으로 적고 코멘트 없음 을 쓰지 않는다, 15vc: moved 는 보낸 것 없음 화면의 표지를 남긴다 ---
+# 15vc. The canvas comments a person left reach the publish stage in the answer
+# --- section: 15vc | group: base | covers: gate_visual_single_verdict, gate_visual_screen_verdict_check | anchors: 15vc: 한 화면 시각-판정 질문지의 수정 요청 설명이 고정 문장으로 끝난다, 15vc: 여러 화면 질문지의 화면별 수정 요청 설명이 고정 문장으로 끝난다, 15vc: 첫 디자인-시스템-판정 질문지의 수정 요청 설명이 고정 문장으로 끝난다, 15vc: 발행 스킬은 읽은 코멘트가 없으면 보낸 것 없음 으로 적고 코멘트 없음 을 쓰지 않는다, 15vc: moved 는 보낸 것 없음 화면의 표지를 남긴다, 15vc: 한 화면 수정 요청 첨부의 범위 줄과 코멘트 줄은 대상 화면의 판정만 낸다, 15vc: 화면별 판정 첨부는 수정 요청 아래의 범위 줄과 코멘트 줄을 요청으로 받는다, 15vc: 화면 id 로 시작하는 코멘트 줄은 그 승인된 화면의 수정 요청이 된다, 15vc: 다른 화면 이름으로 시작하는 코멘트 문면은 그 화면의 판정을 만들지 않는다 ---
 #
 # The unattended publish stage cannot see a canvas comment that was not sent to
-# Claude. So the form a person answers must say so wherever an answer has the
-# comments read, and an earlier canvas that gave no comment must be recorded as
-# having none SENT, with a marker that lets the next revision read it again.
+# Claude, so the session that takes the answer reads every comment and writes
+# them into the answer's attachment. The form a person answers says that leaving
+# a comment is enough wherever an answer has the comments read, and the gate's
+# two attachment checks take the scope line and the comment lines without
+# reading a verdict out of a comment's wording. An earlier canvas that gave the
+# stage no comment is recorded as having none SENT, with a marker that lets the
+# next revision read it again.
 # ---------------------------------------------------------------------------
 VC15=$(mktemp -d "$WORK/vc15.XXXXXX")
-vc15_note='캔버스 코멘트는 Claude 에게 보낸 것만 읽습니다. 보내지 않은 코멘트는 읽지 못하므로, 답하기 전에 Claude 에게 보내거나 고칠 내용을 메모에 적습니다'
+vc15_note='캔버스에는 코멘트를 남겨 두기만 하면 됩니다. 답을 받은 세션이 모두 읽어 요청에 넣습니다. 읽기를 허락할지 묻는 창이 뜨면 허용합니다. 고칠 내용을 메모에 적어도 됩니다'
 vc15_form() {  # vc15_form <step> <options> [extra line] — the form of a publish stage record, as the seat asks it
   { printf '<!-- cc-pipeline-halt v1; writer=stage; reader=orchestrator; stage=S2P#1; run=R15VC -->\n'
     printf '**중단 시각**: 2026-11-04T00:00:00Z\n**스킬**: visual-publish-unattended\n**스텝**: %s\n' "$1"
@@ -20295,8 +20299,50 @@ env -u CC_PIPELINE_RUN_ID -u CC_PIPELINE_RUN_DIR -u CC_PIPELINE_GATE -u CC_PIPEL
   bash "$CC_ORCH/visual-config.sh" moved "$VC15/repo/docs/d.md" >/dev/null 2>&1 && vc15_rc=0 || vc15_rc=$?
 check "15vc: moved 는 보낸 것 없음 화면의 표지를 남긴다" \
   "$vc15_rc/$({ grep -cF '· 코멘트 보낸 것 없음' "$VC15/repo/docs/visual-move/docs-d.못읽음.home.txt" 2>/dev/null || true; })" "0/1"
-unset -f vc15_form vc15_ends
-unset vc15_note vc15_opts vc15_skill vc15_n vc15_s vc15_o vc15_rc
+# The attachment the seat writes: the memo, then per canvas a scope line and one
+# line per comment. `list` stands approved outside the one-screen record.
+mkdir -p "$VC15/repo/docs/visual"
+printf '# 시각 사이드카\n\n**상태**: 발행됨\n\n### 화면 home\n\n### 화면 list\n\n**화면 승인**: 승인 — 사람 답 S2P#1.md\n' > "$VC15/repo/docs/visual/docs-d.md"
+printf '# 정지\n\n**분류**: gate-unanswerable\n**스텝**: 시각-판정\n**질문 문면**: 픽스처\n**대상 화면**: home\n**어긋남 예외 후보**:\n- 줄 1 — home · 절 · 「문서」 → 「화면」\n**선택지**:\n' > "$VC15/one.md"
+printf '# 정지\n\n**분류**: gate-unanswerable\n**스텝**: 시각-판정\n**질문 문면**: 픽스처\n**대상 화면**: home, list\n**선택지**:\n' > "$VC15/two.md"
+vc15_att() {  # vc15_att <gate function> <record> <attachment body> [선택지] — what the check prints, in brackets, and its exit
+  printf '%s\n' "$3" > "$VC15/att.md"
+  ( cd "$VC15/repo" && CC_GATE_SOURCE_ONLY=1 XDG_CONFIG_HOME="$VC15/cfg" bash -c '
+    . "'"$GATE"'" >/dev/null 2>&1
+    set +e
+    DOC=docs/d.md
+    vc_f=$1; shift
+    vc_out=$("$vc_f" "$@"); vc_rc=$?
+    printf "[%s] rc=%s" "$vc_out" "$vc_rc"' _ "$1" "$2" "$VC15/att.md" ${4:+"$4"} 2>/dev/null )
+}
+vc15_scope='코멘트 읽기 · home · https://claude.ai/design/p/b · 모든 스레드 2건'
+check "15vc: 한 화면 수정 요청 첨부의 범위 줄과 코멘트 줄은 대상 화면의 판정만 낸다" \
+  "$(vc15_att gate_visual_single_verdict "$VC15/one.md" "버튼을 아래로
+$vc15_scope
+- 코멘트 t1 — 「머리글」 제목을 줄인다
+- 코멘트 t2 — 여백을 넓힌다" '수정 요청')" "[home:수정 요청] rc=0"
+check "15vc: 화면별 판정 첨부는 수정 요청 아래의 범위 줄과 코멘트 줄을 요청으로 받는다" \
+  "$(vc15_att gate_visual_screen_verdict_check "$VC15/two.md" "## 화면 판정
+- 화면 home — 수정 요청
+  $vc15_scope
+  - 코멘트 t1 — 「머리글」 제목을 줄인다
+  - 코멘트 t2 — 화면 list: 여백을 넓힌다
+- 화면 list — 승인")" "[home:수정 요청,list:승인] rc=0"
+check "15vc: 화면 id 로 시작하는 코멘트 줄은 그 승인된 화면의 수정 요청이 된다" \
+  "$(vc15_att gate_visual_single_verdict "$VC15/one.md" "$vc15_scope
+- 코멘트 t1 — 제목을 줄인다
+화면 list: 코멘트 t9 — 여백을 넓힌다" '수정 요청')" "[home:수정 요청,list:수정 요청] rc=0"
+check "15vc: 다른 화면 이름으로 시작하는 코멘트 문면은 그 화면의 판정을 만들지 않는다" \
+  "$(vc15_att gate_visual_single_verdict "$VC15/one.md" "$vc15_scope
+- 코멘트 t1 — 화면 list: 여백을 넓힌다" '수정 요청')/$(vc15_att gate_visual_single_verdict "$VC15/one.md" "$vc15_scope
+화면 list: 여백을 넓힌다" '수정 요청')" "[home:수정 요청] rc=0/[home:수정 요청,list:수정 요청] rc=0"
+# A `승인` carries other screens' comments as `화면 <id>:` lines alone: the
+# exception check refuses a scope line, so the seat leaves it out there.
+check "15vc: 승인 첨부는 다른 화면의 코멘트 줄을 받고 범위 줄은 받지 않는다" \
+  "$(vc15_att gate_visual_exception_attach_check "$VC15/one.md" '화면 list: 코멘트 t9 — 여백을 넓힌다')/$(vc15_att gate_visual_exception_attach_check "$VC15/one.md" "$vc15_scope
+화면 list: 코멘트 t9 — 여백을 넓힌다")" "[] rc=0/[줄 축자도 결정도 아닌 줄: $vc15_scope] rc=0"
+unset -f vc15_form vc15_ends vc15_att
+unset vc15_note vc15_opts vc15_skill vc15_n vc15_s vc15_o vc15_rc vc15_scope
 rm -rf "$VC15"
 
 # ---------------------------------------------------------------------------

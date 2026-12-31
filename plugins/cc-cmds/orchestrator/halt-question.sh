@@ -65,12 +65,13 @@
 # No `ledger-path`, an unreadable ledger or no such row adds nothing, and the
 # question, the header and the options never change.
 #
-# THE COMMENT NOTE. The unattended publish stage reads only the canvas comments
-# a person sent to Claude. So in a `visual-publish-unattended` record whose step
-# is `시각-판정` or `디자인-시스템-판정` (a ` — …` suffix included), the
-# description of `수정 요청`, `화면별 판정` and `디자인 시스템 다시 열기` ends
-# with HQ_COMMENT_NOTE, joined as the park consequence is and put before it. A
-# description that already says so gets nothing.
+# THE COMMENT NOTE. The session that takes the answer reads every canvas comment
+# before it writes the answer down, and carries them in the answer's attachment,
+# so the person only leaves them on the canvas. In a `visual-publish-unattended`
+# record whose step is `시각-판정` or `디자인-시스템-판정` (a ` — …` suffix
+# included), the description of `수정 요청`, `화면별 판정` and `디자인 시스템 다시
+# 열기` ends with HQ_COMMENT_NOTE, which says so, joined as the park consequence
+# is and put before it. A description that already says so gets nothing.
 #
 # THE PARK CONSEQUENCE. A stage's record waiting for a person may have a
 # `park 귀결` row the routing shift wrote: the termination clauses (`절`) a park
@@ -131,11 +132,11 @@ HQ_EXCEPTION_NONE_DESC='예외 없이 모든 어긋남 줄을 화면 문면으�
 # `화면별 판정`: one question per screen with these three verdicts.
 HQ_SCREEN_OPTION='화면별 판정'
 HQ_SCREEN_APPROVE_DESC='이 화면을 승인합니다. 승인한 화면의 어긋남 줄은 화면 문면으로 설계 문서에 반영됩니다'
-# What the unattended publish stage can read of a canvas: only the comment
-# threads a person sent to Claude. `visual-publish-unattended` carries the same
+# What a person does with canvas comments: leave them there, and the session that
+# takes the answer reads them all. `visual-publish-unattended` carries the same
 # bytes, and HQ_COMMENT_HEAD is how a description that already says it is known.
-HQ_COMMENT_HEAD='캔버스 코멘트는 Claude 에게 보낸 것만 읽습니다'
-HQ_COMMENT_NOTE='캔버스 코멘트는 Claude 에게 보낸 것만 읽습니다. 보내지 않은 코멘트는 읽지 못하므로, 답하기 전에 Claude 에게 보내거나 고칠 내용을 메모에 적습니다'
+HQ_COMMENT_HEAD='캔버스에는 코멘트를 남겨 두기만 하면 됩니다'
+HQ_COMMENT_NOTE='캔버스에는 코멘트를 남겨 두기만 하면 됩니다. 답을 받은 세션이 모두 읽어 요청에 넣습니다. 읽기를 허락할지 묻는 창이 뜨면 허용합니다. 고칠 내용을 메모에 적어도 됩니다'
 HQ_SCREEN_REVISE_DESC="이 화면을 고쳐 달라고 요청합니다. 요청 문면은 메모에 적습니다. $HQ_COMMENT_NOTE"
 HQ_SCREEN_REFUSE_DESC='이 화면을 이 런에서 승인하지 않습니다. 이 런은 이 화면을 다시 묻지 않습니다'
 HQ_SCREEN_EXCEPTION_QUESTION='이 화면에서 문서대로 둘 줄을 고르세요. 고르지 않은 줄은 화면 문면으로 설계 문서에 반영됩니다.'
