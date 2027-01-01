@@ -2300,14 +2300,15 @@ check "읽기 규칙 문단이 세 리뷰 스킬에서 바이트까지 같다" "
 #
 # The round budget, the Quality Gate, the cross-validation request and the seat
 # class table are `파견전` rows. A lead compacted after round 1 went out Reads
-# the `재진입` and `라운드2+` pieces and the Step 4 section, so each of those
-# parts must come back through one of the two: a row of those phases, or a Read
+# the `재진입` and `라운드2+` pieces, the `트리거:재파견` piece before it
+# dispatches or resumes a reviewer, and the Step 4 section, so each of those
+# parts must come back through one of them: a row of those phases, or a Read
 # instruction in Step 4. Each part also resolves to one heading of its source.
 # The seat class table is read as the part of its file that stands before the
 # report record syntax, which the synthesis reads.
 # ---------------------------------------------------------------------------
 ru_step4=$(awk '/^### Step 4: /{ p = 1; print; next } p && /^##(#)? /{ exit } p' "$RU_SKILL")
-ru_rows=$(grep -E '^\| (재진입|라운드2\+) \|' "$RU_SKILL")
+ru_rows=$(grep -E '^\| (재진입|라운드2\+|트리거:재파견) \|' "$RU_SKILL")
 for spec in \
   "_common/agent-team-protocol.md|### Round budget" \
   "review/references/01-reviewer-context-package.md|## Review Protocol (rounds per the shared Round budget)" \
@@ -2340,7 +2341,7 @@ done
 # table row, and the sentence that lists when each trigger fires.
 ru_fire=$(grep -E '^What this lead Reads of other files, and when: ' "$RU_SKILL" || true)
 ru_fire=${ru_fire#*"A \`트리거:\` row is Read when its trigger fires"}
-for t in 무응답 델타 비PR P1항목 집계밖 저장 정리; do
+for t in 무응답 재파견 델타 비PR P1항목 집계밖 저장 정리; do
   check "리뷰 읽기 표에 트리거 $t 의 행이 있다" \
     "$(grep -q -F -- "| 트리거:$t | " "$RU_SKILL" && echo 예 || echo 아니오)" "예"
   check "리뷰 읽기 표의 발화 조건이 트리거 $t 를 한 번 이름한다" "$(mo_count "$ru_fire" "\`$t\`")" "1"
