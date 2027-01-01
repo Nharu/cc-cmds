@@ -86048,10 +86048,12 @@ gate_relay_master_wake() {
     [ "$(gate_row_field "$last" '상태')" = "$(printf '%s\n' "$rd" | awk -F'\t' '$1 == "상태" { print $2 }')" ] || return 0
     [ "$(gate_row_field "$last" '서명 지문')" = "$(printf '%s\n' "$rd" | awk -F'\t' '$1 == "서명 지문" { print $2 }')" ] || return 0
     [ "$(gate_row_field "$last" '사건')" = "$(printf '%s\n' "$rd" | awk -F'\t' '$1 == "사건" { print $2 }')" ] || return 0
-    ep=$(cc_iso_to_epoch "$(printf '%s\n' "$rd" | awk -F'\t' '$1 == "관측" { print $2 }')")
+    # Every poll of the relay reaches here, so the stamps are converted without
+    # a fork.
+    cc_iso_to_epoch_into ep "$(printf '%s\n' "$rd" | awk -F'\t' '$1 == "관측" { print $2 }')"
     if [ -n "$ep" ] && [ $((now - ep)) -le "$GATE_MASTER_STALE_SECONDS" ]; then
-      lep=$(cc_iso_to_epoch "$(gate_row_field "$last" '관측')")
-      at=$(cc_iso_to_epoch "$(gate_row_field "$bound" '기록 시각')")
+      cc_iso_to_epoch_into lep "$(gate_row_field "$last" '관측')"
+      cc_iso_to_epoch_into at "$(gate_row_field "$bound" '기록 시각')"
       if [ -n "$lep" ] && [ -n "$at" ] && [ $((at - lep)) -gt "$GATE_MASTER_STALE_SECONDS" ]; then return 0; fi
     elif [ -z "$(gate_master_open_events "$al" "$last")" ] \
          && [ -z "$(gate_master_resolved_after "$s" "$al" "$last")" ]; then
