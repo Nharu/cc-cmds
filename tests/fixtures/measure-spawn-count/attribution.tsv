@@ -2676,9 +2676,9 @@ attr	U53	plugins/cc-cmds/orchestrator/run.sh	rundir_init	1
 attr	U53	plugins/cc-cmds/orchestrator/run.sh	target_aliases	1
 file	U54	plugins/cc-cmds/orchestrator/gate.sh	-	515
 file	U54	plugins/cc-cmds/orchestrator/liveness.sh	-	206
-file	U54	plugins/cc-cmds/orchestrator/run.sh	-	110
+file	U54	plugins/cc-cmds/orchestrator/run.sh	-	111
 file	U54	plugins/cc-cmds/hooks/enforcement-surfaces.sh	-	64
-file	U54	(unpaired)	-	20
+file	U54	(unpaired)	-	19
 file	U54	tests/fixtures/measure-spawn-count/runs/relay/members.sh	-	19
 file	U54	(main)	-	15
 file	U54	plugins/cc-cmds/orchestrator/worktree-cleanup.sh	-	13
@@ -2693,7 +2693,7 @@ attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_defer_clock	35
 attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_halt_record_is_push_check	32
 attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_stage_result_rows_of	32
 attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_run_scope_step	24
-attr	U54	plugins/cc-cmds/orchestrator/run.sh	halt_record_wellformed	23
+attr	U54	plugins/cc-cmds/orchestrator/run.sh	halt_record_wellformed	24
 attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wake_timeout	21
 attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_confirm_count	20
 attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_halt_record_of_last_park	20
@@ -2758,7 +2758,6 @@ attr	U54	plugins/cc-cmds/orchestrator/run.sh	manifest_plan_memo_load	2
 attr	U54	plugins/cc-cmds/orchestrator/run.sh	manifest_snapshot_take	2
 attr	U54	plugins/cc-cmds/orchestrator/run.sh	rundir_inventory_judge	2
 attr	U54	tests/fixtures/measure-spawn-count/runs/relay/members.sh	live	2
-attr	U54	(unpaired)	sed	1
 attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_clause_exec_reap	1
 attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_ci_segments	1
 attr	U54	plugins/cc-cmds/orchestrator/gate.sh	gate_relay_confirm_names	1
