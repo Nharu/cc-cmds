@@ -209,7 +209,116 @@ for d in none empty; do
   has_line "$d: not counted" "- 모르는 버전 0줄 · 형식이 맞지 않는 줄 0줄"
 done
 
+# ---- without the spot arguments ------------------------------------------------
+# The two new sections come after the four there were, and hold no value.
+run_measure > "$tmp/out.md"
+check "section order" "$(grep '^### ' "$tmp/out.md")" "### 무거운 실행
+### 비율에 넣지 않은 실행
+### 무거운 실행이 시작한 장소와 배치 사유
+### 세지 않은 것
+### 월 상한 때문에 맥에서 돈 무거운 실행
+### 스팟 비용과 도장"
+has_line "no --spot-usage-dir: no cost" "| 스팟 비용 (UTC 2026-12) | 없음 |"
+has_line "no --stamp-dir: no stamp count" "| 기간 안 스팟 도장 수 | 없음 |"
+has_line "no run under the monthly cap" "| 전체 | 0 | 없음 | 없음 |"
+
+# ---- spot cost -----------------------------------------------------------------
+# use <file> <run digit> <reserved> <final> <state>; a run id is 32 times the digit.
+use() {
+  printf 'v1\t%s\t%s\ti-0a1b\tc7i.xlarge\t%s\t-\t0.1000\t%s\t%s\t%s\n' \
+    "$(printf '%032d' 0 | tr 0 "$2")" "$OURS" "$S" "$3" "$4" "$5" >> "$1"
+}
+cost_of() {
+  run_measure --spot-usage-dir "$@" > "$tmp/out.md" 2> "$tmp/err.txt"
+}
+# Four runs: 0.0321 final, 0.1500 reserved, 0.0000 final, 0.1500 reserved (lost)
+# -> 0.3321, two of them by the reserved cost. November holds one run of 0.0700.
+u="$tmp/usage"
+mkdir -p "$u"
+use "$u/202612.tsv" a 0.1500 - 예약
+use "$u/202612.tsv" b 0.1500 - 예약
+use "$u/202612.tsv" a 0.1500 - 실행중
+use "$u/202612.tsv" c 0.1500 - 예약
+use "$u/202612.tsv" a 0.1500 0.0321 완료
+use "$u/202612.tsv" c 0.1500 0.0000 기동실패
+use "$u/202612.tsv" d 0.1500 - 예약
+use "$u/202612.tsv" d 0.1500 - 유실
+use "$u/202611.tsv" e 0.1500 0.0700 완료
+cost_of "$u"
+check "spot cost: exit code 0" "$?" "0"
+has_line "spot cost: the last line of a run, the reserved cost without a final one" \
+  "| 스팟 비용 (UTC 2026-12) | 0.3321 USD (실행 4개 · 예약값으로 센 것 2개) |"
+cost_of "$u" --until 2026-12-01T00:00:00Z
+has_line "spot cost: the first moment of a month is the new month" \
+  "| 스팟 비용 (UTC 2026-12) | 0.3321 USD (실행 4개 · 예약값으로 센 것 2개) |"
+cost_of "$u" --until 2026-11-30T12:00:00Z
+has_line "spot cost: a moment inside November" \
+  "| 스팟 비용 (UTC 2026-11) | 0.0700 USD (실행 1개 · 예약값으로 센 것 0개) |"
+mkdir -p "$tmp/usage-none"
+cost_of "$tmp/usage-none"
+has_line "spot cost: no file for the month" "| 스팟 비용 (UTC 2026-12) | 0.0000 USD (실행 0개 · 예약값으로 센 것 0개) |"
+# Each of these has one good run and one malformed line.
+for bad in columns state newline; do
+  mkdir -p "$tmp/usage-$bad"
+  f="$tmp/usage-$bad/202612.tsv"
+  use "$f" a 0.1500 0.0321 완료
+  case $bad in
+    columns) printf 'v1\t%s\n' "$(printf '%032d' 0)" >> "$f" ;;
+    state) use "$f" b 0.1500 - 모름 ;;
+    newline) use "$tmp/whole.tsv" b 0.1500 - 예약; printf '%s' "$(cat "$tmp/whole.tsv")" >> "$f" ;;
+  esac
+  cost_of "$tmp/usage-$bad"
+  check "spot cost, malformed $bad: exit code 0" "$?" "0"
+  has_line "spot cost, malformed $bad: no sum" "| 스팟 비용 (UTC 2026-12) | 읽지 못함 (맞지 않는 줄 1개) |"
+done
+
+# ---- spot stamps ---------------------------------------------------------------
+# stamp <name> <line>...
+st="$tmp/stamps"
+mkdir -p "$st"
+stamp() { local name=$1; shift; printf '%s\n' v=2 "$@" > "$st/$name"; }
+hash_of() { printf '%0*d' "$2" 0 | tr 0 "$1"; }
+# Counted: the period's first second and its last, one under a 64-digit name.
+stamp "$(hash_of 1 40)" at=2026-11-30T00:00:00Z 장소=스팟
+stamp "$(hash_of 2 64)" at=2026-12-01T23:59:59Z 장소=스팟
+# Not counted: the period's end, the second before it, a Mac stamp, one without a
+# place, a temporary file.
+stamp "$(hash_of 3 40)" at=2026-12-02T00:00:00Z 장소=스팟
+stamp "$(hash_of 4 40)" at=2026-11-29T23:59:59Z 장소=스팟
+stamp "$(hash_of 5 40)" at=2026-12-01T00:00:00Z 장소=맥
+stamp "$(hash_of 6 40)" at=2026-12-01T00:00:00Z
+stamp .stamp.abc at=2026-12-01T00:00:00Z 장소=스팟
+# Counted apart: no time, and a date that does not exist.
+stamp "$(hash_of 7 40)" 장소=스팟
+stamp "$(hash_of 8 40)" at=2026-13-40T00:00:00Z 장소=스팟
+run_measure --stamp-dir "$st" > "$tmp/out.md" 2> "$tmp/err.txt"
+check "spot stamps: exit code 0" "$?" "0"
+has_line "spot stamps of the period" "| 기간 안 스팟 도장 수 | 2 |"
+has_line "spot stamps without a readable time" "- 도장은 지금 남아 있는 것만 셈 · 시각을 읽지 못한 스팟 도장 2개"
+
+# ---- runs kept on the Mac by the monthly cap -------------------------------------
+# Counted: 600 and 10 seconds of ours, 601 of another repository -> 2 of 3 in time,
+# median 600, p90 = 3rd of 3 = 601; ours 2 of 2, median 305, p90 = 2nd of 2 = 600.
+mkdir -p "$tmp/cap/starts"
+CAP="$tmp/cap/starts/202611.tsv"
+rec "$CAP" 시작 "$S" 600 0 무인 "$OURS" 맥 맥-스팟불가:상한
+rec "$CAP" 시작 $((S + 1)) 601 0 무인 Acme/app 맥 맥-스팟불가:상한
+rec "$CAP" 시작 $((S + 2)) 10 0 무인 "$OURS" 맥 맥-복귀:상한
+# Not counted: the cap on running instances, another reason, a CI job, a 포기.
+rec "$CAP" 시작 $((S + 3)) 5 0 무인 "$OURS" 맥 맥-스팟불가:동시상한
+rec "$CAP" 시작 $((S + 4)) 5 0 무인 "$OURS" 맥 맥-한가
+rec "$CAP" 시작 $((S + 5)) 5 0 ci "$OURS" 맥 맥-스팟불가:상한
+rec "$CAP" 포기 $((S + 6)) 700
+heavy_of cap
+has_line "monthly cap, whole" "| 전체 | 3 | 67% (2/3) | 10분 0초 / 10분 1초 |"
+has_line "monthly cap, ours" "| $OURS | 2 | 100% (2/2) | 5분 5초 / 10분 0초 |"
+
 # ---- usage errors --------------------------------------------------------------
+for name in --spot-usage-dir --stamp-dir; do
+  run_measure "$name" "$tmp/absent" > "$tmp/out.md" 2> "$tmp/err.txt"
+  check "an absent $name is a usage error" "$?" "2"
+  check "an absent $name prints no report" "$(cat "$tmp/out.md")" ""
+done
 python3 "$measure" --since 2026-11-30T00:00:00Z > /dev/null 2>&1
 check "missing --queue-dir is a usage error" "$?" "2"
 python3 "$measure" --queue-dir "$q" > /dev/null 2>&1
