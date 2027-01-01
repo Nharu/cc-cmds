@@ -1116,10 +1116,11 @@ for lit in \
     bad "visual-publish-unattended 문면의 다른 문서 승인 줄" "「${lit}」가 없다"
   fi
 done
-# The unattended publish stage reads only the canvas comments a person sent to
-# Claude. The person is told so by one sentence, the same bytes in the question
-# helper and in the stage's skill, and a canvas whose unsent comments could not
-# be seen is never recorded as having none.
+# The unattended publish stage can read only the canvas comments a person sent to
+# Claude, so the session that takes the answer reads the rest and carries them in
+# the answer's attachment. The person is told so by one note, the same bytes in
+# the question helper and in the stage's skill, and a canvas whose unsent
+# comments the stage could not see is never recorded as having none.
 vp_note=$(awk -F"'" '/^HQ_COMMENT_NOTE=/ { print $2; exit }' "$PLUGIN_ROOT/orchestrator/halt-question.sh")
 if [ -n "$vp_note" ] && grep -qF -- "「${vp_note}」" "$VP_SKILL"; then
   ok "visual-publish-unattended 문면과 질문 도우미의 코멘트 고정 문장이 같은 바이트다"
@@ -1129,16 +1130,26 @@ fi
 for lit in \
   'Of `ArtifactComments` this stage calls `read_comments` alone' \
   '`read_all_comments`, which the attended phases call first, needs a person'"'"'s permission, so this stage never calls it.' \
-  '`읽은 코멘트 · <화면 id> · Claude 에게 보낸 <n>건`, `읽은 코멘트 · <화면 id> · 보낸 것 없음`, or `읽은 코멘트 · <화면 id> · 못 읽음`' \
+  '**A canvas counts as read whole only when its scope line reads `모든 스레드`.**' \
+  '`읽은 코멘트 · <화면 id> · 모든 스레드 <n>건`' \
+  '`읽은 코멘트 · <화면 id> · 일부 <n>건`' \
+  '`읽은 코멘트 · <화면 id> · 못 읽음` when neither read succeeded' \
+  '「반영하지 못한 코멘트가 있을 수 있습니다. 고칠 내용을 메모에 적거나, 캔버스 계정 <로컬 부분> 으로 로그인한 세션에서 `수정 요청` 으로 답합니다」' \
+  'a `코멘트 읽기 · ` line is the scope of a read and no request' \
+  'join them by thread id, and when one side has no id, by the same wording once white space is folded.' \
+  'nor a scope line (`코멘트 읽기 · …`), which says what was read and asks for nothing.' \
   '**A comment read that fails does not stop the branch**' \
-  '「입력(Claude 에게 보낸 코멘트·첨부·직접 편집값)이 없어 바뀌지 않았다」' \
-  '보내지 않은 코멘트는 옮겨지지 않는다」' \
+  '「입력(코멘트·첨부·직접 편집값)이 없어 바뀌지 않았다」' \
+  '옛 캔버스의 코멘트는 이동 뒤 `수정 요청` 으로 답하면 답을 받은 세션이 읽습니다. 그 세션의 계정으로 옛 캔버스를 볼 수 없으면 고칠 내용을 메모에 적습니다」' \
   '[ · 코멘트 <n>건|보낸 것 없음|못 읽음 · 직접 편집' \
-  '「보낸 코멘트 <n>건 옮김. 보내지 않은 코멘트는 옮기지 못했습니다」' \
-  '「옛 캔버스에 Claude 에게 보낸 코멘트가 없습니다.' \
+  '「옛 캔버스 <URL> 의 코멘트 <n>건을 옮겼습니다. 나머지가 있으면 `수정 요청` 으로 답할 때 답을 받은 세션이 읽습니다」' \
+  '「옛 캔버스 <URL> 에서 옮긴 코멘트가 없습니다. 남긴 코멘트가 있으면 `수정 요청` 으로 답할 때 답을 받은 세션이 읽습니다. 메모에 적어도 됩니다」' \
+  '「옛 캔버스 <URL> 의 코멘트를 읽지 못했습니다. 답을 받을 세션의 계정에 이 캔버스를 공유하고 `수정 요청` 으로 답하거나, 고칠 내용을 메모에 적습니다」' \
+  'whether its line reads `코멘트 보낸 것 없음` or `코멘트 못 읽음`, every `시각-판정` record that asks about that screen carries' \
+  'the attachment has a scope line of the marker'"'"'s `이전` URL that reads `모든 스레드`**' \
   '**A `코멘트 보낸 것 없음` marker is removed only when both hold**'; do
   if grep -qF -- "$lit" "$VP_SKILL"; then
-    ok "visual-publish-unattended 문면이 보낸 코멘트만 읽는다고 적는다 — 「${lit}」"
+    ok "visual-publish-unattended 문면이 첨부의 코멘트를 요청으로 읽는다 — 「${lit}」"
   else
     bad "visual-publish-unattended 문면의 코멘트 읽는 범위" "「${lit}」가 없다"
   fi
@@ -1146,6 +1157,8 @@ done
 for lit in \
   'call `read_all_comments` first, the person deciding the permission it asks for; when it is refused, call `read_comments`' \
   'the line'"'"'s piece is `· 코멘트 없음`, with no marker; only this phase writes that value.' \
+  '(share the earlier canvas from the earlier account with this login, or allow the read that was refused, then this read is tried again)' \
+  '(share the earlier canvas from the earlier account with this login, or allow the read that was refused; the progress file' \
   'a screen whose comments read `못 읽음` or `보낸 것 없음` → do not run `moved`'; do
   if grep -qF -- "$lit" "$PLUGIN_ROOT/skills/visual/SKILL.md"; then
     ok "visual 문면이 모든 코멘트를 먼저 읽고 읽은 범위를 가린다 — 「${lit}」"
@@ -1154,13 +1167,46 @@ for lit in \
   fi
 done
 for lit in \
-  '무인의 열린 코멘트는 사람이 Claude 에게 보낸 스레드다.' \
+  '나머지는 사람의 답을 받은 좌석이 읽어 답의 첨부에 싣는다.' \
   '고칠 내용 없이 코멘트를 가리키기만 하는 첨부(「캔버스 코멘트」 등)는 항목이 아니다.' \
-  '코멘트를 읽은 범위(모든 스레드, Claude 에게 보낸 스레드만, 읽지 못함)를 적는다.'; do
+  '첨부의 `코멘트 읽기 · ` 로 시작하는 줄은 읽은 범위를 적은 범위 줄이고 항목이 아니므로 나누기 전에 뺀다.' \
+  '같은 스레드를 둘 이상의 출처에서 읽었으면 스레드 id 로 합쳐 항목 하나로 하고' \
+  '코멘트를 읽은 범위(`모든 스레드`, `일부`, `못 읽음`)를 적는다.'; do
   if grep -qF -- "$lit" "$PLUGIN_ROOT/skills/visual/references/contract.md"; then
     ok "visual 계약이 읽은 코멘트의 범위를 적는다 — 「${lit}」"
   else
     bad "visual 계약의 코멘트 읽는 범위" "「${lit}」가 없다"
+  fi
+done
+# The seat reads the comments before it writes the answer down, in a fixed tool
+# order and line form, and a canvas it could not read whole is asked about.
+for lit in \
+  '**Before a revision answer is written, the seat reads the canvas comments.**' \
+  'then read the canvas comments the answer asks for by the next paragraph' \
+  '`ToolSearch("select:ArtifactComments,mcp__claude-artifacts__read_all_comments")`' \
+  'For each URL call `read_comments`, then call `read_all_comments` unless that reply says it returned every thread.' \
+  '코멘트 읽기 · <화면 id|디자인 시스템> · <캔버스 URL> · 모든 스레드 <n>건' \
+  '- 코멘트 <스레드 id> — 「<위치>」 <문면>' \
+  '`화면 <id>: 코멘트 <스레드 id> — <문면>`, one line each, before `## 첨부 결정`' \
+  'any scope line reads `일부` or `못 읽음`** — do not call `halt-answer`.' \
+  '- `읽은 것만으로 고친다` — ' \
+  '- `계정을 맞춘 뒤 다시 읽는다` — ' \
+  '- `나중에 답한다` — ' \
+  'a `수정 요청` with neither a note nor a comment read is asked again for its request'; do
+  if grep -qF -- "$lit" "$PLUGIN_ROOT/skills/autopilot/references/act2-seat.md"; then
+    ok "좌석 절차가 답을 적기 전에 코멘트를 읽는다 — 「${lit}」"
+  else
+    bad "좌석 절차의 코멘트 읽기" "「${lit}」가 없다"
+  fi
+done
+# No text of the plugin tells a person to send a comment to Claude: sending one
+# starts a Claude on claude.ai editing the canvas before the answer.
+for old in 'Claude 에게 보내거나' 'Claude 에게 보내고' 'Claude 에게 보낸 뒤' 'Claude 에게 보냅니다' 'send the comments to move to Claude'; do
+  vp_hits=$(grep -rlF -- "$old" "$PLUGIN_ROOT")
+  if [ -z "$vp_hits" ]; then
+    ok "플러그인에 코멘트를 보내라는 문구 「${old}」가 없다"
+  else
+    bad "코멘트를 보내라는 문구" "「${old}」가 남았다: $vp_hits"
   fi
 done
 if grep -qF -- '그 런이 기대하는 줄(진입 때 읽은 줄 — 디자인 시스템 국면의 `발행-실패` 에 대한 `다시 발행` 이면 실패 기록의 `기대 확인=` 조각, 그 조각이 없거나 `없음` 이면 다른 문서 키의 `사람 승인` 은 모두 다른 줄 — 또는 그 런이 스스로 고쳐 쓴 줄)과 다르고 다른 문서 키의 `사람 승인` 이면 줄을 지우지도 쓰지도 않고 멈춘다' "$VP_SIDECAR"; then
