@@ -1147,6 +1147,12 @@ for lit in \
   '「옛 캔버스 <URL> 의 코멘트를 읽지 못했습니다. 답을 받을 세션의 계정에 이 캔버스를 공유하고 `수정 요청` 으로 답하거나, 고칠 내용을 메모에 적습니다」' \
   'whether its line reads `코멘트 보낸 것 없음` or `코멘트 못 읽음`, every `시각-판정` record that asks about that screen carries' \
   'the attachment has a scope line of the marker'"'"'s `이전` URL that reads `모든 스레드`**' \
+  '**At least one request item, for any screen** (`contract.md` §8 item 1 — the memo, a comment the attachment carries, a comment this stage read, a comment copy) → do not stop: revise with those items.' \
+  '「옛 캔버스 <URL> 의 코멘트를 읽지 못해, 화면 <화면 id> 는 받은 요청만으로 고쳤습니다」' \
+  'The marker outlives the publish, so the next `수정 요청` tries that read again.' \
+  '**No request item at all** → revise nothing, publish nothing, and halt at `시각-판정`' \
+  'a revision held there, because an earlier canvas could not be read and there is no request item, stops here at `시각-판정`' \
+  '**A revision with an unread earlier canvas and no request item is held.**' \
   '**A `코멘트 보낸 것 없음` marker is removed only when both hold**'; do
   if grep -qF -- "$lit" "$VP_SKILL"; then
     ok "visual-publish-unattended 문면이 첨부의 코멘트를 요청으로 읽는다 — 「${lit}」"
