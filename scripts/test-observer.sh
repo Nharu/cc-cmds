@@ -1114,7 +1114,7 @@ x.step(T); x.quiet(P); x.step(P)
 x.hb_at = P + 40
 x.quiet(P + 40)
 check("21 하트비트에 걸린 만료는 새 하트비트가 오면 계산 없이 옮겨진다",
-      (x.step(P + 44), x.key("hb"), x.key("expires")), (0, str(P + 40), str(P + 104)))
+      (x.step(P + 46), x.key("hb"), x.key("expires")), (0, str(P + 40), str(P + 106)))
 
 # The expiry a renewal writes stops at `next`, and the pass past it computes.
 x = Fx(nxt=lambda now: P + 30 if now < P + 30 else FAR)
