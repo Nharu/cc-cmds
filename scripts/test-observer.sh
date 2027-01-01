@@ -1190,8 +1190,10 @@ check("22 쉬는 런은 20분 동안 300초에 한 번 이하로 다시 계산�
 check("22 쉬는 런의 계산 하나가 두 블록을 함께 낸다", {c[2] for c in x.calls}, {True})
 
 # A heartbeat every 90 seconds: no pass leaves a valid block whose `hb` would
-# draw the living watcher as gone.
+# draw the living watcher as gone. At the default period a renewal comes ahead
+# of the expiry, so it meets a heartbeat old enough for its age to matter.
 x = Fx()
+x.d.period = observer.DEFAULT_PERIOD
 x.nxt = grown(x)
 at, gone = [], []
 for t in range(T, T + 1200, 2):
