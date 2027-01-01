@@ -371,7 +371,11 @@ pane_reduce_print() {
 # session id, the index path and the environment values the pane reads), an
 # observer pid that answers and a clock before `expires` — and falls through to
 # the direct path otherwise. The clock is `EPOCHSECONDS`, else
-# `printf '%(%s)T'`, and only bash 3.2 spends a `date`.
+# `printf '%(%s)T'`, and only bash 3.2 spends a `date`. A block may also carry
+# `next`, which is the observer's and is only checked for its shape. A draw from
+# a block writes one character into `observer/pane/<sid>.seen` with the shell's
+# own `printf`, so that the observer can tell a session somebody still looks at;
+# a write that fails changes nothing about the pane.
 PANE_ID_SID_CLASS='*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-]*'
 
 pane_fact_env() {
@@ -395,7 +399,7 @@ pane_fast() {
   case "$sid" in ''|$PANE_ID_SID_CLASS) return 1 ;; esac
   case "$sid" in *[!.]*) ;; *) return 1 ;; esac
   local base od f k v cur head="" p="" seen=0 bit hd_seen=0 x
-  local f_expires="" b m c pr on cells
+  local f_expires="" next_seen=0 b m c pr on cells
   if [ -n "${XDG_STATE_HOME:-}" ]; then base=$XDG_STATE_HOME
   elif [ -n "${HOME:-}" ]; then base="$HOME/.local/state"
   else return 1
@@ -438,6 +442,12 @@ pane_fast() {
         hb)       bit=524288; f_hb=$v ;;
         watch)    bit=1048576; f_watch=$v ;;
         cost)     bit=2097152; cost_usd=$v ;;
+        next)
+          # Outside `seen`, whose every bit is a required key.
+          [ "$next_seen" = 0 ] || return 1
+          next_seen=1
+          case "$v" in ''|*[!0123456789]*) return 1 ;; esac
+          ;;
         hd)
           # Must come after the four head-detail inputs above.
           [ $((seen & 3932160)) = 3932160 ] && [ "$hd_seen" = 0 ] || return 1
@@ -481,6 +491,7 @@ pane_fast() {
   case "$kind" in live|ended) ;; *) return 1 ;; esac
   [ -n "$rid" ] || return 1
   idx="$base/cc-cmds/session/$sid"
+  { printf 1 > "$od/pane/$sid.seen"; } 2>/dev/null || :
   pane_reduce_print
 }
 
@@ -625,8 +636,35 @@ case "$sid" in *[!.]*) ;; *) pane_none - ;; esac
 idx="$PANE_STATE/session/$sid"
 
 [ -n "$PANE_DIR" ] && [ -f "$PANE_DIR/statusline.sh" ] || pane_none "$idx"
-sl_out=$(printf '{"session_id":"%s"}' "$sid" \
-           | CC_SL_PANE_FIELDS=1 bash "$PANE_DIR/statusline.sh" 2>/dev/null) || true
+
+pane_rows_in() {
+  # pane_rows_in <file> — sets sl_out from the three lines the status line left
+  # there (`CC_SL_PANE_ROWS_OUT`), or fails when the file is not exactly those.
+  local a="" b="" c="" d=""
+  { [ -f "$1" ] && [ -r "$1" ]; } || return 1
+  {
+    IFS= read -r a || return 1
+    IFS= read -r b || return 1
+    IFS= read -r c || [ -n "$c" ] || return 1
+    if IFS= read -r d || [ -n "$d" ]; then return 1; fi
+  } 2>/dev/null < "$1" || return 1
+  case "$b" in "cc-sl${TAB}1${TAB}"*) ;; *) return 1 ;; esac
+  case "$c" in "cc-sl-expires$TAB"*) ;; *) return 1 ;; esac
+  case "${c#*"$TAB"}" in ''|*[!0123456789]*) return 1 ;; esac
+  sl_out="$a$NL$b$NL$c"
+}
+
+# In the facts mode `CC_PANE_SL_ROWS` may name a file with what the status line
+# would answer, written by the call that computed this session's other block.
+# Anything but those three lines falls back to asking the status line itself.
+pane_from_file=0
+if [ "${CC_PANE_FACTS_OUT:-}" = 1 ] && [ -n "${CC_PANE_SL_ROWS:-}" ] \
+   && pane_rows_in "$CC_PANE_SL_ROWS"; then
+  pane_from_file=1
+else
+  sl_out=$(printf '{"session_id":"%s"}' "$sid" \
+             | CC_SL_PANE_FIELDS=1 bash "$PANE_DIR/statusline.sh" 2>/dev/null) || true
+fi
 
 # The first line is the human line, the second the fields row. The status
 # line's no-run output starts with an ESC byte and carries no fields row; the
@@ -639,8 +677,11 @@ case "$sl_out" in
   *"$NL"*) fields=${sl_out#*"$NL"}; fields=${fields%%"$NL"*} ;;
 esac
 # In the facts mode the status line adds a third line, `cc-sl-expires <epoch>`:
-# the instant its selection's verdicts can next change.
-pane_expires=""
+# the instant its selection's verdicts can next change. With `CC_FACTS_NEXT=1`
+# a fourth, `cc-sl-next <epoch>`, is the instant the line can next change with
+# no input changing. The three-line file does not carry it; the block's `next`
+# is then `expires`, until the observer puts the other block's value there.
+pane_expires=""; pane_next=""
 if [ "${CC_PANE_FACTS_OUT:-}" = 1 ]; then
   pane_x=${sl_out#*"$NL"}
   case "$pane_x" in
@@ -651,6 +692,14 @@ if [ "${CC_PANE_FACTS_OUT:-}" = 1 ]; then
     "cc-sl-expires$TAB"*) pane_expires=${pane_x#*"$TAB"} ;;
   esac
   case "$pane_expires" in *[!0123456789]*) pane_expires="" ;; esac
+  if [ "${CC_FACTS_NEXT:-}" = 1 ]; then
+    if [ "$pane_from_file" = 1 ]; then
+      pane_next=$pane_expires
+    else
+      case "$sl_out" in *"${NL}cc-sl-next$TAB"*) pane_next=${sl_out##*"${NL}cc-sl-next$TAB"} ;; esac
+      case "$pane_next" in *[!0123456789]*) pane_next="" ;; esac
+    fi
+  fi
 fi
 esc=$'\033'
 case "$human" in
@@ -689,10 +738,13 @@ pane_glyph_class "$glyph"; kind=$PANE_CLASS
 pane_glyph_tone "$glyph"; gtone=$PANE_TONE
 refresh=$PANE_REFRESH_OTHER
 [ "$kind" = "live" ] && refresh=$PANE_REFRESH_LIVE
-# Only a run in flight, drawn from a fields row, is precomputed: a finished run
-# moves no more, and a head copied from the human line carries the status
-# line's own clock slots.
-if [ "$kind" != live ] || [ -z "$fields" ]; then pane_facts_dormant; fi
+# Only a pane drawn from a fields row is precomputed: a head copied from the
+# human line carries the status line's own clock slots. A finished run is
+# precomputed only for an observer that asks for `next`: one that does not would
+# compute a run that moves no more again at every expiry.
+if [ -z "$fields" ] || { [ "$kind" != live ] && [ "${CC_FACTS_NEXT:-}" != 1 ]; }; then
+  pane_facts_dormant
+fi
 
 rd="$PANE_STATE/run/$rid"
 ledger=""
@@ -1276,11 +1328,12 @@ pane_facts_emit() {
   pane_fx key.index "$idx"
   for n in $PANE_FACT_ENVS; do pane_fact_env "$n" cur; pane_fx "key.$n" "$cur"; done
   pane_fx computed "$f_now"; pane_fx expires "$pane_expires"; pane_fx dormant 0
+  [ -z "$pane_next" ] || pane_fx next "$pane_next"
   pane_fx kind "$kind"; pane_fx rid "$rid"; pane_fx refresh "$refresh"
   pane_fx nsegs "$n_segs"; pane_fx folddone "${FOLD_DONE:--1}"; pane_fx foldopen "${FOLD_OPEN:--1}"
   pane_fx evgap "$EV_GAP"; pane_fx evhead "$EV_HEAD"
   pane_fx grew "$f_grew"; pane_fx hb "$f_hb"; pane_fx watch "$f_watch"; pane_fx cost "$cost_usd"
-  n=22
+  n=22; [ -z "$pane_next" ] || n=23
   i=0
   while [ "$i" -lt "$NROWS" ]; do
     if [ "$pane_hd_n" = 1 ] && [ "$i" = "$pane_hd_at" ]; then
@@ -1308,17 +1361,18 @@ pane_reduce_print
 # The observer.
 # ---------------------------------------------------------------------------
 #
-# A pane showing a run in flight registers its session with the observer, so
-# that its next draws take the fast path: `ensure` with this session, this
+# A pane showing a run, finished or not, registers its session with the observer,
+# so that its next draws take the fast path: `ensure` with this session, this
 # script and the index, at most every 30 seconds across every session on the
 # machine, the status lines included. The epoch in `ensure.at` is only looked
 # at here; when it is 30 seconds old, one background shell, detached with every
 # stream closed, takes the turn with `cc_observer_turn` and becomes `ensure`
 # only if it got it. Without `observer-turn.sh` nothing is started. Only with
 # the switch on (`CC_CMDS_OBSERVER` is not `off` and `CI` is empty) and python3
-# present; a finished run starts nothing. The status line the pane called starts
-# nothing itself, so this is the one start a pane draw makes.
-if [ "$kind" = live ] && [ "${CC_CMDS_OBSERVER:-}" != off ] && [ -z "${CI:-}" ] \
+# present; a pane with no fields row to draw from starts nothing, since no block
+# is kept for it. The status line the pane called starts nothing itself, so this
+# is the one start a pane draw makes.
+if [ -n "$fields" ] && [ "${CC_CMDS_OBSERVER:-}" != off ] && [ -z "${CI:-}" ] \
    && [ -n "$PANE_DIR" ] && [ -f "$PANE_DIR/observer.py" ]; then
   pane_py=0
   if type -P python3 >/dev/null 2>&1; then pane_py=1

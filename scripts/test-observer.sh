@@ -551,7 +551,7 @@ import observer
 kd, script = sys.argv[2], sys.argv[3]
 d = observer.Daemon()
 started = []
-d.start_facts = lambda kind, sid, reg, sig: started.append(sid)
+d.start_facts = lambda kind, sid, reg, sig, now, pair=None: started.append(sid)
 for n in range(6):
     for i in (1, 2, 3):
         with open(os.path.join(kd, "rot%d.reg" % i), "w") as f:
@@ -715,6 +715,994 @@ check "18 새 사본의 런은 맡는다" "$?" 0
 mc_asked() { grep -q '^mc master-once u1$' "$TEST_MASTER_LOG"; }
 if wait_until mc_asked; then ok "18 맡은 데몬이 그 런의 master-once 를 부른다"; else bad "18 맡은 데몬의 호출" "$(cat "$TEST_MASTER_LOG")"; fi
 XDG_STATE_HOME="$MR" python3 "$TM/orchestrator/observer.py" stop
+
+# ---------------------------------------------------------------------------
+# 19-28. a session's facts block: when it is computed, renewed and dropped
+# ---------------------------------------------------------------------------
+# Every pass below is one `recompute` with an injected clock, so nothing waits
+# for the minutes it speaks of. `facts_fx.py` builds a run that holds one of
+# every file and process the two display scripts read. In the cases that count
+# computations, starting a child is replaced by writing a block at once; the
+# cases that ask what is drawn run the real scripts, with a `date` stub that
+# answers the injected clock. Each case has a state root of its own and they
+# all run at the same time; their lines are read back in order below.
+FXD="$WORK/fx"; mkdir -p "$FXD"
+cat > "$FXD/facts_fx.py" <<'PY'
+import atexit, os, subprocess, sys, time
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.environ["FX_ORCH"])
+import observer
+
+observer.log = lambda msg: None   # standard output carries the verdicts
+
+T = 1900000000         # the first computation
+P = T + 60              # the pass that renews it
+FAR = 9999999999
+RID = "run-fx"
+ROOT = os.environ["XDG_STATE_HOME"]
+
+
+def ok(label):
+    print("PASS\t" + label)
+
+
+def bad(label, why):
+    print("FAIL\t%s\t%s" % (label, str(why).replace("\n", "|")))
+
+
+def check(label, got, want):
+    if got == want:
+        ok(label)
+    else:
+        bad(label, "got '%s', want '%s'" % (got, want))
+
+
+procs = []
+
+
+def spawn():
+    p = subprocess.Popen(["sleep", "600"])
+    procs.append(p)
+    return p
+
+
+def kill(p):
+    p.kill()
+    p.wait()
+
+
+atexit.register(lambda: [kill(p) for p in procs if p.poll() is None])
+
+
+def put(path, text, t):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.utime(path, (t, t))
+
+
+class Fx:
+    """One run, one session registered for both screens, one daemon."""
+    n = 0
+
+    def __init__(self, role=None, grew=T - 7200, reset=FAR, defer=FAR, resume=FAR,
+                 seen=FAR, hb_at=None, refreshed=None, waited=None, nxt=FAR, stall="900\n%d\nx\n"):
+        Fx.n += 1
+        self.base = os.path.join(ROOT, "s%d" % Fx.n)
+        os.environ["XDG_STATE_HOME"] = self.base
+        self.rd = os.path.join(observer.run_root(), RID)
+        self.code = os.path.join(self.rd, "plugin", "cc-cmds", "orchestrator")
+        self.led = os.path.join(self.base, "docs", RID + ".md")
+        self.wt = os.path.join(self.base, "wt")
+        self.gd = os.path.join(self.base, "git", "worktrees", "b")
+        self.idx = os.path.join(observer.session_dir(), "s")
+        self.borrow = os.path.join(self.base, "cc-lane", "borrow.json")
+        self.grew, self.reset, self.defer, self.resume = grew, reset, defer, resume
+        self.hb_at, self.refreshed, self.waited, self.nxt = hb_at, refreshed, waited, nxt
+        self.proc = spawn() if role else None
+        self.role = role
+        self.calls = []
+        for n in ("statusline.sh", "run-pane.sh"):
+            put(os.path.join(self.code, n), "exit 0\n", T)
+        put(os.path.join(self.code, "watch.sh"), "INTERVAL=60; STALL=1200; ONCE=0\n", T)
+        put(self.led, "- `segment` | id=B | 상태=실행중 | 워크트리=%s | prev=x\n" % self.wt, T)
+        put(os.path.join(self.base, "docs", RID + ".plan.md"), "계획\n", T)
+        put(self.idx, RID + "\n", T)
+        put(self.borrow, "{}\n", T)
+        put(os.path.join(observer.state_root(), "session-title-now", "s"), "제목\n", T)
+        put(os.path.join(observer.state_root(), "pace", "busy", "m1"),
+            "%d\nx\n%s\n" % (self.pid("busy"), RID), T)
+        put(os.path.join(self.wt, ".git"), "gitdir: %s\n" % self.gd, T)
+        put(os.path.join(self.gd, "HEAD"), "ref: refs/heads/b\n", T)
+        put(os.path.join(self.gd, "commondir"), "../..\n", T)
+        put(os.path.join(self.base, "git", "refs", "heads", "b"), "a" * 40 + "\n", T)
+        put(os.path.join(self.base, "git", "packed-refs"), "b" * 40 + " refs/heads/p\n", T)
+        self.f("ledger-path", self.led + "\n")
+        self.f("shift.live", "%d\nx\n%d\n" % (self.pid("shift1"), self.pid("shift3")))
+        self.f("A.pid", "%d\n" % self.pid("pid"))
+        self.f("A.sup", "%d\n" % self.pid("sup"))
+        for n in ("apply/X", "clause-exec/C"):
+            self.f(n + ".sup", "%d\n" % self.pid(n + ".sup"))
+            self.f(n + ".sup.self", "%d\n" % self.pid(n + ".sup.self"))
+        self.f("watch.stall", stall % self.pid("stall") if "%" in stall else stall)
+        self.f("watch.relay-seen", "1\tsr\t%d\n" % seen)
+        for n in ("A.kind", "A.attempt", "A.start", "A.launch", "apply/X.launch", "ci-layer",
+                  "routing-guard", "fixed-graph", "checks.observed", "started-at", "ends-on-done",
+                  "shift-alive", "halt/A#1.md", "halt/shift/3.md", "log/A#1.json",
+                  "log/shift-3.json"):
+            self.f(n, n + "\n")
+        self.f("big.txt", "x" * 9000)
+        self.quiet(T)
+        for kind, name, extra in (("sl", "statusline.sh", "transcript="),
+                                  ("pane", "run-pane.sh", "index=" + self.idx)):
+            put(observer.obs_path(kind, "s.reg"), "script=%s\nsid=s\n%s\ncwd=/\nenv.XDG_STATE_HOME=%s\n"
+                % (os.path.join(self.code, name), extra, self.base), T)
+        self.d = observer.Daemon()
+        self.d.start_facts = self.start
+
+    def pid(self, role):
+        return self.proc.pid if self.role == role else os.getpid()
+
+    def f(self, rel, text, t=T):
+        put(os.path.join(self.rd, rel), text, t)
+
+    def path(self, rel):
+        return os.path.join(self.rd, rel)
+
+    def quiet(self, t):
+        """What a watcher, a poller, a waiting relay and a drawing session
+        rewrite on their own while nothing happens."""
+        self.f("watch.heartbeat", "패스 %d · 원장크기=1 · 마지막성장=%d\n" % (t, self.grew), self.hb_at or t)
+        self.f("relay.live", "%d\nx\nrefreshed=%d\nstarted=1\nstages=A\nci=B\nreset=A:%d,교대#3:%d\n"
+               "defer=%d\nresume=%d\n" % (self.pid("relay"), self.refreshed or t, self.reset, FAR,
+                                          self.defer, self.resume), t)
+        self.f("W.waiting", "계통=x\n갱신=%d\n보유자=%d\n" % (self.waited or t, self.pid("holder")), t)
+        for n in observer.SESSION_SKIP:
+            self.f(n, "%s %d\n" % (n, t), t)
+        for n in ("watch", "checks"):
+            self.f(n + ".pid", "%d" % self.pid(n), t)
+        self.f("poll.log", "%d\n" % t, t)
+        for n in ("watch.stall", "checks.observed", "started-at"):
+            if os.path.exists(self.path(n)):
+                os.utime(self.path(n), (t, t))
+        for kind in ("sl", "pane"):
+            put(observer.obs_path(kind, "s.seen"), "1", t)
+
+    def next_of(self, now):
+        return self.nxt(now) if callable(self.nxt) else self.nxt
+
+    def start(self, kind, sid, reg, sig, now, pair=None, rows=None, nxt=None):
+        self.calls.append((kind, now, pair is not None))
+        nx = self.next_of(now)
+        for k, g in [(kind, sig)] + ([("pane", pair[1])] if pair else []):
+            text = "%s\ncomputed\t%d\nexpires\t%d\n" % (observer.KINDS[k]["head"], now, now + 60)
+            if nx is not None:
+                text += "next\t%s\n" % nx
+            text += "rid\t%s\ngrew\t%d\nhb\t1\ntext\t가 나\t다\n" % (RID, self.grew)
+            put(observer.obs_path(k, sid + ".facts"), text, now)
+            self.d.facts[(k, sid)] = {"sig": g, "retry": None, "at": now}
+
+    def step(self, now):
+        """One pass; how many computations it started."""
+        was = len(self.calls)
+        self.d.recompute(now)
+        return len(self.calls) - was
+
+    def facts(self, kind="sl"):
+        return observer.read_text(observer.obs_path(kind, "s.facts")) or ""
+
+    def key(self, key, kind="sl"):
+        return observer.block_value(self.facts(kind), key)
+
+    def renewed(self):
+        """Compute at T, renew at P; None, or what went wrong."""
+        if self.step(T) != 1:
+            return "첫 바퀴의 계산이 %d번" % len(self.calls)
+        self.quiet(P)
+        if self.step(P) != 0 or self.key("computed") != str(P) or self.key("computed", "pane") != str(P):
+            return "P 에서 갱신되지 않았다 — 계산 %d번, computed=%s" % (len(self.calls), self.key("computed"))
+        return None
+
+    def after(self, change=None):
+        """The computations of the two passes after a change made at P."""
+        why = self.renewed()
+        if why:
+            return why
+        if change:
+            change(self)
+        return self.step(P + 2) + self.step(P + 4)
+PY
+
+FX_NAMES=""
+facts_case() {
+  # facts_case <name> [ENV=...] — run the Python on standard input as one case
+  # in the background, with `facts_fx` importable and a state root of its own.
+  local n="$1"; shift
+  mkdir -p "$FXD/$n"; cat > "$FXD/$n.py"
+  env XDG_STATE_HOME="$FXD/$n" FX_ORCH="$ORCH" "$@" python3 "$FXD/$n.py" >"$FXD/$n.out" 2>"$FXD/$n.err" &
+  eval "FX_PID_$n=$!"
+  FX_NAMES="$FX_NAMES $n"
+}
+
+# 19. Every input moved under a renewed block is computed again in two passes.
+facts_case moved <<'PY'
+from facts_fx import *
+
+W = lambda rel, text: (lambda x: x.f(rel, text, P + 1))
+RM = lambda rel: (lambda x: os.unlink(x.path(rel)))
+
+
+def add(path_of, text):
+    def fn(x):
+        p = path_of(x)
+        put(p, (observer.read_text(p, 1 << 20) or "") + text, P + 1)
+    return fn
+
+
+git = lambda x, *p: os.path.join(x.base, "git", *p)
+
+
+def detach(x):
+    put(os.path.join(x.gd, "HEAD"), "c" * 40 + "\n", P + 1)
+
+
+cases = [
+    ("등록 내용", add(lambda x: observer.obs_path("sl", "s.reg"), "env.CC_SL_TRACE=1\n")),
+    ("세션 색인", add(lambda x: x.idx, "run-two\n")),
+    ("ledger-path", W("ledger-path", "/none\n")),
+    ("원장", add(lambda x: x.led, "- `stage-wait` | x\n")),
+    ("계획 파일", add(lambda x: os.path.join(x.base, "docs", RID + ".plan.md"), "x\n")),
+    ("done 이 생김", W("done", "끝\n")),
+    ("shift.live 내용", W("shift.live", "1\ny\n1\n")),
+    ("ends-on-done 이 사라짐", RM("ends-on-done")),
+    ("*.pid 내용", W("A.pid", "1\n")),
+    ("*.pid 의 시각만", lambda x: os.utime(x.path("A.pid"), (P + 1, P + 1))),
+    ("새 *.pid", W("Z.pid", "1\n")),
+    ("watch.pid 내용", W("watch.pid", "1")),
+    ("watch.pid 가 사라짐", RM("watch.pid")),
+    ("checks.pid 내용", W("checks.pid", "1")),
+    ("checks.pid 가 사라짐", RM("checks.pid")),
+    ("*.waiting 내용", lambda x: x.f("W.waiting", "계통=y\n갱신=%d\n보유자=%d\n" % (P, os.getpid()), P + 1)),
+    ("*.waiting 이 사라짐", RM("W.waiting")),
+    ("shift-alive", W("shift-alive", "y\n")),
+    ("새 중단 기록", W("halt/B#1.md", "x\n")),
+    ("중단 기록의 내용", W("halt/A#1.md", "y\n")),
+    ("새 교대 중단 기록", W("halt/shift/4.md", "x\n")),
+    ("계정 차용 기록", add(lambda x: x.borrow, " ")),
+    ("세션 제목", add(lambda x: os.path.join(observer.state_root(), "session-title-now", "s"), "x")),
+    ("하트비트의 마지막 성장", lambda x: x.f("watch.heartbeat", "마지막성장=%d\n" % P, P)),
+    ("하트비트가 사라짐", RM("watch.heartbeat")),
+    ("relay.live 내용", lambda x: x.f("relay.live", observer.read_text(x.path("relay.live")) + "handback=1\n", P)),
+    ("relay.live 가 사라짐", RM("relay.live")),
+    ("watch.relay-seen 내용", W("watch.relay-seen", "1\tst:A\t%d\n" % FAR)),
+    ("새 *.sup", W("Z.sup", "1\n")),
+    ("새 apply/*.launch", W("apply/Z.launch", "x\n")),
+    ("*.launch 의 시각만", lambda x: os.utime(x.path("A.launch"), (P + 1, P + 1))),
+    ("새 *.pid.settling", W("A.pid.settling.7", "x\n")),
+    ("새 clause-exec 파일", W("clause-exec/D.sup", "1\n")),
+    ("*.kind", W("A.kind", "y\n")),
+    ("*.attempt", W("A.attempt", "y\n")),
+    ("스테이지의 .start", W("A.start", "y\n")),
+    ("ci-layer", W("ci-layer", "y\n")),
+    ("routing-guard", W("routing-guard", "y\n")),
+    ("fixed-graph", W("fixed-graph", "y\n")),
+    ("checks.observed", W("checks.observed", "y\n")),
+    ("started-at 내용", W("started-at", "y\n")),
+    ("watch.stall 값", W("watch.stall", "800\n%d\nx\n" % os.getpid())),
+    ("새 페이스 표지", lambda x: put(os.path.join(observer.state_root(), "pace", "busy", "m2"),
+                                 "1\nx\n%s\n" % RID, P + 1)),
+    ("한도 재설정을 기다리는 스테이지의 스트림 로그", add(lambda x: x.path("log/A#1.json"), "x")),
+    ("한도 재설정을 기다리는 교대의 스트림 로그", add(lambda x: x.path("log/shift-3.json"), "x")),
+    ("CI 세그먼트의 브랜치 끝", lambda x: put(git(x, "refs", "heads", "b"), "d" * 40 + "\n", P + 1)),
+    ("CI 세그먼트의 분리된 HEAD", detach),
+    ("목록에 없던 새 파일", W("something-new", "x\n")),
+    ("4KiB 를 넘는 파일의 크기", W("big.txt", "x" * 9001)),
+]
+for label, fn in cases:
+    check("19 %s 이(가) 바뀌면 두 바퀴 안에 다시 계산한다" % label, Fx().after(fn), 1)
+
+# A branch that is only in packed-refs.
+x = Fx()
+os.unlink(git(x, "refs", "heads", "b"))
+put(git(x, "packed-refs"), "b" * 40 + " refs/heads/b\n", T)
+check("19 packed-refs 의 브랜치 끝이 바뀌면 다시 계산한다",
+      x.after(lambda x: put(git(x, "packed-refs"), "e" * 40 + " refs/heads/b\n", P + 1)), 1)
+
+for role, label in (("relay", "릴레이 주인"), ("sup", "감독자"), ("pid", "스테이지"),
+                    ("apply/X.sup", "적용 감독자"), ("apply/X.sup.self", "적용 감독자 자신"),
+                    ("clause-exec/C.sup", "종료 절 감독자"),
+                    ("clause-exec/C.sup.self", "종료 절 감독자 자신"),
+                    ("shift1", "교대"), ("shift3", "교대의 자식"), ("holder", "대기의 보유자"),
+                    ("stall", "멈춤 한도를 쓴 감시"), ("watch", "감시 루프"),
+                    ("checks", "폴러"), ("busy", "페이스 표지의 보유자")):
+    check("19 %s 프로세스가 죽으면 두 바퀴 안에 다시 계산한다" % label,
+          Fx(role=role).after(lambda x: kill(x.proc)), 1)
+
+# Nothing is written here: the clock alone passes the age between P+2 and P+4.
+for label, kw in (
+        ("하트비트가 120초를 넘게 묵으면", {"hb_at": P + 3 - 120}),
+        ("릴레이의 refreshed 가 300초 묵으면", {"refreshed": P + 4 - 300}),
+        ("한도 재설정+60 에서 120초가 지나면", {"reset": P + 3 - 180}),
+        ("이월 시각에서 120초가 지나면", {"defer": P + 3 - 120}),
+        ("계정 이전 재개에서 120초가 지나면", {"resume": P + 3 - 120}),
+        ("감시가 처음 본 깨움 키가 120초 묵으면", {"seen": P + 3 - 120}),
+        ("대기 표지의 갱신이 감시가 쓰는 멈춤 한도에 닿으면", {"waited": P + 4 - 900}),
+        ("감시의 값이 없으면 대기 표지는 선언된 멈춤 한도에서",
+         {"waited": P + 4 - 1200, "stall": "0\n1\nx\n"})):
+    x = Fx(**kw)
+    why = x.renewed()
+    check("19 %s 바로 그 바퀴에 다시 계산한다" % label,
+          why or (x.step(P + 2), x.step(P + 4)), (0, 1))
+PY
+
+# 20. What is not a change is not computed again.
+facts_case still <<'PY'
+from facts_fx import *
+
+SAME = ("ledger-path", "shift.live", "A.sup", "A.kind", "watch.stall", "checks.observed",
+        "started-at", "halt/A#1.md", "ci-layer")
+
+
+def same(x):
+    for n in SAME:
+        x.f(n, observer.read_text(x.path(n)), P + 1)
+
+
+def reg(x):
+    p = observer.obs_path("sl", "s.reg")
+    put(p, observer.read_text(p), P + 1)
+
+
+def skipped(x):
+    for n in observer.SESSION_SKIP + ("other.log", "apply/x.log"):
+        x.f(n, "새 내용\n", P + 1)
+
+
+def temp(x):
+    x.f(".A.pid.tmp", "x", P + 1)
+    x.f("relay.live.tmp.77", "x", P + 1)
+    os.mkfifo(x.path("a.fifo"))
+
+
+for label, fn in (
+        ("아무 일도 없으면", None),
+        ("감시와 폴러와 릴레이가 스스로 다시 쓰기만 하면", lambda x: x.quiet(P + 1)),
+        ("작은 파일을 같은 내용으로 다시 쓰면", same),
+        ("같은 내용의 등록을 다시 쓰면", reg),
+        ("제외한 파일만 바뀌면", skipped),
+        ("임시 파일과 FIFO 가 생기면", temp),
+        ("다른 런의 페이스 표지가 생기면",
+         lambda x: put(os.path.join(observer.state_root(), "pace", "busy", "o"), "1\nx\nother\n", P)),
+        (".seen 만 다시 쓰면", lambda x: put(observer.obs_path("sl", "s.seen"), "1", P + 1))):
+    check("20 %s 다시 계산하지 않는다" % label, Fx().after(fn), 0)
+PY
+
+# 21. A renewal: its bytes, its limits, and what cannot be renewed.
+facts_case renew <<'PY'
+from facts_fx import *
+
+x = Fx(hb_at=P - 7)
+x.step(T)
+before = {k: x.facts(k).split("\n") for k in ("sl", "pane")}
+x.quiet(P)
+hb = x.path("watch.heartbeat")
+hb0 = (open(hb, "rb").read(), os.stat(hb).st_mtime_ns)
+n = x.step(P)
+for k in ("sl", "pane"):
+    want = list(before[k])
+    for i, ln in enumerate(want):
+        key = ln.split("\t")[0]
+        if key in ("computed", "expires", "hb"):
+            want[i] = "%s\t%d" % (key, {"computed": P, "expires": P + 60, "hb": P - 7}[key])
+    check("21 갱신은 computed·expires·hb 만 바꾸고 다른 줄은 그대로 둔다 (%s)" % k,
+          x.facts(k).split("\n"), want)
+    check("21 갱신 뒤 임시 파일이 남지 않는다 (%s)" % k,
+          sorted(os.listdir(observer.obs_path(k))), ["s.facts", "s.reg", "s.seen"])
+check("21 갱신은 watch.heartbeat 의 내용도 시각도 바꾸지 않는다",
+      (open(hb, "rb").read(), os.stat(hb).st_mtime_ns), hb0)
+check("21 갱신은 계산을 시작하지 않는다", n, 0)
+
+# The expiry a renewal writes stops where the heartbeat it carries turns stale.
+for age, want in ((75, P + 46), (120, P + 1), (200, P + 60)):
+    x = Fx(hb_at=P - age)
+    x.step(T); x.quiet(P)
+    check("21 하트비트가 %d초 묵었을 때 갱신한 만료" % age,
+          (x.step(P), x.key("expires"), x.key("expires", "pane"), x.key("hb")),
+          (0, str(want), str(want), str(P - age)))
+x = Fx(hb_at=P - 75)
+x.step(T); x.quiet(P); x.step(P)
+x.hb_at = P + 40
+x.quiet(P + 40)
+check("21 하트비트에 걸린 만료는 새 하트비트가 오면 계산 없이 옮겨진다",
+      (x.step(P + 46), x.key("hb"), x.key("expires")), (0, str(P + 40), str(P + 106)))
+
+# The expiry a renewal writes stops at `next`, and the pass past it computes.
+x = Fx(nxt=lambda now: P + 30 if now < P + 30 else FAR)
+x.step(T); x.quiet(P); x.step(P)
+check("21 갱신한 만료는 next 를 넘지 않는다", x.key("expires"), str(P + 30))
+check("21 next 1초 앞에서는 다시 계산하지 않고 그 순간의 바퀴는 다시 계산한다",
+      (x.step(P + 29), x.step(P + 30), x.step(P + 32)), (0, 1, 0))
+x = Fx(nxt=lambda now: T + 10 if now < T + 10 else FAR)
+x.step(T)
+check("21 만료 전이라도 next 를 지난 바퀴는 다시 계산한다", (x.step(T + 9), x.step(T + 10)), (0, 1))
+
+for label, nxt in (("없으면", None), ("숫자가 아니면", "soon"), ("두 번 있으면", "%d\nnext\t%d" % (FAR, FAR))):
+    x = Fx(nxt=nxt)
+    x.step(T)
+    check("21 next 가 %s 만료 때 다시 계산한다" % label, (x.step(T + 50), x.step(P)), (0, 1))
+
+for label, fn in (
+        ("사라졌으면", lambda p: os.unlink(p)),
+        ("머리 줄이 다르면", lambda p: put(p, "x\n" + observer.read_text(p), T + 1)),
+        ("hb 줄이 없으면", lambda p: put(p, observer.read_text(p).replace("hb\t1\n", ""), T + 1))):
+    x = Fx()
+    x.step(T)
+    fn(observer.obs_path("pane", "s.facts"))
+    x.quiet(P)
+    check("21 갱신할 블록이 %s 다시 계산한다" % label, x.step(P), 1)
+
+x = Fx()
+x.step(T)
+x.d = observer.Daemon()
+x.d.start_facts = x.start
+check("21 새로 뜬 관측기는 첫 바퀴에 한 번 다시 계산한다", (x.step(T + 2), x.step(T + 4)), (1, 0))
+
+# With every slot held, what only needs a renewal still gets one.
+x = Fx()
+x.step(T)
+x.quiet(P)
+x.d.children = [{"key": ("sl", "other")}] * observer.CHILD_LIMIT
+x.d.recompute(P, waiting=1)
+check("21 슬롯이 없어도 갱신은 한다", (len(x.calls), x.key("computed")), (1, str(P)))
+os.unlink(x.path("A.kind"))
+x.d.recompute(P + 2, waiting=1)
+x.d.recompute(P + 4)
+check("21 슬롯이 없으면 다시 계산은 시작하지 않는다", len(x.calls), 1)
+PY
+
+# 22. How often a session is computed while its run is at rest, and while its
+# relay writes a wait row every ten minutes.
+facts_case rate <<'PY'
+from facts_fx import *
+
+
+def grown(x):
+    """The next instant the status line gives for a growth alone."""
+    def nx(now):
+        return min([t for t in (x.grew + 180, x.grew + 3600) if t > now] or [FAR])
+    return nx
+
+
+x = Fx()
+at = [t for t in range(T, T + 302, 2) if not x.quiet(t) and x.step(t)]
+check("22 변화가 없어도 300초에 다시 계산하고 그 전에는 하지 않는다", at, [T, T + 300])
+
+x = Fx()
+x.nxt = grown(x)
+at = []
+for t in range(T, T + 1200, 2):
+    if (t - T) % 10 == 0:
+        x.quiet(t)
+    if x.step(t):
+        at.append(t)
+check("22 쉬는 런은 20분 동안 300초에 한 번 이하로 다시 계산한다",
+      (len(at) <= 4, min(b - a for a, b in zip(at, at[1:])) >= 300), (True, True))
+check("22 쉬는 런의 계산 하나가 두 블록을 함께 낸다", {c[2] for c in x.calls}, {True})
+
+# A heartbeat every 90 seconds: no pass leaves a valid block whose `hb` would
+# draw the living watcher as gone. At the default period a renewal comes ahead
+# of the expiry, so it meets a heartbeat old enough for its age to matter.
+x = Fx()
+x.d.period = observer.DEFAULT_PERIOD
+x.nxt = grown(x)
+at, gone = [], []
+for t in range(T, T + 1200, 2):
+    if (t - T) % 10 == 0:
+        x.hb_at = t - (t - T) % 90
+        x.quiet(t)
+    if x.step(t):
+        at.append(t)
+    elif x.key("hb") != "1" and t < int(x.key("expires")) \
+            and t - int(x.key("hb")) > observer.HEARTBEAT_STALE_S:   # "1" is the stand-in's
+        gone.append(t - T)
+check("22 하트비트를 90초마다 쓰는 쉬는 런의 갱신된 블록은 워처를 사라진 것으로 그리지 않는다",
+      (gone, len(at) <= 4), ([], True))
+
+# A row at every ten minutes; the watcher sees the growth on its next pass.
+x = Fx(grew=T - 30)
+x.nxt = grown(x)
+at, row = [], 0
+for t in range(T, T + 3000, 2):
+    if t > T and (t - T) % 600 == 0:
+        with open(x.led, "a") as f:
+            f.write("- `stage-wait` | x\n")
+        os.utime(x.led, (t, t))
+        row = t
+    if row and t == row + 40:
+        x.grew = row
+    if (t - T) % 10 == 0:
+        x.quiet(t)
+    if x.step(t):
+        at.append(t)
+per = [sum(1 for a in at if T + w <= a < T + w + 600) for w in range(600, 3000, 600)]
+if max(per) <= 4:
+    ok("22 600초마다 stage-wait 행을 쓰는 런은 600초에 네 번 이하로 다시 계산한다 (%s)" % per)
+else:
+    bad("22 600초마다 stage-wait 행을 쓰는 런은 600초에 네 번 이하로 다시 계산한다", per)
+PY
+
+# 23. The mark a drawing session leaves, and the registration it keeps.
+facts_case seen <<'PY'
+from facts_fx import *
+
+
+def left(kind="sl"):
+    return sorted(os.listdir(observer.obs_path(kind)))
+
+
+def passes(x, a, b):
+    """Passes from `a` to `b`, as far apart as still counts as running on."""
+    for t in range(a, b + 1, 30):
+        x.step(t)
+
+
+ALL = ["s.facts", "s.reg", "s.seen"]
+x = Fx()
+passes(x, T, T + 600)
+check("23 .seen 이 600초 묵기까지는 등록이 남는다", left(), ALL)
+x.step(T + 601)
+check("23 600초를 넘게 묵으면 세 파일을 모두 지운다", (left(), left("pane")), ([], []))
+check("23 내린 세션의 기록도 잊는다", (x.d.facts, x.d.facts_started), ({}, {}))
+
+# The machine slept: no pass ran, and no session could draw.
+x = Fx()
+x.step(T)
+x.step(T + 9000)
+check("23 패스가 600초 넘게 비었다 이어져도 등록이 남는다", (left(), left("pane")), (ALL, ALL))
+passes(x, T + 9000, T + 9600)
+check("23 이어진 뒤 600초까지는 그리지 않아도 남는다", (left(), left("pane")), (ALL, ALL))
+x.step(T + 9601)
+check("23 이어진 뒤에도 그리지 않으면 600초를 넘겨 내린다", (left(), left("pane")), ([], []))
+
+# The clock ran ahead and was set back: the age is counted from the new time.
+x = Fx()
+x.step(T)
+x.step(T + 9000)
+passes(x, T + 10, T + 610)
+check("23 시계가 뒤로 가면 그 시각부터 600초까지 남는다", (left(), left("pane")), (ALL, ALL))
+x.step(T + 611)
+check("23 시계가 뒤로 간 뒤에도 600초를 넘기면 내린다", (left(), left("pane")), ([], []))
+
+# The observer that slept was replaced before its first pass.
+for label, last, want in (("오래 비었으면 등록을 남긴다", T, ALL),
+                          ("31초 비었으면 등록을 남긴다", T + 8969, ALL),
+                          ("30초 전이면 묵은 등록을 내린다", T + 8970, []),
+                          ("없으면 묵은 등록을 내린다", None, [])):
+    x = Fx()
+    x.d = observer.Daemon(last)
+    x.d.start_facts = x.start
+    x.step(T + 9000)
+    check("23 새 관측기는 앞 관측기의 하트비트가 %s" % label, left(), want)
+
+x = Fx()
+for t in range(T, T + 3000, 30):
+    for k in ("sl", "pane"):
+        put(observer.obs_path(k, "s.seen"), "1", t)
+    x.step(t)
+check("23 그리는 동안에는 50분이 지나도 등록이 남는다", (left(), left("pane")), (ALL, ALL))
+
+x = Fx()
+for k in ("sl", "pane"):
+    os.unlink(observer.obs_path(k, "s.seen"))
+passes(x, T, T + 660)
+check("23 .seen 이 없는 등록은 내리지 않는다", left(), ["s.facts", "s.reg"])
+
+os.environ["XDG_STATE_HOME"] = os.path.join(ROOT, "reg")
+put(os.path.join(observer.session_dir(), "s"), "run-fx\n", T)
+observer.make_dir(observer.obs_dir())
+order = []
+real = observer.write_atomic
+observer.write_atomic = lambda p, *a: (order.append(os.path.basename(p)), real(p, *a))
+observer.register({"sl_session": "s", "sl_script": os.path.join(os.environ["FX_ORCH"], "statusline.sh")})
+check("23 등록은 .seen 을 먼저 쓰고 .reg 를 쓴다", order, ["s.seen", "s.reg"])
+check("23 등록이 쓴 .seen 은 한 글자다", observer.read_text(observer.obs_path("sl", "s.seen")), "1")
+PY
+
+# 24. One computation for a session's two screens. The scripts here write down
+# how they were called; the pane runs the status line itself when it is handed
+# no rows, as the real one does.
+facts_case join <<'PY'
+from facts_fx import *
+
+SL = r'''d=${0%/*}
+if [ "${CC_SL_PANE_FIELDS:-}" = 1 ]; then echo child >> "$d/calls"; exit 0; fi
+echo "sl${CC_SL_PANE_ROWS_OUT:++rows}${CC_FACTS_NEXT:++next}" >> "$d/calls"
+[ ! -e "$d/fail" ] || exit 1
+if [ -e "$d/dormant" ]; then printf 'cc-sl-facts 1\ndormant\t1\n'; exit 0; fi
+printf 'cc-sl-facts 1\nexpires\t4000000060\nnext\t4000000030\nrid\trun-fx\n'
+if [ -n "${CC_SL_PANE_ROWS_OUT:-}" ] && [ ! -e "$d/old" ]; then printf 'a\nb\nc' > "$CC_SL_PANE_ROWS_OUT"; fi
+'''
+PANE = r'''d=${0%/*}
+if [ -r "${CC_PANE_SL_ROWS:-/none}" ]; then echo "pane+rows${CC_FACTS_NEXT:++next}" >> "$d/calls"
+else echo "pane${CC_FACTS_NEXT:++next}" >> "$d/calls"; CC_SL_PANE_FIELDS=1 bash "$d/statusline.sh"; fi
+printf 'cc-pane-facts 1\nexpires\t4000000060\nnext\t4000000060\nrid\trun-fx\n'
+'''
+
+
+def make(*flags):
+    x = Fx()
+    del x.d.start_facts
+    install(x.code)
+    for f in flags:
+        put(os.path.join(x.code, f), "", T)
+    return x
+
+
+def install(code):
+    put(os.path.join(code, "statusline.sh"), SL, T)
+    put(os.path.join(code, "run-pane.sh"), PANE, T)
+
+
+def drive(x, now=T):
+    """One pass and every child it leads to."""
+    x.d.recompute(now)
+    while x.d.children:
+        x.d.reap_children()
+        time.sleep(0.02)
+
+
+def calls(code):
+    return (observer.read_text(os.path.join(code, "calls")) or "").split()
+
+
+def edit(kind, old, new):
+    p = observer.obs_path(kind, "s.reg")
+    put(p, observer.read_text(p).replace(old, new), T)
+
+
+def rows():
+    return [n for n in os.listdir(observer.obs_dir()) if ".rows." in n]
+
+
+x = make()
+drive(x)
+check("24 세 조건이 맞으면 상태줄을 한 번만 부르고 패널이 그 줄을 받는다",
+      calls(x.code), ["sl+rows+next", "pane+rows+next"])
+check("24 패널 블록의 next 와 만료는 상태줄이 정한다",
+      (x.key("next", "pane"), x.key("expires", "pane")), ("4000000030", "4000000030"))
+check("24 줄을 넘긴 파일은 지워진다", rows(), [])
+check("24 두 블록이 같은 시각의 계산으로 남는다",
+      [x.d.facts[(k, "s")]["at"] for k in ("sl", "pane")], [T, T])
+x.f("A.kind", "새\n", T + 1)
+drive(x, T + 2)
+check("24 입력이 바뀌면 둘을 다시 함께 계산한다", calls(x.code)[2:], ["sl+rows+next", "pane+rows+next"])
+
+x = make()
+os.unlink(observer.obs_path("sl", "s.reg"))
+drive(x)
+check("24 패널만 등록되어 있으면 따로 계산한다", calls(x.code), ["pane+next", "child"])
+
+x = make()
+g2 = os.path.join(x.rd, "plugin.g2", "cc-cmds", "orchestrator")
+install(g2)
+edit("pane", x.code, g2)
+drive(x)
+check("24 두 스크립트의 디렉터리가 다르면 따로 계산한다",
+      (calls(x.code), calls(g2)), (["sl+next"], ["pane+next", "child"]))
+
+x = make()
+edit("pane", "cwd=/\n", "cwd=/\nenv.CC_CMDS_AUTOPILOT_TZ=UTC\n")
+drive(x)
+check("24 함께 가진 입력 키의 값이 다르면 따로 계산한다", sorted(calls(x.code)), ["child", "pane+next", "sl+next"])
+
+x = make("old")
+drive(x)
+check("24 줄을 쓰지 않는 옛 상태줄이면 패널이 스스로 부른다",
+      calls(x.code), ["sl+rows+next", "pane+next", "child"])
+check("24 그때도 패널 블록이 저장된다", x.key("next", "pane"), "4000000030")
+
+x = make("dormant")
+drive(x)
+check("24 상태줄이 dormant 이면 그 등록만 내리고 패널은 따로 계산한다",
+      (calls(x.code), os.path.exists(observer.obs_path("sl", "s.reg")),
+       os.path.exists(observer.obs_path("pane", "s.facts"))),
+      (["sl+rows+next", "pane+next", "child"], False, True))
+
+x = make("fail")
+now = int(time.time())
+x.quiet(now)
+drive(x, now)
+drive(x, now + 2)
+check("24 상태줄이 실패하면 두 종류 모두 재시도를 기다린다",
+      (calls(x.code), [x.d.facts[(k, "s")]["retry"] is not None for k in ("sl", "pane")]),
+      (["sl+rows+next"], [True, True]))
+check("24 실패한 뒤에도 줄 파일이 남지 않는다", rows(), [])
+drive(x, now + 60)
+check("24 재시도 시각이 지나면 다시 부른다", calls(x.code), ["sl+rows+next"] * 2)
+PY
+
+# 25-27 run the real scripts. The clock they read is the `date` stub's file, so
+# they need a `/bin/bash` that has no clock of its own.
+cat > "$FXD/facts_real.py" <<'PY'
+from facts_fx import *
+
+NOW = int(time.time())
+ORCH = os.environ["FX_ORCH"]
+STUB = os.path.join(ROOT, "bin")
+SCRIPT = {"sl": os.path.join(ORCH, "statusline.sh"), "pane": os.path.join(ORCH, "run-pane.sh")}
+put(os.path.join(STUB, "date"), '#!/bin/sh\nif [ "$*" = "-u +%s" ]; then cat "${0%/*}/now"; '
+    'else exec /bin/date "$@"; fi\n', NOW)
+put(os.path.join(STUB, "python3"), "#!/bin/sh\nexit 0\n", NOW)
+for n in ("date", "python3"):
+    os.chmod(os.path.join(STUB, n), 0o755)
+observer.CHILD_PATH = STUB + ":" + observer.CHILD_PATH
+os.environ["HOME"] = ROOT
+os.environ.pop("CLAUDE_CONFIG_DIR", None)
+
+
+def clock(t):
+    put(os.path.join(STUB, "now"), "%d\n" % t, NOW)
+
+
+def iso(t):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+
+
+class Real:
+    """A run of the real scripts' own shape under one session."""
+
+    def __init__(self, sid, state="실행중", grew=NOW - 5, kinds=("sl", "pane")):
+        self.sid, self.grew = sid, grew
+        self.rid = "run-" + sid
+        self.rd = os.path.join(observer.run_root(), self.rid)
+        self.led = os.path.join(self.rd, "ledger.md")
+        put(self.led, "- `segment` | id=S1 | 상태=%s | 워크트리=/none | prev=x\n" % state, grew)
+        self.f("ledger-path", self.led + "\n", grew)
+        put(os.path.join(observer.session_dir(), sid), self.rid + "\n", NOW)
+        self.relay = None
+        self.beat(NOW)
+        self.register(kinds)
+
+    def f(self, rel, text, t):
+        put(os.path.join(self.rd, rel), text, t)
+
+    def register(self, kinds=("sl", "pane")):
+        opts = {}
+        if "sl" in kinds:
+            opts.update(sl_session=self.sid, sl_script=SCRIPT["sl"], sl_transcript="/dev/null")
+        if "pane" in kinds:
+            opts.update(pane_session=self.sid, pane_script=SCRIPT["pane"],
+                        pane_index=os.path.join(observer.session_dir(), self.sid))
+        observer.make_dir(observer.obs_dir())
+        observer.register(opts)
+
+    def beat(self, t):
+        self.f("watch.heartbeat", "픽스처 원장 %d초 전 갱신 · 스테이지 0개 · 대기 승인 0건 · 비종단 세그먼트 1개 · "
+               "생존=- · 원장크기=1 · 마지막성장=%d\n" % (t - self.grew, self.grew), t)
+        if self.relay:
+            self.f("relay.live", "%d\n%s\nrefreshed=%d\nstarted=1\nstages=-\n%s\n"
+                   % (os.getpid(), observer.fingerprint(os.getpid()), t, self.relay), t)
+
+    def seen(self, t):
+        for k in ("sl", "pane"):
+            p = observer.obs_path(k, self.sid + ".seen")
+            if os.path.exists(p):
+                os.utime(p, (t, t))
+
+    def key(self, key, kind="sl"):
+        return observer.block_value(
+            observer.read_text(observer.obs_path(kind, self.sid + ".facts")) or "", key)
+
+    def draw(self, kind, off=False):
+        env = dict(os.environ, PATH=STUB + ":" + os.environ["PATH"])
+        env.pop("CC_CMDS_OBSERVER", None)
+        if off:
+            env["CC_CMDS_OBSERVER"] = "off"
+        argv = ["/bin/bash", SCRIPT[kind]] + ([self.sid] if kind == "pane" else [])
+        data = '{"session_id":"%s","transcript_path":"/dev/null"}' % self.sid if kind == "sl" else ""
+        return subprocess.run(argv, input=data.encode(), env=env, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, cwd="/").stdout
+
+
+def compute(d, now, want=None):
+    """Passes at one clock until nothing is left to compute; the sessions done."""
+    clock(now)
+    end = time.monotonic() + 90
+    while time.monotonic() < end:
+        d.recompute(now)
+        if not d.children:
+            return True
+        d.reap_children()
+        time.sleep(0.05)
+    return False
+
+
+def watched(d):
+    """Record what `d` would start instead of starting it."""
+    started = []
+    d.start_facts = lambda kind, sid, *a, **k: started.append(sid)
+    return started
+PY
+REAL_ON=0
+if [ "$(/bin/bash -c 'printf %s "${BASH_VERSINFO[0]}"' 2>/dev/null)" = 3 ]; then REAL_ON=1; fi
+if [ "$REAL_ON" = 1 ]; then
+
+# 25. A renewed block draws what the scripts draw on their own, for a run in
+# flight, one that ended and one nobody moved for hours; and an ended session
+# that was dropped comes back when it is drawn again.
+facts_case drawn <<'PY'
+from facts_real import *
+
+runs = [("진행 중 런", Real("live")), ("오래 쉰 런", Real("idle", grew=NOW - 9000)),
+        ("끝난 런", Real("ended", state="머지됨", grew=NOW - 9000))]
+runs[2][1].f("done", "종단\n", NOW - 9000)
+d = observer.Daemon()
+check("25 처음부터 끝난 런의 세션도 등록되고 블록을 받는다",
+      (compute(d, NOW), [r.key("rid", k) for _, r in runs for k in ("sl", "pane")]),
+      (True, [r.rid for _, r in runs for _ in ("sl", "pane")]))
+later = NOW + 60
+for _, r in runs:
+    r.beat(later)
+    r.seen(later)
+clock(later)
+d.recompute(later)
+check("25 60초 뒤의 바퀴는 여섯 블록을 모두 갱신하고 아무것도 계산하지 않는다",
+      (len(d.children), {r.key("computed", k) for _, r in runs for k in ("sl", "pane")}), (0, {str(later)}))
+put(observer.obs_path("observer.pid"), "%d\n" % os.getpid(), NOW)
+put(observer.obs_path("heartbeat"), "%d\n" % later, NOW)
+clock(later + 5)
+
+
+def drawn(label, r):
+    for k in ("sl", "pane"):
+        seen = observer.obs_path(k, r.sid + ".seen")
+        os.unlink(seen)
+        fast = r.draw(k)
+        hit = os.path.exists(seen)
+        check("25 %s — 갱신한 블록으로 그린 화면이 직접 그린 것과 같다 (%s)" % (label, k),
+              (hit, len(fast) > 0, fast.decode()), (True, True, r.draw(k, off=True).decode()))
+
+
+for label, r in runs:
+    drawn(label, r)
+
+r = runs[2][1]
+gone = later + 700
+r.seen(later)
+for _, o in runs[:2]:
+    o.seen(gone)
+for t in range(later, gone, 30):
+    d.registrations(t)
+compute(d, gone)
+check("25 그리지 않은 끝난 세션은 내려간다",
+      [os.path.exists(observer.obs_path(k, r.sid + e)) for k in ("sl", "pane")
+       for e in (".reg", ".facts", ".seen")], [False] * 6)
+r.register()
+r.seen(gone)
+compute(d, gone)
+d.recompute(gone + 2)
+check("25 다시 그려 등록된 끝난 세션은 다음 바퀴에도 남는다",
+      [os.path.exists(observer.obs_path(k, r.sid + ".reg")) for k in ("sl", "pane")], [True, True])
+clock(gone + 3)
+drawn("다시 등록된 끝난 런", r)
+PY
+
+# 26. Every kind of instant the status line puts in `next`: the pass a second
+# before it starts nothing for that session, and the pass at it computes.
+facts_case instants <<'PY'
+from facts_real import *
+
+runs = []
+
+
+def add(label, want, **kw):
+    r = Real("n%d" % len(runs), kinds=("sl",), **kw)
+    runs.append((label, r, want))
+    return r
+
+
+add("마지막 성장+180", lambda r: r.grew + 180)
+add("마지막 성장+3600", lambda r: r.grew + 3600, grew=NOW - 3500)
+for rel in ("S1.launch", "apply/S1.launch", "clause-exec/C1.launch", "S1.pid.settling.77"):
+    add(rel + "+60", lambda r: NOW + 60).f(rel, "", NOW)
+add("한도 재설정+60", lambda r: NOW + 80).relay = "ci=-\nreset=S1:%d\ndefer=-\nresume=-" % (NOW + 20)
+add("릴레이의 재개 시각", lambda r: NOW + 70).relay = "ci=-\nreset=-\ndefer=-\nresume=%d" % (NOW + 70)
+r = add("원장의 계정 이전 재개", lambda r: NOW + 70)
+with open(r.led, "a") as f:
+    f.write("- `계정 이전` | 교대=1 | 증거=사용량 | 결과=대기 | 레인=- | 계정=- | 재개 시각=%s | prev=x\n" % iso(NOW + 70))
+os.utime(r.led, (r.grew, r.grew))
+for label, first, second in (("CI 시계+300", 200, None), ("CI 진전 없음 5400", 5300, None),
+                             ("CI 전체 상한 14400", 14300, 1000)):
+    r = add(label, lambda r: NOW + 100)
+    r.relay = "ci=S1\nreset=-\ndefer=-\nresume=-"
+    r.f("checks.observed", "".join("%s\tS1\t7\tabc123\t대기\t0\t%d\t-\t-\n" % (iso(NOW - a), n)
+                                   for a, n in ((first, 2), (second, 1)) if a), NOW)
+for _, r, _ in runs:
+    r.beat(NOW)
+d = observer.Daemon()
+if not compute(d, NOW):
+    bad("26 계산이 끝나지 않았다", len(d.children))
+started = watched(d)
+for label, r, want in runs:
+    nxt = observer.block_epoch(observer.read_text(observer.obs_path("sl", r.sid + ".facts")) or "", "next")
+    got = [nxt]
+    for t in (want(r) - 1, want(r)):
+        r.beat(t)
+        r.seen(t)
+        del started[:]
+        d.recompute(t)
+        got.append(r.sid in started)
+    check("26 %s — 1초 앞에서는 다시 계산하지 않고 그 순간에 다시 계산한다" % label, got, [want(r), False, True])
+PY
+
+# 27. A relay whose CI verdict has stood for 120 seconds stops holding its run
+# up. Nothing in the inputs says so; the ceiling brings it to the screen. The
+# verdict was first seen long before, so no clock of the CI wait falls between.
+facts_case ceiling <<'PY'
+from facts_real import *
+
+r = Real("ci", grew=NOW - 9000, kinds=("sl",))
+r.relay = "ci=S1\nreset=-\ndefer=-\nresume=-"
+r.f("checks.observed", "".join("%s\tS1\t7\tabc123\t통과\t0\t0\t-\t-\n" % iso(NOW - a) for a in (1000, 100)), NOW)
+r.beat(NOW)
+d = observer.Daemon()
+compute(d, NOW)
+first = r.key("state")
+check("27 판정이 온 지 120초 안에는 릴레이가 런을 도는 중으로 둔다", first, "도는중")
+at = []
+for t in range(NOW + 10, NOW + 301, 10):
+    r.beat(t)
+    r.seen(t)
+    clock(t)
+    d.recompute(t)
+    if d.children:
+        at.append(t - NOW)
+        compute(d, t)
+check("27 판정 뒤 120초가 지난 릴레이는 300초 천장의 다시 계산에서 유효하지 않게 나온다",
+      (at, r.key("state") not in (None, first)), ([300], True))
+PY
+fi
+
+# 28. When every registration was dropped the observer ends after its grace.
+GD="$WORK/dropped"; mkdir -p "$GD/cc-cmds/run" "$GD/cc-cmds/session" "$GD/cc-cmds/observer/sl"; ROOTS="$ROOTS $GD"
+printf '' > "$GD/cc-cmds/session/old"
+printf 'printf "cc-sl-facts 1\\nexpires\\t1\\n"\n' > "$TA/orchestrator/statusline.sh"
+printf 'script=%s\nsid=old\ntranscript=\ncwd=/\n' "$TA/orchestrator/statusline.sh" > "$GD/cc-cmds/observer/sl/old.reg"
+printf 1 > "$GD/cc-cmds/observer/sl/old.seen"; age_back "$GD/cc-cmds/observer/sl/old.seen" 601
+env XDG_STATE_HOME="$GD" CC_OBSERVER_GRACE=1 CC_OBSERVER_PERIOD=0.2 python3 "$OA" ensure
+GP=$(cat "$GD/cc-cmds/observer/observer.pid" 2>/dev/null | tr -d '[:space:]')
+if [ -n "$GP" ] && wait_until gone; then ok "28 그리는 세션이 없어 등록이 모두 내려가면 유예 뒤 끝난다"
+else bad "28 등록이 모두 내려간 뒤의 유예 종료" "pid ${GP:-없음}"; fi
+check "28 내려간 등록의 파일이 남지 않는다" "$(ls -A "$GD/cc-cmds/observer/sl")" ""
+
+# 29. After a long sleep a draw may find the observer hung before its first pass
+# and replace it. The new one is told when the old one last beat, so it keeps
+# the registrations. A stopped process stands in for the sleeping machine.
+WD="$WORK/woken"; WO="$WD/cc-cmds/observer"; ROOTS="$ROOTS $WD"
+mkdir -p "$WD/cc-cmds/run" "$WD/cc-cmds/session" "$WO/sl"
+printf '' > "$WD/cc-cmds/session/old"
+printf 'script=%s\nsid=old\ntranscript=\ncwd=/\n' "$TA/orchestrator/statusline.sh" > "$WO/sl/old.reg"
+printf 1 > "$WO/sl/old.seen"
+woken_ensure() { env XDG_STATE_HOME="$WD" CC_OBSERVER_PERIOD=0.2 python3 "$OA" ensure; }
+woken_facts() { [ -s "$WO/sl/old.facts" ]; }
+woken_ensure; wait_until woken_facts
+WP=$(tr -d '[:space:]' < "$WO/observer.pid")
+kill -STOP "$WP"; STRAYS="$STRAYS $WP"
+rm -f "$WO/sl/old.facts"
+age_back "$WO/sl/old.seen" 700; age_back "$WO/heartbeat" 700
+woken_ensure
+differ "29 잠든 관측기는 교체된다" "$(tr -d '[:space:]' < "$WO/observer.pid")" "$WP"
+if wait_until woken_facts && [ -e "$WO/sl/old.reg" ]; then ok "29 교체한 관측기가 잠들기 전의 등록을 남기고 계산한다"
+else bad "29 교체한 관측기가 잠들기 전의 등록을 남기고 계산한다" "$(ls -A "$WO/sl" | tr '\n' ' ')"; fi
+
+for n in $FX_NAMES; do
+  eval "wait \"\$FX_PID_$n\""; rc=$?
+  while IFS=$'\t' read -r verdict label why; do
+    case "$verdict" in PASS) ok "$label" ;; *) bad "$label" "$why" ;; esac
+  done < "$FXD/$n.out"
+  [ "$rc" -eq 0 ] || bad "$n 케이스가 끝까지 돈다" "$(tail -3 "$FXD/$n.err" | tr '\n' '|')"
+done
+[ "$REAL_ON" = 1 ] || printf 'SKIP: 25-27 실제 화면 스크립트 — /bin/bash 가 3.2 가 아니라 시계를 스텁으로 고정할 수 없다\n'
 
 printf '\ntest-observer: %d passed, %d failed\n' "$passed" "$failed"
 [ "$failed" -eq 0 ]

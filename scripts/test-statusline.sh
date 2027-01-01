@@ -224,14 +224,17 @@ fi
 # observer keeps a facts block per session and the status line draws from it
 # without reading a run; the two must give the same bytes. `sl`, `slp`,
 # `dm_line` and `slb` each render once as the case asks, and `slcmp` then takes
-# the same input three more times: the direct path, the facts block
-# (`CC_SL_FACTS_OUT=1`), and the fast path over that block with the switch on,
-# an `observer.pid` that answers (this suite's own pid) and the session index
-# moved aside — so a miss on the fast path draws the no-run line and cannot be
-# mistaken for a hit. A dormant block is not a fast-path session and is counted
-# apart.
+# the same input four more times: the direct path, the facts block
+# (`CC_SL_FACTS_OUT=1`), the block with its `next` (`CC_FACTS_NEXT=1` besides),
+# and the fast path over that last block with the switch on, an `observer.pid`
+# that answers (this suite's own pid) and the session index moved aside — so a
+# miss on the fast path draws the no-run line and cannot be mistaken for a hit.
+# The two blocks must be the same bytes but for the one `next` line. A dormant
+# run is the exception: without `CC_FACTS_NEXT` its block says `dormant 1`, and
+# with it the block is whole and is drawn like any other; those are counted too.
+# The fast draw must also have left its `.seen` mark, which is removed again.
 #
-# ONE CLOCK AND ONE ETIME FOR THE THREE. They run under `/bin/bash`, where 3.2
+# ONE CLOCK AND ONE ETIME FOR THE FOUR. They run under `/bin/bash`, where 3.2
 # has neither `EPOCHSECONDS` nor `printf '%(%s)T'`, so every reading of the
 # clock is `date -u +%s`, which the stub below answers with one fixed epoch;
 # `ps -o etime= -p <pid>` answers its first reading again for the same pid. A
@@ -250,6 +253,8 @@ SLCMP_N="$WORK/slcmp.n"; SLCMP_D="$WORK/slcmp.dormant"; SLCMP_X="$WORK/slcmp.nof
 SLCMP_PY="$WORK/slcmp.python3"; SLCMP_BAD="$WORK/slcmp.bad"
 mkdir -p "$SLCMP_BIN"; : > "$SLCMP_BAD"; : > "$SLCMP_N"; : > "$SLCMP_D"; : > "$SLCMP_X"; : > "$SLCMP_PY"
 SLCMP_REAL_DATE=$(command -v date); SLCMP_REAL_PS=$(command -v ps)
+# By its path, because one case below puts a poisoned `jq` first on PATH.
+SLCMP_REAL_JQ=$(command -v jq)
 cat > "$SLCMP_BIN/date" <<STUB
 #!/bin/sh
 if [ "\$#" -eq 2 ] && [ "\$1" = "-u" ] && [ "\$2" = "+%s" ] && [ -n "\${SLCMP_NOW:-}" ]; then
@@ -288,9 +293,9 @@ slcmp() {
   # difference is a FAIL naming the session, and every comparison is a line of
   # `$SLCMP_N`; a difference is also a line of `$SLCMP_BAD`.
   [ "$SLCMP_ON" = 1 ] || return 0
-  local in="$1" sid od idx now a f b moved=0
+  local in="$1" sid od idx now a f fn nx b moved=0
   shift
-  sid=$(printf '%s' "$in" | jq -r '.session_id // empty' 2>/dev/null)
+  sid=$(printf '%s' "$in" | "$SLCMP_REAL_JQ" -r '.session_id // empty' 2>/dev/null)
   case "$sid" in ''|*[!A-Za-z0-9._-]*) return 0 ;; esac
   od="$XDG_STATE_HOME/cc-cmds/observer"
   idx="$XDG_STATE_HOME/cc-cmds/session/$sid"
@@ -298,27 +303,58 @@ slcmp() {
   rm -rf "$SLCMP_PSC"; mkdir -p "$SLCMP_PSC"
   a=$(printf '%s' "$in" | env "$@" PATH="$SLCMP_BIN:$PATH" SLCMP_NOW="$now" SLCMP_PSC="$SLCMP_PSC" /bin/bash "$SL" 2>/dev/null)
   f=$(printf '%s' "$in" | env "$@" PATH="$SLCMP_BIN:$PATH" SLCMP_NOW="$now" SLCMP_PSC="$SLCMP_PSC" CC_SL_FACTS_OUT=1 /bin/bash "$SL" 2>/dev/null)
-  case "$f" in
-    "cc-sl-facts 1${NL_}dormant${TAB_}1") printf '%s\n' "$sid" >> "$SLCMP_D"; return 0 ;;
+  fn=$(printf '%s' "$in" | env "$@" PATH="$SLCMP_BIN:$PATH" SLCMP_NOW="$now" SLCMP_PSC="$SLCMP_PSC" CC_FACTS_NEXT=1 CC_SL_FACTS_OUT=1 /bin/bash "$SL" 2>/dev/null)
+  case "$fn" in
+    "cc-sl-facts 1${NL_}dormant${TAB_}1")
+      # No run to show: both blocks say so, and there is nothing to draw from.
+      [ "$f" = "$fn" ] || slcmp_differs "$sid" "런이 없는 블록이 다르다 — $f"
+      return 0 ;;
     "cc-sl-facts 1${NL_}"*) ;;
     *) printf '%s\n' "$sid" >> "$SLCMP_X"; return 0 ;;
   esac
+  nx=${fn#*"${NL_}next${TAB_}"}; nx=${nx%%"$NL_"*}
+  case "$nx" in ''|*[!0-9]*) slcmp_differs "$sid" "next 줄이 없거나 숫자가 아니다" ;; esac
+  case "$f" in
+    "cc-sl-facts 1${NL_}dormant${TAB_}1") printf '%s\n' "$sid" >> "$SLCMP_D" ;;
+    *) [ "${fn/"${NL_}next${TAB_}$nx"/}" = "$f" ] || slcmp_differs "$sid" "next 줄 말고도 블록이 다르다" ;;
+  esac
   mkdir -p "$od/sl"
-  printf '%s\n' "$f" > "$od/sl/$sid.facts"
+  printf '%s\n' "$fn" > "$od/sl/$sid.facts"
   printf '%d\n' "$$" > "$od/observer.pid"
   if [ -e "$idx" ]; then mv "$idx" "$idx.slcmp"; moved=1; fi
   b=$(printf '%s' "$in" | env -u CI -u CC_CMDS_OBSERVER "$@" PATH="$SLCMP_BIN:$PATH" SLCMP_NOW="$now" SLCMP_PSC="$SLCMP_PSC" /bin/bash "$SL" 2>/dev/null)
   [ "$moved" = 1 ] && mv "$idx.slcmp" "$idx"
-  rm -f "$od/sl/$sid.facts" "$od/observer.pid"
+  [ "$(cat "$od/sl/$sid.seen" 2>/dev/null)" = 1 ] || slcmp_differs "$sid" "빠른 경로가 .seen 을 남기지 않았다"
+  rm -f "$od/sl/$sid.facts" "$od/sl/$sid.seen" "$od/observer.pid"
   printf '%s\n' "$sid" >> "$SLCMP_N"
-  # The render may run inside a command substitution, so a difference is kept in
-  # a file and counted at the end rather than through `bad`.
-  if [ "$a" != "$b" ]; then
-    printf '%s\n' "$sid" >> "$SLCMP_BAD"
-    printf 'FAIL: R2 직접·빠른 경로가 다르다 — %s (%s) — 직접 %s, 빠른 %s\n' "$sid" "$*" "$a" "$b" >&2
-  fi
+  [ "$a" = "$b" ] || slcmp_differs "$sid" "($*) — 직접 $a, 빠른 $b"
+}
+slcmp_differs() {
+  # slcmp_differs <sid> <what> — the render may run inside a command
+  # substitution, so a difference is kept in a file and counted at the end
+  # rather than through `bad`.
+  printf '%s\n' "$1" >> "$SLCMP_BAD"
+  printf 'FAIL: R2 직접·빠른 경로가 다르다 — %s — %s\n' "$1" "$2" >&2
 }
 NL_=$'\n'; TAB_=$'\t'
+
+slrows() {
+  # slrows <label> <stdin JSON> [env(1) options and assignments...] — the file
+  # `CC_SL_PANE_ROWS_OUT` names holds, byte for byte, what the pane's own call
+  # of this script prints for that session, and asking for the file changes
+  # nothing in the block. Leaves the file at `$WORK/slrows.out`.
+  local label="$1" in="$2" sid now f g
+  shift 2
+  sid=$(printf '%s' "$in" | jq -r '.session_id')
+  now=$("$SLCMP_REAL_DATE" -u +%s); rm -rf "$SLCMP_PSC"; mkdir -p "$SLCMP_PSC"
+  rm -f "$WORK/slrows.out"
+  f=$(printf '%s' "$in" | env "$@" PATH="$SLCMP_BIN:$PATH" SLCMP_NOW="$now" SLCMP_PSC="$SLCMP_PSC" CC_FACTS_NEXT=1 CC_SL_FACTS_OUT=1 bash "$SL" 2>/dev/null)
+  g=$(printf '%s' "$in" | env "$@" PATH="$SLCMP_BIN:$PATH" SLCMP_NOW="$now" SLCMP_PSC="$SLCMP_PSC" CC_FACTS_NEXT=1 CC_SL_FACTS_OUT=1 CC_SL_PANE_ROWS_OUT="$WORK/slrows.out" bash "$SL" 2>/dev/null)
+  check "$label — 세 줄 파일을 함께 내도 사실 블록이 같다" "$g" "$f"
+  printf '{"session_id":"%s"}' "$sid" | env "$@" PATH="$SLCMP_BIN:$PATH" SLCMP_NOW="$now" SLCMP_PSC="$SLCMP_PSC" CC_SL_PANE_FIELDS=1 CC_PANE_FACTS_OUT=1 bash "$SL" > "$WORK/slrows.want" 2>/dev/null
+  if cmp -s "$WORK/slrows.want" "$WORK/slrows.out"; then ok "$label — 세 줄 파일이 패널이 부른 출력과 바이트까지 같다"
+  else bad "$label — 세 줄 파일이 패널이 부른 출력과 바이트까지 같다" "'$(cat "$WORK/slrows.out" 2>/dev/null)' 과 '$(cat "$WORK/slrows.want")'"; fi
+}
 
 sl() {
   local rc
@@ -3413,6 +3449,16 @@ for st in intent borrowed returning; do
   [ "$(sb_sums)" = "$before" ] || sb17_ok=0
 done
 check "SB17 렌더는 상태 루트와 설정 디렉터리에 아무것도 쓰지 않고 모두 rc 0" "$sb17_ok" "1"
+
+# SB19. The transcript names the lane for the line but not for the pane, whose
+# call carries the session id alone, so the three lines written beside a block
+# that has the borrow segment do not have it.
+bput borrowed '"five_hour"' "$E"
+slrows "SB19 transcript 로 정한 차용" "$(sb_in sess-sb14 "$LANE/projects/p/s.jsonl")" -u CLAUDE_CONFIG_DIR
+has "SB19 상태줄은 차용 칸을 그린다 (전제)" "$(slb - "$(sb_in sess-sb14 "$LANE/projects/p/s.jsonl")")" "cc→u3"
+hasnt "SB19 세 줄 파일에는 차용 칸이 없다" "$(cat "$WORK/slrows.out")" "cc→u3"
+slrows "SB19 환경으로 정한 차용" "$(sb_in sess-sb14 /dev/null)" CLAUDE_CONFIG_DIR="$LANE"
+has "SB19 환경으로 정한 차용은 세 줄 파일에도 있다" "$(cat "$WORK/slrows.out")" "cc→u3"
 bclear
 
 # JX. The shell match that reads `session_id` and `transcript_path` out of stdin
@@ -3463,16 +3509,19 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# OB1-OB7. The observer: the comparison's count, the missing-observer mark,
+# OB1-OB11. The observer: the comparison's count, the missing-observer mark,
 # when `ensure` is started, the call from the pane, the fast path's processes,
-# and the one start per 30 seconds
+# the one start per 30 seconds, a dormant run, the block's `next`, the pane's
+# three lines, and what the fast path takes
 # ---------------------------------------------------------------------------
 if [ "$SLCMP_ON" = 1 ]; then
   slcmp_n=$(wc -l < "$SLCMP_N" | tr -d ' ')
   slcmp_bad=$(wc -l < "$SLCMP_BAD" | tr -d ' ')
   slcmp_d=$(wc -l < "$SLCMP_D" | tr -d ' ')
   slcmp_x=$(sort -u "$SLCMP_X" | tr '\n' ' ')
-  check "OB1 R2 직접·빠른 경로 비교 ${slcmp_n}건 (휴면 ${slcmp_d}건 제외) — 다른 렌더가 없다" "$slcmp_bad" 0
+  check "OB1 R2 직접·빠른 경로 비교 ${slcmp_n}건 (휴면 ${slcmp_d}건 포함) — 다른 렌더가 없다" "$slcmp_bad" 0
+  if [ "$slcmp_d" -ge 1 ]; then ok "OB1 휴면 런의 온전한 블록도 비교했다 (${slcmp_d}건)"
+  else bad "OB1 휴면 런의 온전한 블록도 비교했다" "한 건도 없다"; fi
   if [ "$slcmp_n" -ge 50 ]; then ok "OB1 R2 비교가 실제로 돌았다 (${slcmp_n}건)"
   else bad "OB1 R2 비교가 실제로 돌았다" "${slcmp_n}건뿐이다"; fi
   check "OB1 사실 블록을 내지 않은 세션이 없다" "${slcmp_x:-없음}" "없음"
@@ -3556,6 +3605,128 @@ check "OB4 패널이 부른 상태줄은 등록하지 않는다 (ensure.at 없�
 hasnt "OB4 패널이 부른 상태줄의 줄에는 표지가 없다" "$ob_pf" "$MARK"
 check "OB4 CC_SL_PANE_FIELDS 는 등록 인자에 실리지 않는다" \
   "$(grep -c 'PANE_FIELDS' "$SLCMP_PY" 2>/dev/null || true)" 0
+
+# OB8. A run nobody is moving registers like any other, and never carries the
+# missing-observer mark although no observer is up.
+fx_mkrun run-obd; fx_ledger_path; fx_session_index sess-obd run-obd
+fx_segment S1 머지됨; fx_done
+OBD_AT=$(( $(date -u +%s) - 7200 ))
+perl -e 'my $t = shift; utime $t, $t, @ARGV or die "utime: $!";' "$OBD_AT" "$FX_LEDGER" "$FX_RUN_DIR/done"
+mkdir -p "$FX_RUN_DIR/plugin/cc-cmds/orchestrator"; printf '1\n' > "$FX_RUN_DIR/plugin/cc-cmds/orchestrator/observer-protocol"
+rm -f "$OBD/ensure.at" "$OBD/observer.pid"; : > "$SLCMP_PY"
+obd_line=$(fx_statusline_stdin sess-obd | env -u CI -u CC_CMDS_OBSERVER -u CC_PIPELINE_SEGMENT -u CC_PIPELINE_STAGE_ID PATH="$SLCMP_BIN:$PATH" bash "$SL" 2>/dev/null)
+obd_called() { grep -q 'ensure --sl-session sess-obd ' "$SLCMP_PY"; }
+wait_until obd_called
+check "OB8 휴면 런을 그린 상태줄도 ensure 를 한 번 띄운다" "$(grep -c 'ensure --sl-session sess-obd ' "$SLCMP_PY" || true)" 1
+check "OB8 휴면 런의 줄에는 관측기 표지가 없다" "$obd_line" "✓ run-obd 종료"
+check "OB8 next 를 묻지 않으면 휴면 런은 dormant 블록이다" \
+  "$(fx_statusline_stdin sess-obd | CC_SL_FACTS_OUT=1 bash "$SL" 2>/dev/null)" "cc-sl-facts 1${NL_}dormant${TAB_}1"
+check "OB8 휴면 런의 next 는 없음을 뜻하는 큰 값이다" \
+  "$(fx_statusline_stdin sess-obd | CC_FACTS_NEXT=1 CC_SL_FACTS_OUT=1 bash "$SL" 2>/dev/null | sed -n "s/^next${TAB_}//p")" 9999999999
+rm -f "$OBD"/ensure.*; : > "$SLCMP_PY"
+
+# OB9. `next`, one candidate at a time. The clock is the `date` stub's epoch;
+# the ledger growth is 5 seconds old, so its first threshold is 175 seconds out,
+# and every other candidate is put nearer than that.
+nx_iso() { perl -MPOSIX -e 'print strftime("%Y-%m-%dT%H:%M:%SZ", gmtime($ARGV[0]))' "$1"; }
+nx_stamp() { perl -e 'my $t = shift; utime $t, $t, @ARGV or die "utime: $!";' "$@"; }
+nx_run() {
+  # nx_run — a fresh run in flight with no stage. Sets NX_NOW and NX_G, its
+  # ledger growth.
+  rm -rf "$XDG_STATE_HOME/cc-cmds/run/run-nx"
+  fx_mkrun run-nx; fx_ledger_path; fx_session_index sess-nx run-nx
+  fx_segment S1 실행중; fx_heartbeat 0 5
+  NX_NOW=$(date -u +%s); NX_G=$(nx_fact grew)
+}
+nx_fact() {
+  # nx_fact <key> [<epoch>] — that key of the block computed at the epoch,
+  # NX_NOW without one.
+  fx_statusline_stdin sess-nx | env SLCMP_NOW="${2:-$NX_NOW}" PATH="$SLCMP_BIN:$PATH" CC_FACTS_NEXT=1 CC_SL_FACTS_OUT=1 bash "$SL" 2>/dev/null | sed -n "s/^$1${TAB_}//p"
+}
+nx_run
+check "OB9 성장 — 첫 후보는 성장+180" "$(nx_fact next)" "$((NX_G + 180))"
+check "OB9 성장 — 180초를 넘으면 성장+3600" "$(nx_fact next $((NX_G + 180)))" "$((NX_G + 3600))"
+check "OB9 성장 — 3600초를 넘으면 후보가 없다" "$(nx_fact next $((NX_G + 3600)))" 9999999999
+mkdir -p "$FX_RUN_DIR/apply" "$FX_RUN_DIR/clause-exec"
+for f in S1.launch apply/S1.launch clause-exec/C1.launch S1.pid.settling.77; do
+  : > "$FX_RUN_DIR/$f"; nx_stamp $((NX_NOW - 10)) "$FX_RUN_DIR/$f"  # lint-test-clock: disable=clock-margin the date stub injects NX_NOW, so nothing here races the clock
+  check "OB9 $f — 그 시각+60" "$(nx_fact next)" "$((NX_NOW + 50))"  # lint-test-clock: disable=clock-margin the date stub injects NX_NOW, so nothing here races the clock
+  check "OB9 $f — 60초째에는 아직 그 순간이다" "$(nx_fact next $((NX_NOW + 50)))" "$((NX_NOW + 50))"  # lint-test-clock: disable=clock-margin the date stub injects NX_NOW, so nothing here races the clock
+  check "OB9 $f — 지나면 다음 후보로 넘어간다" "$(nx_fact next $((NX_NOW + 51)))" "$((NX_G + 180))"  # lint-test-clock: disable=clock-margin the date stub injects NX_NOW, so nothing here races the clock
+  rm -f "$FX_RUN_DIR/$f"
+done
+printf '%s\nx\nrefreshed=%s\nci=-\nreset=S1:%s,S2:%s\ndefer=\nresume=\n' "$$" "$NX_NOW" $((NX_NOW + 20)) $((NX_NOW - 40)) > "$FX_RUN_DIR/relay.live"  # lint-test-clock: disable=clock-margin the date stub injects NX_NOW, so nothing here races the clock
+check "OB9 한도 재설정 — 가장 이른 시각+유예" "$(nx_fact next)" "$((NX_NOW + 20))"  # lint-test-clock: disable=clock-margin the date stub injects NX_NOW, so nothing here races the clock
+check "OB9 한도 재설정 — 하나가 지나면 다음 것" "$(nx_fact next $((NX_NOW + 20)))" "$((NX_NOW + 80))"  # lint-test-clock: disable=clock-margin the date stub injects NX_NOW, so nothing here races the clock
+printf '%s\nx\nrefreshed=%s\nci=-\nreset=-\ndefer=\nresume=%s\n' "$$" "$NX_NOW" $((NX_NOW + 30)) > "$FX_RUN_DIR/relay.live"  # lint-test-clock: disable=clock-margin the date stub injects NX_NOW, so nothing here races the clock
+check "OB9 릴레이가 적은 재개 시각" "$(nx_fact next)" "$((NX_NOW + 30))"  # lint-test-clock: disable=clock-margin the date stub injects NX_NOW, so nothing here races the clock
+rm -f "$FX_RUN_DIR/relay.live"
+fx_row '계정 이전' "기록=픽스처" "결과=대기" "재개 시각=$(nx_iso $((NX_NOW + 70)))"
+check "OB9 계정 이전 — 원장의 재개 시각" "$(nx_fact next)" "$((NX_NOW + 70))"
+
+nx_ci() {
+  # nx_ci <pid> <observed-at> — a relay of that pid waiting on S1's CI, whose
+  # one verdict was observed then.
+  printf '%s\tS1\t7\tabc123\t대기\t0\t2\t-\t-\n' "$(nx_iso "$2")" > "$FX_RUN_DIR/checks.observed"
+  printf '%s\nx\nrefreshed=%s\nci=S1\nreset=-\ndefer=\nresume=\n' "$1" "$NX_NOW" > "$FX_RUN_DIR/relay.live"
+}
+nx_run
+nx_ci "$$" $((NX_NOW - 200))
+check "OB9 CI — 대기 시계+300" "$(nx_fact next)" "$((NX_NOW + 100))"
+nx_ci "$$" $((NX_NOW - 5300))
+check "OB9 CI — 진전 없음 한도 5400" "$(nx_fact next)" "$((NX_NOW + 100))"
+printf '%s\tS1\t7\tabc123\t대기\t0\t1\t-\t-\n' "$(nx_iso $((NX_NOW - 1000)))" >> "$FX_RUN_DIR/checks.observed"
+check "OB9 CI — 진전이 있으면 그 시계로 센다" "$(nx_fact next)" "$((NX_G + 180))"
+nx_ci "$$" $((NX_NOW - 14300))
+printf '%s\tS1\t7\tabc123\t대기\t0\t1\t-\t-\n' "$(nx_iso $((NX_NOW - 1000)))" >> "$FX_RUN_DIR/checks.observed"
+check "OB9 CI — 전체 상한 14400" "$(nx_fact next)" "$((NX_NOW + 100))"
+true & nx_dead=$!; wait "$nx_dead" 2>/dev/null
+if kill -0 "$nx_dead" 2>/dev/null; then
+  skip "OB9 CI — 답하지 않는 릴레이" "끝난 pid $nx_dead 가 그새 다시 쓰였다"
+else
+  nx_ci "$nx_dead" $((NX_NOW - 200))
+  check "OB9 CI — 답하지 않는 릴레이의 CI 시계는 읽지 않는다" "$(nx_fact next)" "$((NX_G + 180))"
+fi
+
+# OB10. The pane's three lines, and `next` for the pane's own call.
+nx_run
+slrows "OB10 진행 중 런" "$(fx_statusline_stdin sess-nx)"
+slrows "OB10 휴면 런" "$(fx_statusline_stdin sess-obd)"
+check "OB10 세 줄 파일은 정확히 세 줄이고 끝 개행이 없다" "$(wc -l < "$WORK/slrows.out" | tr -d ' ')" 2
+rm -f "$WORK/slrows.none"
+fx_statusline_stdin sess-no-such | CC_FACTS_NEXT=1 CC_SL_FACTS_OUT=1 CC_SL_PANE_ROWS_OUT="$WORK/slrows.none" bash "$SL" >/dev/null 2>&1
+check "OB10 그릴 런이 없으면 세 줄 파일을 만들지 않는다" "$([ -e "$WORK/slrows.none" ] && echo 있음 || echo 없음)" 없음
+nx_child() { printf '{"session_id":"sess-nx"}' | env "$@" SLCMP_NOW="$NX_NOW" PATH="$SLCMP_BIN:$PATH" CC_SL_PANE_FIELDS=1 CC_PANE_FACTS_OUT=1 bash "$SL" 2>/dev/null; }
+check "OB10 패널이 next 를 물으면 넷째 줄로 cc-sl-next 를 낸다" \
+  "$(nx_child CC_FACTS_NEXT=1)" "$(nx_child A=1)${NL_}cc-sl-next${TAB_}$((NX_G + 180))"
+
+# OB11. What the fast path takes and refuses. The index is moved aside, so a
+# refused block draws the no-run line.
+nx_draw() {
+  # nx_draw <block> — the line drawn with that block standing.
+  mkdir -p "$OBD/sl"; rm -rf "$OBD/sl/sess-nx.seen"
+  printf '%s\n' "$1" > "$OBD/sl/sess-nx.facts"; printf '%d\n' "$$" > "$OBD/observer.pid"
+  [ -z "${NX_PRE:-}" ] || "$NX_PRE"
+  mv "$XDG_STATE_HOME/cc-cmds/session/sess-nx" "$WORK/sess-nx.aside"
+  fx_statusline_stdin sess-nx | env -u CI -u CC_CMDS_OBSERVER PATH="$SLCMP_BIN:$PATH" bash "$SL" 2>"$WORK/nx.err"
+  mv "$WORK/sess-nx.aside" "$XDG_STATE_HOME/cc-cmds/session/sess-nx"
+  rm -f "$OBD/sl/sess-nx.facts" "$OBD/observer.pid"
+}
+ob_fresh
+nx_block=$(fx_statusline_stdin sess-nx | CC_FACTS_NEXT=1 CC_SL_FACTS_OUT=1 bash "$SL" 2>/dev/null)
+nx_old=$(printf '%s\n' "$nx_block" | grep -v "^next${TAB_}")
+has "OB11 next 가 있는 블록으로 그린다" "$(nx_draw "$nx_block")" "run-nx"
+check "OB11 빠른 경로가 .seen 에 한 글자를 쓴다" "$(cat "$OBD/sl/sess-nx.seen" 2>/dev/null)" 1
+has "OB11 next 가 없는 블록으로도 그린다" "$(nx_draw "$nx_old")" "run-nx"
+hasnt "OB11 숫자가 아닌 next 는 거절한다" "$(nx_draw "$nx_old${NL_}next${TAB_}soon")" "run-nx"
+check "OB11 거절한 그리기는 .seen 을 쓰지 않는다" "$([ -e "$OBD/sl/sess-nx.seen" ] && echo 있음 || echo 없음)" 없음
+hasnt "OB11 빈 next 는 거절한다" "$(nx_draw "$nx_old${NL_}next${TAB_}")" "run-nx"
+hasnt "OB11 두 번 나온 next 는 거절한다" "$(nx_draw "$nx_block${NL_}next${TAB_}9999999999")" "run-nx"
+hasnt "OB11 모르는 키는 거절한다" "$(nx_draw "$nx_block${NL_}later${TAB_}1")" "run-nx"
+nx_seen_dir() { mkdir -p "$OBD/sl/sess-nx.seen"; }
+has "OB11 .seen 을 쓸 수 없어도 그린다" "$(NX_PRE=nx_seen_dir nx_draw "$nx_block")" "run-nx"
+check "OB11 그때도 표준 오류가 비어 있다" "$(cat "$WORK/nx.err")" ""
+rm -rf "$OBD/sl"; rm -f "$OBD"/ensure.*; : > "$SLCMP_PY"
 
 # OB7. ONE START PER 30 SECONDS ON THE WHOLE MACHINE, however slow python3 is
 # to come up and however many sessions draw at once. The stub never writes
@@ -3703,7 +3874,7 @@ if [ -n "$ob_b5" ]; then
     chmod +x "$OBBIN/$c"
   done
   ob_in=$(fx_statusline_stdin sess-ob)
-  ob_f=$(printf '%s' "$ob_in" | CC_SL_FACTS_OUT=1 bash "$SL" 2>/dev/null)
+  ob_f=$(printf '%s' "$ob_in" | CC_FACTS_NEXT=1 CC_SL_FACTS_OUT=1 bash "$SL" 2>/dev/null)
   mkdir -p "$OBD/sl"; printf '%s\n' "$ob_f" > "$OBD/sl/sess-ob.facts"
   printf '%d\n' "$$" > "$OBD/observer.pid"; date -u +%s > "$OBD/heartbeat"
   ob_err="$WORK/ob-exec.err"
@@ -3711,7 +3882,8 @@ if [ -n "$ob_b5" ]; then
   has "OB5 bash 5 빠른 경로가 런을 그린다 ($ob_b5)" "$ob_out" "run-ob"
   check "OB5 bash 5 빠른 경로는 외부 명령을 하나도 부르지 않는다" "$(wc -l < "$OBLOG" | tr -d ' ')" 0
   check "OB5 bash 5 빠른 경로의 표준 오류가 비어 있다" "$(cat "$ob_err")" ""
-  rm -f "$OBD/sl/sess-ob.facts" "$OBD/observer.pid" "$OBD/heartbeat"
+  check "OB5 bash 5 빠른 경로가 프로세스 없이 .seen 을 쓴다" "$(cat "$OBD/sl/sess-ob.seen" 2>/dev/null)" 1
+  rm -f "$OBD/sl/sess-ob.facts" "$OBD/sl/sess-ob.seen" "$OBD/observer.pid" "$OBD/heartbeat"
 else
   printf 'SKIP: OB5 bash 5 가 없어 빠른 경로 0 프로세스 단언을 건너뛴다\n'
   skipped=$((skipped + 1))
