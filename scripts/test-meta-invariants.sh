@@ -1189,6 +1189,10 @@ for lit in \
   '- 코멘트 <스레드 id> — 「<위치>」 <문면>' \
   '`화면 <id>: 코멘트 <스레드 id> — <문면>`, one line each, before `## 첨부 결정`' \
   'any scope line reads `일부` or `못 읽음`** — do not call `halt-answer`.' \
+  '- **A current canvas** — the account the record'"'"'s migration notice gives the new canvas' \
+  '- **An earlier canvas, the URL of a 「옛 캔버스 <URL>」 line** — never the account above, which owns the new canvas.' \
+  'only when `visual-config.sh expect <설계 문서> --move` prints `대기 <계정> <이전 주소>` and the record'"'"'s migration notice has that URL' \
+  'leave out the account line and the login way, and ask the person to share the canvas from the account that owns it.' \
   '- `읽은 것만으로 고친다` — ' \
   '- `계정을 맞춘 뒤 다시 읽는다` — ' \
   '- `나중에 답한다` — ' \
