@@ -24706,9 +24706,12 @@ gate_pace_row_if_changed() {
 #
 # FRESHNESS IS THE ROW'S `관측` AGAINST THE CLOCK, NOT THE FILE'S AGE. A row the
 # run wrote ten minutes ago from a file nobody has refreshed since is as old as
-# that file, and the dispositions that wait on a red base fall back to today's
-# behaviour once it is older than `GATE_MASTER_STALE_SECONDS`. The schema is
-# compared by EQUALITY, as with the pace state: an unknown version is absence.
+# that file. Once it is older than `GATE_MASTER_STALE_SECONDS` it concludes
+# nothing — no match is made against it and no `수리 통과` merges on it — but
+# the events it lists are still waited on: a segment whose base branch had not
+# fixed an event, or whose HEAD lacks the fix, goes on waiting for the next
+# reading. The schema is compared by EQUALITY, as with the pace state: an
+# unknown version is absence.
 #
 # NO FILE, NO ROW. A run on a host where the master stage has never written
 # anything keeps exactly today's ledger — the first row appears when a file
@@ -40884,6 +40887,8 @@ gate_ci_next() {
   #   L6r settled, an answer opens a whole-run rerun of H that has
   #       not ended yet (`gate_ci_answer_rerun`) — one answer is
   #       one round, and a person's takes no budget               CI 재실행
+  #       — the answer is `재시도` to a merge refusal and the base
+  #         has a fix H lacks (`gate_ci_answer_rejoin`)           master 재합류
   #   L5l settled, top round's 처분 라벨 and a = 실패                CI 라벨 인정
   #   L5m settled, (segment, H) has no live 처분=라벨 row
   #       (`gate_ci_label_row_live`), one of V's
@@ -40892,10 +40897,11 @@ gate_ci_next() {
   #       u ≥ CI_RERUN_CAP (`gate_ci_ack_failure`)               CI 라벨 인정
   #   L6  settled, u < CI_RERUN_CAP                               CI 재실행
   #   L6b settled, a = 실패, top round's 처분 재실행                  CI 재실행
-  #   LM  a CI join target with a fresh reading of its base branch
-  #       that is red, lists an event not yet resolved, or lists
-  #       one resolved after the segment's base: the match rows
-  #       of `gate_ci_master_next`                                CI 대조,
+  #   LM  a CI join target with a reading of its base branch that
+  #       is red and fresh, or that — fresh or stale — lists an
+  #       event not yet resolved or one resolved after the
+  #       segment's base: the match rows of
+  #       `gate_ci_master_next`                                   CI 대조,
   #       — `초과` skips L7                     master 대기/재합류/수리 불가
   #   L7  settled, a = 수락, the round's request saw the base fail  CI 기존 실패
   #   L8  settled, a = 수락, (segment, H) has no fix row and
@@ -41011,7 +41017,13 @@ gate_ci_next() {
   [ "$vst" = "통과" ] && { printf '%s' "$nx"; return 0; }
   # Only a settled failure is left: the poller writes no other value.
   gate_ci_failure_accepted "$seg" "$h" "$v" && { printf '%s' "$nx"; return 0; }
-  [ -n "$(gate_ci_answer_rerun "$seg" "$h")" ] && { printf 'CI 재실행'; return 0; }
+  local aln
+  aln=$(gate_ci_answer_rerun "$seg" "$h") || true
+  if [ -n "$aln" ]; then
+    if gate_ci_answer_rejoin "$seg" "$h" "${g:-0}" "$aln"; then printf 'master 재합류'
+    else printf 'CI 재실행'; fi
+    return 0
+  fi
   [ "$ad" = "라벨" ] && [ "$a" = "실패" ] && { printf 'CI 라벨 인정'; return 0; }
   if ! gate_ci_label_row_live "$seg" "$h" && gate_ci_ack_failure "$seg" "$v" "${u:-0}"; then
     printf 'CI 라벨 인정'; return 0
@@ -41055,17 +41067,24 @@ gate_ci_match_row() {
 gate_ci_master_next() {
   # gate_ci_master_next <segment> <head sha> <round> <다음 of the table> — the
   # LM rows of `gate_ci_next`, read on a settled failure after the rerun rows.
-  # They stand only on a run the CI layer stands on whose target has a fresh `master 판독` row
-  # that is red, that lists an event with no resolving commit yet, or that
-  # lists an event resolved after the segment's base:
+  # They stand only on a run the CI layer stands on whose target's last
+  # `master 판독` row is a reading (not `(미상)`) that is red and fresh, or that
+  # — fresh or stale — lists an event with no resolving commit yet or one
+  # resolved after the segment's base:
   #   LM0  no match row for this head and round                  CI 대조
   #        — while the reading is unsettled                     master 대기
   #   LM1  결과 = 수리 통과, against the last reading               the table's
   #        — against an older reading                           CI 대조
   #        — while the reading is unsettled                     master 대기
-  #   LM2  결과 = 초과                     prints `초과`: L8/L9, never L7
+  #   LM2  결과 = 초과, against a reading with the same signature
+  #        fingerprint and event field as the last one, or
+  #        while this head's CI fix stands halted with no
+  #        answer                          prints `초과`: L8/L9, never L7
+  #        — against a reading that has moved                   CI 대조
+  #        — and while the moved reading is unsettled           master 대기
   #   LM3  결과 = 재합류 필요, or 부분집합/판정 불가 while the
-  #        reading is green                                     master 재합류
+  #        reading is green and fresh, or green and stale with
+  #        an event resolved after the segment's base           master 재합류
   #        — when this head's last 베이스 판정 reads 일치         nothing (L7)
   #   LM4  부분집합/판정 불가, 대표 = 예, and a waited event the
   #        reading says no repair run can be started for,
@@ -41074,10 +41093,11 @@ gate_ci_master_next() {
   #        signature fingerprint or event field has moved,
   #        while the reading is settled                         CI 대조
   #   LM6  부분집합/판정 불가 otherwise                            master 대기
-  # A reading is settled when it is red or green; `진행 중` and `판정 불가` are
-  # not. Nothing printed leaves the layer as it was. With no reading on the host
-  # nothing is printed, so a run without a master stage keeps L7: the failure
-  # that was on the base when the round was requested.
+  # A reading is settled when it is fresh (`gate_master_fresh`) and red or
+  # green; `진행 중`, `판정 불가` and a stale one are not. Nothing printed leaves
+  # the layer as it was. With no reading on the host nothing is printed, so a
+  # run without a master stage keeps L7: the failure that was on the base when
+  # the round was requested.
   #
   # A FLAKY FAILURE GETS ITS RERUN FIRST. The rows stand after L6 and L6b, so
   # only a failure that survived its rerun is compared with the base branch.
@@ -41087,25 +41107,32 @@ gate_ci_master_next() {
   # read again as red or green, and an event is resolved only by a complete
   # observation. The open events keep a waiting segment off L7's `CI 기존 실패`
   # and the merge refusal through that reading, which is the very change the
-  # relay wakes its shift on.
+  # relay wakes its shift on. AGE DOES NOT TAKE THEM DOWN EITHER: a host that
+  # stopped refreshing its reading has not fixed the event, and an event once
+  # resolved stays resolved, so a stale reading keeps the wait it holds. Red
+  # alone does not: a stale red with no such event names nothing to wait for.
   #
   # AN UNSETTLED READING IS NOT MATCHED. Its signature list need not hold every
-  # failure of its tip, so a `부분집합` or a `수리 통과` made against it could
-  # hide a new failure. While it lasts the rows read the last match row as it
-  # stands, a missing one or a pass included, and the match and the merge wait
-  # for a red or green reading.
-  local seg=$1 h=$2 g=$3 nx=$4 al mrow mst m res e settled=0
+  # failure of its tip, and a stale one need not be the base branch's any more,
+  # so a `부분집합` or a `수리 통과` made against it could hide a new failure.
+  # While it lasts the rows read the last match row as it stands, a missing one
+  # or a pass included, and the match and the merge wait for a fresh red or
+  # green reading.
+  local seg=$1 h=$2 g=$3 nx=$4 al mrow mst m res e later fresh=0 settled=0
   run_ci_layer || return 0
   al=$(gate_segment_target_alias "$seg")
   [ -n "$al" ] || return 0
-  gate_master_fresh "$al" || return 0
   mrow=$(gate_master_last_row "$al")
   mst=$(gate_row_field "$mrow" '상태')
-  if [ "$mst" != '빨강' ] && [ -z "$(gate_master_open_events "$al")" ] \
-     && [ -z "$(gate_master_resolved_after "$seg" "$al")" ]; then
-    return 0
+  case "$mst" in ''|'(미상)') return 0 ;; esac
+  if gate_master_fresh "$al"; then fresh=1; fi
+  later=$(gate_master_resolved_after "$seg" "$al") || true
+  if [ -z "$later" ] && [ -z "$(gate_master_open_events "$al")" ]; then
+    { [ "$fresh" = 1 ] && [ "$mst" = '빨강' ]; } || return 0
   fi
-  case "$mst" in 빨강|초록) settled=1 ;; esac
+  if [ "$fresh" = 1 ]; then
+    case "$mst" in 빨강|초록) settled=1 ;; esac
+  fi
   m=$(gate_ci_match_row "$seg" "$h" "$g")
   if [ -z "$m" ]; then
     if [ "$settled" = 1 ]; then printf 'CI 대조'; else printf 'master 대기'; fi
@@ -41120,7 +41147,17 @@ gate_ci_master_next() {
       elif gate_ci_repair_pass "$seg" "$h" "$g"; then printf '%s' "$nx"
       else printf 'CI 대조'; fi
       return 0 ;;
-    '초과') printf '초과'; return 0 ;;
+    # A FAILURE OF THE SEGMENT'S OWN IS ONE ONLY AGAINST ITS READING. Once the
+    # base branch moves past that reading — an event resolved, another
+    # signature red — what looked like the segment's may be what the base has
+    # fixed, and a CI fix sent then would fix it a second time, so the match is
+    # made again. A fix that halted and waits for a person's answer is left
+    # alone: the question is already out, and it is about this very head.
+    '초과')
+      if gate_ci_match_same_reading "$m" "$mrow"; then printf '초과'; return 0; fi
+      case "$(gate_ci_fix_attempt "$seg" "$h")" in '중단 '*) printf '초과'; return 0 ;; esac
+      if [ "$settled" = 1 ]; then printf 'CI 대조'; else printf 'master 대기'; fi
+      return 0 ;;
     # A REJOIN THE BASE CHECK FOUND NOTHING TO TAKE IN LEAVES THE LAYER. When
     # the last `베이스 판정` row that judged this very head reads `일치`, the
     # base branch's tip is already in it — a rewritten base history is the
@@ -41132,7 +41169,10 @@ gate_ci_master_next() {
     부분집합|'판정 불가') : ;;
     *) return 0 ;;
   esac
-  if [ "$mst" = '초록' ]; then
+  # A stale green sends a rejoin only for a fix this HEAD lacks: the rejoin
+  # takes in the remote's tip of now, so the fix is there however old the
+  # reading is, while green alone may no longer hold.
+  if [ "$mst" = '초록' ] && { [ "$fresh" = 1 ] || [ -n "$later" ]; }; then
     gate_base_head_matched "$seg" "$h" || printf 'master 재합류'
     return 0
   fi
@@ -41155,7 +41195,7 @@ gate_ci_master_next() {
   # event resolved while another keeps the base red moves the comparison set
   # the same way. The new match records the reading it was made against, so
   # a reading that stays put is matched once. An unsettled reading is not
-  # matched, so the wait holds until the reading is red or green again.
+  # matched, so the wait holds until the reading is fresh and red or green.
   if [ "$settled" = 1 ] && ! gate_ci_match_same_reading "$m" "$mrow"; then
     printf 'CI 대조'; return 0
   fi
@@ -61836,6 +61876,51 @@ EOF
   [ -z "$hit" ] || printf '%s' "$hit"
 }
 
+gate_ci_answer_rejoin() {
+  # gate_ci_answer_rejoin <segment> <head sha> <round> <answer line> — 0 when
+  # the answer `gate_ci_answer_rerun` found is better served by taking in the
+  # base branch than by a rerun: on a CI join target, a `재시도` to a shift
+  # record written at `자리=병합 거절`, where the events to check hold none still
+  # open and at least one whose fix the head lacks, and where the last
+  # `베이스 판정` row of the head does not read `일치`. 1 otherwise, so every
+  # other answer keeps its whole-run rerun.
+  #
+  # A RERUN RUNS THE SAME COMMIT ON THE SAME BASE. When the failure is the base
+  # branch's and the fix is only there, the rerun fails as the first run did and
+  # the person is asked the same question again.
+  #
+  # THE EVENTS TO CHECK are the ones the head's newest match row of the round
+  # waited on (`사건`), and every event of the last reading when there is no
+  # match row or it names none: a merge refusal comes without a match too. One
+  # of them still open would leave the same failure after the rejoin, so then
+  # the rerun stands. HOW OLD THE READING IS IS NOT ASKED: an event resolved
+  # stays resolved, and the rejoin takes in the remote's tip of now.
+  local seg=$1 h=$2 g=$3 ln=$4 row cone al open later want e hit=''
+  case "$ln" in ''|*[!0-9]*) return 1 ;; esac
+  gate_ci_join_target "$seg" || return 1
+  row=$(sed -n "${ln}p" "$LEDGER" 2>/dev/null || true)
+  case "$row" in '- `중단 답` '*) ;; *) return 1 ;; esac
+  [ "$(gate_row_field "$row" '선택지')" = '재시도' ] || return 1
+  cone=$(gate_shift_halt_row_of "$(gate_row_field "$row" '중단 기록')")
+  [ -n "$cone" ] && [ "$(gate_row_field "${cone#*:}" '자리')" = '병합 거절' ] || return 1
+  al=$(gate_segment_target_alias "$seg")
+  # A missing row and a `(미상)` one list no event, so both sets are empty.
+  later=$(gate_master_resolved_after "$seg" "$al")
+  [ -n "$later" ] || return 1
+  open=$(gate_master_open_events "$al")
+  want=$(gate_row_field "$(gate_ci_match_row "$seg" "$h" "$g")" '사건')
+  case "$want" in
+    ''|-) [ -z "$open" ] || return 1 ;;
+    *)
+      for e in ${want//,/ }; do
+        ! grep -qxF -- "$e" <<<"$open" || return 1
+        ! grep -qxF -- "$e" <<<"$later" || hit=1
+      done
+      [ -n "$hit" ] || return 1 ;;
+  esac
+  ! gate_base_head_matched "$seg" "$h"
+}
+
 gate_shift_reach_park_above() {
   # gate_shift_reach_park_above <segment> <ledger line> — `<line> <도달 판정>` of
   # the segment's last shift reach park row (`blocked`, `사유=도달 park`,
@@ -62268,9 +62353,10 @@ gate_ci_match_gh() {
 }
 
 gate_master_resolved_after() {
-  # gate_master_resolved_after <segment> <alias> — the ids of the events in the
-  # target's last reading that were resolved after the segment's base, one per
-  # line, an id per resolving commit the segment's HEAD does not contain.
+  # gate_master_resolved_after <segment> <alias> [<master 판독 row>] — the ids of
+  # the events in the target's last reading, or in the row given, that were
+  # resolved after the segment's base, one per line, an id per resolving commit
+  # the segment's HEAD does not contain.
   #
   # THE BASE IS WHAT THE HEAD CONTAINS, not a row. A `베이스 판정` row moves
   # when base-check runs, before the rejoin merge lands, so reading the base off
@@ -62287,7 +62373,7 @@ gate_master_resolved_after() {
   # ancestor of HEAD counts as joined. The gate still does not fetch; the
   # rejoin's base-check reads the remote, and the router fetches before it.
   local seg=$1 al=$2 row ev wt head e id res full
-  row=$(gate_master_last_row "$al")
+  if [ $# -ge 3 ]; then row=$3; else row=$(gate_master_last_row "$al"); fi
   ev=$(gate_row_field "$row" '사건')
   [ -n "$ev" ] && [ "$ev" != "-" ] || return 0
   wt=$(gate_segment_worktree "$seg")
@@ -62302,12 +62388,14 @@ gate_master_resolved_after() {
 }
 
 gate_master_open_events() {
-  # gate_master_open_events <alias> — the ids of the events in the target's
-  # last reading that carry no resolving commit, one per line. An event is
-  # resolved only by a complete observation, so a reading that is `진행 중` or
-  # `판정 불가` still lists every event the base branch had not fixed.
-  local ev
-  ev=$(gate_row_field "$(gate_master_last_row "$1")" '사건')
+  # gate_master_open_events <alias> [<master 판독 row>] — the ids of the events
+  # in the target's last reading, or in the row given, that carry no resolving
+  # commit, one per line. An event is resolved only by a complete observation,
+  # so a reading that is `진행 중` or `판정 불가` still lists every event the base
+  # branch had not fixed.
+  local ev row
+  if [ $# -ge 2 ]; then row=$2; else row=$(gate_master_last_row "$1"); fi
+  ev=$(gate_row_field "$row" '사건')
   [ -n "$ev" ] && [ "$ev" != "-" ] || return 0
   printf '%s' "$ev" | tr ',' '\n' | awk -F':' 'NF && $3 == "-" { print $1 }'
 }
@@ -85908,16 +85996,36 @@ gate_relay_confirm_due() {
 }
 
 gate_relay_master_wake() {
-  # gate_relay_master_wake <segments> — 0 when the base branch of any of the
-  # segments has a reading that differs from the ledger's last `master 판독`
-  # row in its state, signature fingerprint or events, or a reading that is
-  # absent or older than GATE_MASTER_STALE_SECONDS: the disposition then reads
-  # differently, back to L7 when the reading is gone. A reading only observed
-  # again is not a wake — the master stage observes every few minutes.
+  # gate_relay_master_wake <segments> — 0 when, for any of the segments, the
+  # base branch's reading may read a different `다음` from the one the last
+  # shift handed off on. Per segment the first line that holds decides:
+  #   the reading is absent or unreadable                      wake (L7)
+  #   its state, signature fingerprint or events differ from
+  #     the reference row's, stale or not                      wake
+  #   the same and fresh — the reference row was already
+  #     stale when the boundary row was written                wake
+  #   the same and fresh otherwise                             sleep
+  #   the same and stale — the reference row lists an event
+  #     still open or one resolved after the segment's base    sleep
+  #   the same and stale otherwise                             wake (L7)
+  # A reading only observed again is not a wake — the master stage observes
+  # every few minutes. Nor is one that only grew old under an event the segment
+  # waits on: its `다음` is still `master 대기`, and a shift woken for it would
+  # hand off at once and be woken again.
+  #
+  # THE REFERENCE ROW IS WHAT THE LAST SHIFT SAW, not the ledger's last row: the
+  # target's last `master 판독` row above the later of the last `handoff` and the
+  # last `교대 기동` row, the boundary. Both write the reading first, and a live
+  # stage's gate call writes the row too, so a reading that moved after the
+  # handoff may stand on the ledger with no shift having read it. With no
+  # boundary row it is the last row. A shift that handed off on a stale reading
+  # waits for a fresh one even with the same content: a match may stand on it
+  # then. The launch writes the fresh row, so the next handoff does not wake on
+  # the same change.
   #
   # The ledger is read from the file, not the row memo, as the relay's other
   # readers do: other processes append while it polls.
-  local segs=$1 s al slug br st rd last ep now
+  local segs=$1 s al slug br st rd out last bound ep lep at now
   now=$(date -u +%s)
   for s in $(printf '%s' "$segs" | tr ',' ' '); do
     al=$(gate_segment_target_alias "$s")
@@ -85925,17 +86033,30 @@ gate_relay_master_wake() {
     slug=$(target_field "$al" '원격 슬러그' 2>/dev/null || true)
     br=$(base_branch "$al" 2>/dev/null || true)
     { [ -n "$slug" ] && [ -n "$br" ]; } || continue
-    last=$( { LC_ALL=C grep -E '^- `master 판독` ' "$LEDGER" 2>/dev/null || true; } \
-            | { grep -F "| 대상=$al |" || true; } | tail -1)
+    # Two lines, the reference row and the boundary row, either of them empty.
+    out=$(LC_ALL=C awk -v tgt="| 대상=$al |" '
+      /^- `master 판독` / { if (index($0, tgt)) cur = $0; next }
+      /^- `handoff` / || /^- `교대 기동` / { ref = cur; bound = $0 }
+      END { if (bound == "") ref = cur; print ref; print bound }
+    ' "$LEDGER" 2>/dev/null || true)
+    last=${out%%$'\n'*}; bound=''
+    case "$out" in *$'\n'*) bound=${out#*$'\n'} ;; esac
     st=$(gate_master_state "$slug" "$br")
     rd=""
     [ -z "$st" ] || rd=$(gate_master_reading "$st") || rd=""
     [ -n "$rd" ] || return 0
-    ep=$(cc_iso_to_epoch "$(printf '%s\n' "$rd" | awk -F'\t' '$1 == "관측" { print $2 }')")
-    [ -n "$ep" ] && [ $((now - ep)) -le "$GATE_MASTER_STALE_SECONDS" ] || return 0
     [ "$(gate_row_field "$last" '상태')" = "$(printf '%s\n' "$rd" | awk -F'\t' '$1 == "상태" { print $2 }')" ] || return 0
     [ "$(gate_row_field "$last" '서명 지문')" = "$(printf '%s\n' "$rd" | awk -F'\t' '$1 == "서명 지문" { print $2 }')" ] || return 0
     [ "$(gate_row_field "$last" '사건')" = "$(printf '%s\n' "$rd" | awk -F'\t' '$1 == "사건" { print $2 }')" ] || return 0
+    ep=$(cc_iso_to_epoch "$(printf '%s\n' "$rd" | awk -F'\t' '$1 == "관측" { print $2 }')")
+    if [ -n "$ep" ] && [ $((now - ep)) -le "$GATE_MASTER_STALE_SECONDS" ]; then
+      lep=$(cc_iso_to_epoch "$(gate_row_field "$last" '관측')")
+      at=$(cc_iso_to_epoch "$(gate_row_field "$bound" '기록 시각')")
+      if [ -n "$lep" ] && [ -n "$at" ] && [ $((at - lep)) -gt "$GATE_MASTER_STALE_SECONDS" ]; then return 0; fi
+    elif [ -z "$(gate_master_open_events "$al" "$last")" ] \
+         && [ -z "$(gate_master_resolved_after "$s" "$al" "$last")" ]; then
+      return 0
+    fi
   done
   return 1
 }
@@ -86332,8 +86453,10 @@ gate_relay_wait() {
   #
   # THE BASE BRANCH IS THE FIFTH. The `master 대기` segments of the reference
   # row hold the set open, and the relay wakes when `gate_relay_master_wake`
-  # says their base branch's reading moved or went stale. The watcher's keys
-  # do not carry this member: the relay reads the reading files itself.
+  # says their base branch's reading may now read another `다음`: it moved, it
+  # is gone, or it is fresh again after a handoff on a stale one. A reading
+  # that only grew old under an event they wait on does not wake. The watcher's
+  # keys do not carry this member: the relay reads the reading files itself.
   #
   # A FAILOVER WAIT IS THE SIXTH. A `계정 이전` row with `결과=대기` after the
   # latest `handoff` holds the set open until its resume time, so a judgment
@@ -86474,7 +86597,7 @@ gate_relay_wait() {
     fi
     if [ -n "$mw" ] && gate_relay_master_wake "$mw"; then
       gate_wake_close
-      log "교대 대기 끝 — master 판독이 바뀌었거나 낡았다"
+      log "교대 대기 끝 — master 판독이 바뀌어 처분이 달라질 수 있다"
       return 0
     fi
     if [ -n "$rw" ] && gate_relay_recheck_wake "$rw" "$now"; then
