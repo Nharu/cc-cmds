@@ -1,4 +1,4 @@
-stop	pause-cycles	2 arg 1 limit 180
+stop	pause-cycles	2 arg 3 limit 180
 stop	no-file	fleet/not-read
 argv	main	@ROOT@/fleet/check.sh
 argv	main	@ORCH@/fleet.sh

@@ -28,10 +28,16 @@
 # exit by itself, so the helper keeps its own time limit and kills the browser
 # and everything still holding the throwaway profile.
 #
-# Chrome lays a page out at 500 pixels or wider whatever the window size, so
-# all three subcommands capture a width under 500 through a temporary page that
-# holds one iframe of the requested size. A site that refuses to be framed comes
-# out blank there.
+# Chrome lays a window narrower than 500 pixels out at 500 and only crops the
+# image, so all three subcommands capture a --size width below 500 through a
+# temporary page whose one iframe has the requested width and height: the screen
+# is laid out, and its media queries answer, at the width that was asked for. A
+# site that refuses to be framed comes out blank there. From 500 up the screen
+# is opened directly. The temporary page first gets a viewport shorter than the
+# window and grows to the requested height only for the screenshot, which may be
+# taken before the newly exposed bottom of the iframe is painted and leaves it
+# white; `will-change: transform` makes Chrome paint the iframe well past the
+# viewport beforehand.
 #
 # --out must be an existing directory outside every git tree: the screenshots
 # are evidence for one comparison, never a file of the repository.
@@ -53,6 +59,8 @@
 set -euo pipefail
 
 readonly MAC_CHROME='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+# The narrowest window Chrome lays out at its own width.
+readonly MIN_WINDOW_WIDTH=500
 
 usage() {
   echo "사용법: visual-capture.sh ref <화면.html> --out <디렉터리> [--size WxH] [--timeout 초] | app --root <디렉터리> --out <디렉터리> [--size WxH] [--timeout 초] | url <http(s) 주소> --out <디렉터리> [--size WxH] [--timeout 초]" >&2
@@ -192,14 +200,15 @@ url_path() {
 set_page() {
   local url=$1 width=${2%%,*} height=${2##*,} src
   PAGE=$url
-  [ "$width" -lt 500 ] || return 0
+  # The digit count comes first: a number too long for the shell is not narrow.
+  [ "${#width}" -lt 4 ] && [ "$width" -lt "$MIN_WINDOW_WIDTH" ] || return 0
   FRAME_DIR=$(mktemp -d "${TMPDIR:-/tmp}/visual-capture-frame.XXXXXX")
   FRAME_DIR=$(cd "$FRAME_DIR" && pwd -P)
   src=$(printf '%s' "$url" | sed -e 's/&/\&amp;/g' -e 's/"/\&quot;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')
   {
     echo '<!doctype html>'
     echo '<meta charset="utf-8">'
-    echo '<style>html, body { margin: 0; overflow: hidden; } iframe { display: block; border: 0; }</style>'
+    echo '<style>html, body { margin: 0; overflow: hidden; } iframe { display: block; border: 0; will-change: transform; }</style>'
     printf '<iframe src="%s" width="%s" height="%s"></iframe>\n' "$src" "$width" "$height"
   } > "$FRAME_DIR/frame.html"
   PAGE="file://$(url_path "$FRAME_DIR/frame.html")"

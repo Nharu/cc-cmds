@@ -46,6 +46,15 @@
 #                found; an undefined `var(--y, #fff)` draws token-undefined
 #                and token-color together
 #              8 the third header line in both forms
+#   scan fonts  a screen and design system without fonts give a fixed output
+#              byte for byte; the font block against the fingerprint line —
+#              equal, absent, different, unexpected, two blocks — with the line
+#              of each font-block finding; a finding inside a differing block
+#              prints no base64; the chosen serif and mono families pass their
+#              bans and every other name, a generic name alone and a mixed line
+#              do not; the font header line; without --tokens nothing of this
+#              runs; an unparsable screen is named by its own path and a broken
+#              fonts.json is exit 2
 #   scan leak  a `/*` inside a script or CSS string, a template string whose
 #              `${…}` holds another template, a script regex literal or
 #              a `//` comment glued to the token before it, a `</script>`
@@ -131,7 +140,24 @@
 #              `<x-dcfoo>` and a missing screen file are not; an unparsable
 #              screen and --form with --owner are 2; the field leaves the
 #              flagless and --owner outputs as they were
-#   scan assets  an expanded asset region equal to its asset file's render
+#   direction  each record state prints its fixed lines and exits 0; a wrong
+#              header, owner, state or candidate id, an empty axis, two equal
+#              구성 values, two candidates apart in fewer than two axes (색
+#              성격 left out for an existing design system) and a selection
+#              line or file that does not stand are 형식 오류; only standing
+#              files of the current round are listed, a candidate taken from
+#              the canvas in place of its base; --input compares the eight
+#              requirement lines with the 의도한 표현 and 레퍼런스 blocks, or
+#              the whole answer file, and the design system apart (신규 counts
+#              as 기존 when the design system is this document's), and does
+#              not compare an interview record with an attended selection; the
+#              run lines read the latest or carried record and count without
+#              the records named by 입력 없음 or 후보 생성 실패 and with the
+#              selections named by 고치기로 셈; --chosen prints the chosen
+#              files only (1 without one); usage errors are 2; the other
+#              subcommands print the same beside the candidates and with a
+#              `**방향**` line in the sidecar
+#   scan assets an expanded asset region equal to its asset file's render
 #              drops the token-color inside it and keeps external-ref and the
 #              findings outside it; a region with other bytes, a start line
 #              whose sha256 no asset file of the screen's slug has, a start
@@ -172,7 +198,8 @@
 #   grammar   the sidecar and ban-lift grammar examples of
 #              plugins/cc-cmds/skills/visual/references/ read as the helpers
 #              expect, the sidecar example carries an asset block and a stop
-#              block stopped reads; the references must exist
+#              block stopped reads, and the candidate record example is no
+#              형식 오류 to direction; the references must exist
 #
 # The fixtures store `label|content` lines: the content becomes the screen
 # file and the label is the expectation for that same line number. A `-` label
@@ -533,6 +560,124 @@ grep -qE '^token-color [^ ]*:3 ' "$T/tk-js.out" && pass "tokens 7: 같은 줄의
 grep -qxF "# 토큰 블록: $TOK 와 대조" "$T/tk-one.out" && pass "tokens 8: --tokens 가 있으면 대조한 토큰 파일을 머리에 적는다" || fail "tokens 8: 머리 셋째 줄 = $(sed -n 3p "$T/tk-one.out")"
 grep -qxF '# 토큰 블록: 대조 안 함 (--tokens 없음)' "$T/tk-none.out" && pass "tokens 8: --tokens 가 없으면 대조 안 함을 머리에 적는다" || fail "tokens 8: 머리 셋째 줄 = $(sed -n 3p "$T/tk-none.out")"
 [ "$(sed -n 3p "$T/tk-none.out")" = '# 토큰 블록: 대조 안 함 (--tokens 없음)' ] && pass "tokens 8: 토큰 블록 줄은 머리 셋째 줄이다" || fail "tokens 8: 셋째 줄이 토큰 블록 줄이 아니다"
+
+# --- scan fonts ---------------------------------------------------------------
+FONTS="$repo_root/plugins/cc-cmds/orchestrator/visual-fonts.py"
+grep '^serif-display ' "$SEED" > "$T/serif.bans"
+# A screen and a design system without fonts: the whole output, byte for byte.
+printf '%s\n' ':root { --font-title: "Gowun Batang", serif; --color-ink: #123456; }' > "$T/fb.css"
+printf '%s\n' '<!doctype html>' '<html><head>' '<style data-cc-tokens>' "$(cat "$T/fb.css")" '</style>' '<style>' \
+  '.a { font-family: Georgia, serif; }' '.b { font: 700 16px/1.4 "Gowun Batang", serif; color: #654321; }' \
+  '.c { color: var(--nope); }' '</style>' '</head><body><p style="font-family: serif">가</p></body></html>' > "$T/fb.html"
+rc=$(run_scan "$T/fb.out" "$T/fb.html" --bans "$T/serif.bans" --tokens "$T/fb.css")
+cat > "$T/fb.want" <<EOF
+# 검사 밖: 계산된 색(스크립트가 실행 중에 값을 이어 만드는 색)은 이 검사가 보지 못한다
+# 금지 해제: 없음
+# 토큰 블록: $T/fb.css 와 대조
+serif-display $T/fb.html:7 .a { font-family: Georgia, serif; }
+serif-display $T/fb.html:8 .b { font: 700 16px/1.4 "Gowun Batang", serif; color: #654321; }
+token-color $T/fb.html:8 .b { font: 700 16px/1.4 "Gowun Batang", serif; color: #654321; }
+token-undefined $T/fb.html:9 .c { color: var(--nope); }
+serif-display $T/fb.html:11 </head><body><p style="font-family: serif">가</p></body></html>
+EOF
+[ "$rc" = 1 ] && cmp -s "$T/fb.out" "$T/fb.want" && pass "fonts: 글꼴이 없는 화면의 출력은 정해 둔 바이트 그대로다" \
+  || fail "fonts: 글꼴 없는 화면 = ${rc} $(diff "$T/fb.want" "$T/fb.out" | sed -n '1,5p')"
+
+# A design system that carries one font file and chose a serif and a mono family.
+mkdir -p "$T/fs/fonts"
+printf 'wOF2QUJDREVG' > "$T/fs/fonts/gb.woff2"
+fsha=$(shasum -a 256 "$T/fs/fonts/gb.woff2" | awk '{print $1}')
+fchoice() { printf '{"family":"%s","kind":"%s","weight":"%s","style":"normal","source":"google"}' "$1" "$2" "$3"; }
+printf '{"version":1,"choices":[%s,%s,%s,%s],"fonts":[{"family":"Gowun Batang","weight":"400","style":"normal","file":"fonts/gb.woff2","sha256":"%s","source":"google","license":"OFL"}],"missing":[]}\n' \
+  "$(fchoice 'Gowun Batang' 세리프 400)" "$(fchoice 'Gowun Batang' 세리프 700)" "$(fchoice 'JetBrains Mono' 고정폭 400)" "$(fchoice Pretendard 산세리프 400)" "$fsha" > "$T/fs/fonts.json"
+python3 "$FONTS" css "$T/fs" > "$T/fs.body"
+FTOK="$T/fs/tokens.css"
+{ cat "$T/fb.css"; echo "/* cc-fonts sha256=$(shasum -a 256 "$T/fs.body" | awk '{print $1}') */"; } > "$FTOK"
+mkdir -p "$T/fn"; cat "$T/fb.css" > "$T/fn/tokens.css"; echo '/* 글꼴 없음 */' >> "$T/fn/tokens.css"
+printf '%s\n' '@font-face{font-family:Georgia;src:url(data:font/woff2;base64,QUJDREVGR0hJ) format("woff2")}' > "$T/fs.other"
+b64=$(base64 < "$T/fs/fonts/gb.woff2" | tr -d '\n')
+grep -qF "$b64" "$T/fs.body" && pass "fonts: 픽스처의 글꼴 블록은 base64 를 담는다" || fail "fonts: 픽스처 블록에 base64 가 없다"
+# font_screen <out> <tokens file> <font block bodies, comma-separated, or -> <line>...
+# The token block is lines 3-6, the first font block lines 7-9, and the lines
+# given start on line 10 (line 7 with no font block).
+font_screen() {
+  local out=$1 tok=$2 bodies=$3 b
+  shift 3
+  {
+    printf '%s\n' '<!doctype html>' '<html><head>' '<style data-cc-tokens>'
+    cat "$tok"
+    echo '</style>'
+    if [ "$bodies" != - ]; then
+      for b in $(printf '%s' "$bodies" | tr ',' ' '); do echo '<style data-cc-fonts>'; cat "$b"; echo '</style>'; done
+    fi
+    [ $# -eq 0 ] || printf '%s\n' "$@"
+    echo '</head><body><p>가</p></body></html>'
+  } > "$out"
+}
+# font_case <name> <tokens file> <bodies> <want rc> <want font-block lines>
+font_case() {
+  font_screen "$T/fc.html" "$2" "$3"
+  rc=$(run_scan "$T/fc.out" "$T/fc.html" --tokens "$2")
+  local got; got=$(line_set font-block "$T/fc.out")
+  [ "$rc:$got:$(rows_of font-block "$T/fc.out")" = "$4:$5:$([ -z "$5" ] && echo 0 || echo 1)" ] && pass "fonts: $1" \
+    || fail "fonts: $1 = ${rc}:${got} (기대 $4:$5) $(grep -vE '^# ' "$T/fc.out" | head -n 3; cat "$T/fc.out.err")"
+}
+font_case "지문과 같은 블록은 발견이 없다" "$FTOK" "$T/fs.body" 0 ""
+if grep -qF 'data:font' "$T/fc.out"; then fail "fonts: 같은 블록의 본문이 출력에 있다"; else pass "fonts: 같은 블록의 본문은 출력에 없다"; fi
+font_case "지문이 있는데 블록이 없으면 1행" "$FTOK" - 1 1
+font_case "지문과 다른 블록은 여는 줄" "$FTOK" "$T/fs.other" 1 7
+font_case "지문이 없는데 블록이 있으면 여는 줄" "$T/fn/tokens.css" "$T/fs.body" 1 7
+font_case "지문도 블록도 없으면 발견이 없다" "$T/fn/tokens.css" - 0 ""
+font_case "블록 둘은 둘째 여는 줄" "$FTOK" "$T/fs.body,$T/fs.body" 1 10
+font_case "지문이 없어도 블록 둘은 둘째 여는 줄" "$T/fn/tokens.css" "$T/fs.body,$T/fs.body" 1 10
+font_screen "$T/fc.html" "$FTOK" "$T/fs.body"
+rc=$(run_scan "$T/fc.out" "$T/fc.html")
+[ "$(rows_of font-block "$T/fc.out")" = 0 ] && ! grep -qE '^# 글꼴:' "$T/fc.out" && pass "fonts: --tokens 없는 scan 은 font-block 도 글꼴 머리도 내지 않는다" || fail "fonts: --tokens 없는 scan = $(cat "$T/fc.out")"
+# A finding inside a differing block names the declaration without the bytes.
+font_screen "$T/fc.html" "$FTOK" "$T/fs.other"
+rc=$(run_scan "$T/fc.out" "$T/fc.html" --bans "$T/serif.bans" --tokens "$FTOK")
+[ "$(line_set serif-display "$T/fc.out")" = 8 ] && ! grep -qF 'QUJDREVG' "$T/fc.out" && pass "fonts: 다른 블록의 선언은 계속 지적하고 출력에 base64 가 없다" \
+  || fail "fonts: 다른 블록의 지적 = $(grep -vE '^# ' "$T/fc.out")"
+
+# The two bans let the chosen families through and nothing else.
+printf '%s\n' 'mono-label | 마크업 | 고정폭 라벨 | font(-family)?[[:space:]]*:[^;}]*(Menlo|Courier|monospace)' > "$T/mono.bans"
+cat "$T/serif.bans" "$T/mono.bans" > "$T/both.bans"
+font_screen "$T/fk.html" "$FTOK" "$T/fs.body" '<style>' \
+  '.a { font-family: "Gowun Batang", serif; }' \
+  '.b { font-family: serif; }' \
+  '.c { font-family: "Gowun Batang", Georgia, serif; }' \
+  '.d { font-family: "Gowun Batang", serif; } .e { font-family: serif; }' \
+  '.f { font: 700 16px/1.4 "gowun batang", serif; }' \
+  '.g { font-family: "Gowun Batang Pro", serif; }' \
+  '.h { font-family: "Gowun Batang", serif !important; }' \
+  '.i { font-family: "JetBrains Mono", monospace; }' \
+  '.j { font-family: monospace; }' \
+  '.k { font-family: "JetBrains Mono", Menlo, monospace; }' \
+  '.l { font-family: "JetBrains Mono", serif; }' '</style>' \
+  "<p style=\"font-family: 'Gowun Batang', serif\">가</p>" \
+  "<p style=\"font-family: 'Gowun Batang', serif\">가</p><p style=\"font-family: serif\">나</p>"
+rc=$(run_scan "$T/fk.out" "$T/fk.html" --bans "$T/both.bans" --tokens "$FTOK")
+got=$(line_set serif-display "$T/fk.out")
+[ "$got" = "12 13 14 16 21 24" ] && pass "fonts: 고른 세리프만 통과한다 (다른 이름·총칭만·섞인 선언·접두가 같은 이름은 지적)" || fail "fonts: serif-display 줄 = ${got} (기대 12 13 14 16 21 24)"
+got=$(line_set mono-label "$T/fk.out")
+[ "$got" = "19 20" ] && pass "fonts: 고른 고정폭만 통과한다" || fail "fonts: mono-label 줄 = ${got} (기대 19 20)"
+[ "$(grep -E '^# ' "$T/fk.out" | tail -n 1)" = '# 글꼴: Gowun Batang(세리프), JetBrains Mono(고정폭), Pretendard(산세리프)' ] \
+  && [ "$(sed -n 3p "$T/fk.out")" = "# 토큰 블록: $FTOK 와 대조" ] \
+  && pass "fonts: 고른 글꼴을 머리의 끝에 한 번씩 적는다" || fail "fonts: 머리 = $(grep -E '^# ' "$T/fk.out")"
+rc=$(run_scan "$T/fk.bare" "$T/fk.html" --bans "$T/both.bans")
+got="$(line_set serif-display "$T/fk.bare")/$(line_set mono-label "$T/fk.bare")"
+[ "$got" = "11 12 13 14 15 16 17 21 23 24/18 19 20" ] && ! grep -qE '^# 글꼴:' "$T/fk.bare" && pass "fonts: --tokens 없는 scan 은 고른 글꼴도 지적한다" \
+  || fail "fonts: --tokens 없는 scan 줄 = ${got}"
+
+# A screen that cannot be parsed is named by its own path; a broken record stops.
+font_screen "$T/fp.html" "$FTOK" "$T/fs.body" '<style>' '.a { color: var(--color-ink); }'
+rc=$(run_scan "$T/fp.out" "$T/fp.html" --tokens "$FTOK")
+[ "$rc" = 2 ] && grep -qF "$T/fp.html" "$T/fp.out.err" && pass "fonts: 읽지 못한 화면은 제 경로로 알린다" || fail "fonts: 읽지 못한 화면 = ${rc} $(cat "$T/fp.out.err")"
+mkdir -p "$T/fx"; cp "$FTOK" "$T/fx/tokens.css"; echo '{broken' > "$T/fx/fonts.json"
+rc=$(run_scan "$T/fx.out" "$T/fk.html" --tokens "$T/fx/tokens.css")
+[ "$rc" = 2 ] && grep -qF '고른 글꼴을 읽을 수 없다' "$T/fx.out.err" && pass "fonts: 깨진 fonts.json 은 종료 2 와 사유" || fail "fonts: 깨진 fonts.json = ${rc} $(cat "$T/fx.out.err")"
+rc=0; got=$(bash "$CHECK" size "$T/fk.html" 2>&1) || rc=$?
+[ "$rc" = 0 ] && pass "fonts: 글꼴 블록이 있는 화면의 size 는 종료 0" || fail "fonts: size = ${rc} ${got}"
 
 # --- scan leak ----------------------------------------------------------------
 materialize "$fixtures/leak.txt" "$T/leak.html" "$T/leak.labels"
@@ -1258,6 +1403,18 @@ rc=$(ar_out "$T/ar.o5d" "$T/ar.html" --bans "$T/ar.L0" --record "$T/ar.dc.rec" -
   && pass "approval-rescan: --form DC 를 scan 에 넘기고 기록과 같아도 dc-skeleton 발견은 다시 묻기" || fail "approval-rescan --form DC = ${rc} $(cat "$T/ar.o5d" "$T/ar.o5d.err")"
 sed -n '4,$p' "$T/ar.o5d" | cmp -s - "$T/ar.dc.base" \
   && pass "approval-rescan: --form DC 의 4줄부터가 같은 인자의 scan 출력과 바이트가 같다" || fail "approval-rescan --form DC 4줄부터가 scan --form DC 출력과 다르다"
+font_screen "$T/ar.font.html" "$FTOK" -
+rc=$(run_scan "$T/ar.font.base" "$T/ar.font.html" --bans "$T/ar.L0" --tokens "$FTOK")
+ar_record "$(shasum -a 256 "$T/ar.font.base" | awk '{print $1}')" "$T/ar.font.rec"
+rc=$(ar_out "$T/ar.o5f" "$T/ar.font.html" --bans "$T/ar.L0" --record "$T/ar.font.rec" --tokens "$FTOK")
+[ "$rc" = 1 ] && [ "$(sed -n 1p "$T/ar.o5f")" = "다시 묻기 — 승인이 받지 않는 발견 font-block" ] \
+  && pass "approval-rescan: 기록과 같아도 font-block 발견은 다시 묻기" || fail "approval-rescan font-block = ${rc} $(cat "$T/ar.o5f" "$T/ar.o5f.err")"
+font_screen "$T/ar.font.html" "$T/fn/tokens.css" -
+rc=$(run_scan "$T/ar.font.base" "$T/ar.font.html" --bans "$T/ar.L0" --tokens "$T/fn/tokens.css")
+ar_record "$(shasum -a 256 "$T/ar.font.base" | awk '{print $1}')" "$T/ar.font.rec"
+rc=$(ar_out "$T/ar.o5n" "$T/ar.font.html" --bans "$T/ar.L0" --record "$T/ar.font.rec" --tokens "$T/fn/tokens.css")
+[ "$rc" = 0 ] && [ "$(sed -n 1p "$T/ar.o5n")" = "승인 가능 — 기계 검사 결과가 기록과 같다" ] \
+  && pass "approval-rescan: 글꼴이 없는 화면은 --tokens 로도 승인 가능" || fail "approval-rescan 글꼴 없음 = ${rc} $(cat "$T/ar.o5n" "$T/ar.o5n.err")"
 printf '%s\n' 'bad line without separators' > "$T/ar.bad"
 got=$(ar "$T/ar.html" --bans "$T/ar.bad" --record "$T/ar.rec")
 rc=$(ar_out "$T/ar.o6" "$T/ar.html" --bans "$T/ar.bad" --record "$T/ar.rec")
@@ -2360,6 +2517,425 @@ rc=0; bash "$CHECK" run-state "$RDOC" --run-dir "$RS_DIR" > /dev/null 2>&1 || rc
 [ "$rc" = 2 ] && pass "run-state: 인자가 모자라면 2" || fail "run-state 인자 = ${rc}"
 write_system
 
+# --- direction -----------------------------------------------------------------
+# The candidate record of the direction phase, in the same repository as the
+# cases above. `DV_*` shape the record `write_dir` writes; `dir_reset` puts
+# them back to a clean three-candidate round.
+DV="$RR/docs/visual-direction"; mkdir -p "$DV"
+DVR="$DV/docs-reuse.md"
+DV_ID=20261105-cccccccc
+dv_files() { # <id> [notok] — the candidate's files
+  printf '<!doctype html><p>%s</p>\n' "$1" > "$DV/docs-reuse.$1.html"
+  [ -z "${2:-}" ] || return 0
+  printf ':root { --k: "%s"; }\n' "$1" > "$DV/docs-reuse.$1.tokens.css"
+  printf '# %s\n' "$1" > "$DV/docs-reuse.$1.tokens.md"
+}
+dv_sha() { if [ -f "$DV/docs-reuse.$1" ]; then sha_of "$DV/docs-reuse.$1"; else echo "$2"; fi; }
+dv_block() { # <id> <구성> <밀도> <위계> <색 성격> [바탕]
+  echo
+  echo "### 후보 $1"
+  echo "**한 줄 설명**: 후보 $1"
+  echo "**구성**: $2"
+  echo "**밀도**: $3"
+  echo "**위계**: $4"
+  echo "**색 성격**: $5"
+  echo "**바탕**: ${6:-없음}"
+  echo "**화면 sha256**: $(dv_sha "$1.html" '(없음)')"
+  echo "**tokens.css sha256**: $(dv_sha "$1.tokens.css" 없음)"
+  echo "**tokens.md sha256**: $(dv_sha "$1.tokens.md" 없음)"
+  echo "**남은 발견**: 없음"
+}
+dv_select() { # <id> [answer] [run]
+  echo "**선택**: 후보 $1 — 화면 sha256 $(dv_sha "$1.html" 없음) — tokens.css sha256 $(dv_sha "$1.tokens.css" 없음) — 사람 답 ${2:-S2P#1.md} — 런 ${3:-$DV_ID} — 2026-11-05T01:02:03Z"
+}
+dir_reset() {
+  rm -f "$DV"/*
+  DV_KIND=cc-visual-direction; DV_OWNER=docs/reuse.md; DV_STATE=대기; DV_RUN=$DV_ID
+  DV_IN=$(printf 'x' | shasum -a 256 | awk '{print $1}'); DV_DS=신규; DV_SEL=''
+  DV_REP='home — 오래 머무는 화면'; DV_PRIOR=없음
+  dv_files 1-A; dv_files 1-B; dv_files 1-C
+  DV_BLOCKS=$(dv_block 1-A 두단 촘촘 금액 파랑; dv_block 1-B 한단 느슨 사진 초록; dv_block 1-C 단계 한묶음 제목 노랑)
+}
+write_dir() {
+  {
+    echo "<!-- ${DV_KIND} v1; writer=visual; reader=visual; owner-doc=${DV_OWNER}; origin-worktree=$RR; NOT a design doc; mechanism-local, never staged by a skill -->"
+    echo "**상태**: ${DV_STATE}"
+    echo "**런**: ${DV_RUN}"
+    echo "**입력 sha256**: ${DV_IN}"
+    echo "**입력 디자인 시스템**: ${DV_DS}"
+    echo "**화면 목록**: home, list"
+    echo "**화면 형식**: DC"
+    echo "**대표 화면**: ${DV_REP}"
+    echo "**디자인 시스템 처분**: 새로 만든다"
+    echo "**앞선 정지 답**: ${DV_PRIOR}"
+    echo "**아티팩트**: (미발행)"
+    echo "**반영한 답**: 없음"
+    [ -z "$DV_SEL" ] || printf '%s\n' "$DV_SEL"
+    printf '%s\n' "$DV_BLOCKS"
+  } > "$DVR"
+}
+direction() { local rc=0 out; out=$(bash "$CHECK" direction "$RDOC" "$@" 2>&1) || rc=$?; printf '%s %s' "$rc" "$out"; }
+dir_line() { bash "$CHECK" direction "$RDOC" "${@:2}" 2>&1 | sed -n "$1p"; }
+dir_state_case() { # <name> <expected first line>
+  local got; write_dir; got=$(direction | sed -n 1p)
+  [ "$got" = "0 후보 상태 $2" ] && pass "direction: $1" || fail "direction $1 = ${got}"
+}
+
+dir_reset
+DV_NONE='런 없음
+입력 안 봄
+회차 없음
+후보 없음
+선택 없음
+선택 화면 없음
+선택 tokens.css 없음
+선택 사람 답 없음
+선택 런 없음'
+got=$(direction)
+[ "$got" = "0 후보 상태 없음
+${DV_NONE}" ] && pass "direction: 기록이 없으면 열 줄 모두 없음" || fail "direction 기록 없음 = ${got}"
+write_dir
+got=$(direction)
+[ "$got" = "0 후보 상태 대기
+런 ${DV_ID}
+입력 안 봄
+회차 1
+후보 1-A, 1-B, 1-C
+선택 없음
+선택 화면 없음
+선택 tokens.css 없음
+선택 사람 답 없음
+선택 런 없음" ] && pass "direction: 대기 기록의 열 줄" || fail "direction 대기 = ${got}"
+rm -f "$DV"/docs-reuse.1-*
+DV_STATE='만드는 중'
+DV_BLOCKS=$(dv_block 1-A 두단 촘촘 금액 파랑; dv_block 1-B 한단 느슨 사진 초록; dv_block 1-C 단계 한묶음 제목 노랑)
+write_dir
+[ "$(direction | sed -n 1p)|$(dir_line 5)" = "0 후보 상태 만드는 중|후보 없음" ] && pass "direction: 저자를 띄우기 전의 방향 설명만으로도 형식이 선다" || fail "direction 만드는 중 = $(direction)"
+# A round opened with its head alone: the earlier round's standing candidates are
+# not its own, and the design system value on the head is not theirs either.
+opened_case() { # <name> <회차>
+  local got; write_dir; got="$(dir_line 1)|$(dir_line 4)|$(dir_line 5)|$(dir_line 6)"
+  [ "$got" = "후보 상태 만드는 중|회차 $2|후보 없음|선택 없음" ] && pass "direction: $1" || fail "direction $1 = ${got}"
+}
+dir_reset; DV_STATE='만드는 중'; DV_REP='(미정)'
+opened_case "머리만 쓴 새 회차는 다음 번호이고 앞 회차의 후보를 내지 않는다" 2
+DV_DS=기존; DV_BLOCKS=$(dv_block 1-A 두단 촘촘 금액 파랑; dv_block 1-B 한단 촘촘 금액 초록; dv_block 1-C 단계 한묶음 제목 노랑)
+opened_case "머리만 쓴 기존 회차가 앞 신규 회차의 축을 형식 오류로 만들지 않는다" 2
+DV_BLOCKS=''
+opened_case "앞 회차가 없으면 머리만 쓴 회차는 1" 1
+dir_reset; DV_STATE='만드는 중'; write_dir
+[ "$(dir_line 4)|$(dir_line 5)" = "회차 1|후보 1-A, 1-B, 1-C" ] && pass "direction: 대표 화면을 적은 만드는 중 회차는 제 후보를 낸다" || fail "direction 만드는 중 후보 = $(direction)"
+dir_reset; DV_STATE=선택됨; DV_SEL=$(dv_select 1-B); write_dir
+got=$(direction)
+[ "$got" = "0 후보 상태 선택됨
+런 ${DV_ID}
+입력 안 봄
+회차 1
+후보 1-A, 1-B, 1-C
+선택 1-B
+선택 화면 $(sha_of "$DV/docs-reuse.1-B.html")
+선택 tokens.css $(sha_of "$DV/docs-reuse.1-B.tokens.css")
+선택 사람 답 S2P#1.md
+선택 런 ${DV_ID}" ] && pass "direction: 선택됨 기록의 선택 줄" || fail "direction 선택됨 = ${got}"
+got=$(direction --chosen)
+[ "$got" = "0 $(cd "$DV" && pwd -P)/docs-reuse.1-B.html
+$(cd "$DV" && pwd -P)/docs-reuse.1-B.tokens.css
+$(cd "$DV" && pwd -P)/docs-reuse.1-B.tokens.md" ] && pass "direction --chosen: 고른 후보의 세 파일만 낸다" || fail "direction --chosen = ${got}"
+DV_RUN=대화형; DV_SEL=$(dv_select 1-B 대화형 대화형); write_dir
+[ "$(dir_line 2)|$(dir_line 9)|$(dir_line 10)" = "런 대화형|선택 사람 답 대화형|선택 런 대화형" ] && pass "direction: 대화형 선택" || fail "direction 대화형 = $(direction)"
+
+# Candidates of an existing design system carry no token files.
+dir_reset; rm -f "$DV"/*.tokens.*; DV_DS=기존
+DV_BLOCKS=$(dv_block 1-A 두단 촘촘 금액 '기존 토큰 그대로'; dv_block 1-B 한단 느슨 사진 '기존 토큰 그대로'; dv_block 1-C 단계 한묶음 제목 '기존 토큰 그대로')
+DV_STATE=선택됨; DV_SEL=$(dv_select 1-A); write_dir
+[ "$(dir_line 1)|$(dir_line 8)" = "후보 상태 선택됨|선택 tokens.css 없음" ] && pass "direction: 기존 디자인 시스템의 후보는 토큰 없이 선다" || fail "direction 기존 = $(direction)"
+got=$(direction --chosen)
+[ "$got" = "0 $(cd "$DV" && pwd -P)/docs-reuse.1-A.html" ] && pass "direction --chosen: 토큰 초안이 없으면 화면만 낸다" || fail "direction --chosen 기존 = ${got}"
+
+# Malformed records: the reason is on the first line, the exit code stays 0 and
+# every other line reads as nothing.
+dir_reset; DV_KIND=cc-visual; dir_state_case "머리 종류가 다르면 형식 오류" "형식 오류 — 머리가 cc-visual-direction v1 이 아니다"
+got=$(direction | sed 1d)
+[ "$got" = "$DV_NONE" ] && pass "direction: 형식 오류면 나머지 줄은 없음" || fail "direction 형식 오류의 나머지 줄 = ${got}"
+dir_reset; DV_OWNER=docs/other.md; dir_state_case "소유 문서가 다르면 형식 오류" "형식 오류 — owner-doc 이 이 문서가 아니다"
+dir_reset; DV_STATE=끝남; dir_state_case "모르는 상태는 형식 오류" "형식 오류 — 상태 값이 아니다: 끝남"
+dir_reset; DV_BLOCKS=$(dv_block 1-A 두단 촘촘 금액 파랑; dv_block 1-B 한단 '' 사진 초록)
+dir_state_case "빈 축은 형식 오류" "형식 오류 — 후보 1-B 의 방향 설명 축이 비었다: 밀도"
+dir_reset; DV_BLOCKS=$(dv_block 1-A 두단 촘촘 금액 파랑; dv_block 1-B 한단 느슨 사진 초록; dv_block 1-C 두단 한묶음 제목 노랑)
+dir_state_case "구성이 같은 두 후보는 형식 오류" "형식 오류 — 후보 1-A 와 1-C 의 구성이 같다"
+dir_reset; DV_BLOCKS=$(dv_block 1-A 두단 촘촘 금액 파랑; dv_block 1-B 한단 촘촘 금액 파랑; dv_block 1-C 단계 한묶음 제목 노랑)
+dir_state_case "한 축만 다른 두 후보는 형식 오류" "형식 오류 — 후보 1-A 와 1-B 가 두 축 이상에서 다르지 않다"
+dir_reset; DV_BLOCKS=$(dv_block 1-A 두단 촘촘 금액 파랑; dv_block 1-B 한단 촘촘 금액 초록; dv_block 1-C 단계 한묶음 제목 노랑)
+dir_state_case "새 디자인 시스템에서는 색 성격도 다른 축으로 센다" "대기"
+DV_DS=기존
+dir_state_case "기존 디자인 시스템에서는 색 성격을 세지 않는다" "형식 오류 — 후보 1-A 와 1-B 가 두 축 이상에서 다르지 않다"
+dir_reset; DV_BLOCKS="${DV_BLOCKS}
+$(dv_block 1-D 두단 촘촘 금액 파랑 '후보 1-A')"
+dir_state_case "고친 후보는 바탕과 같은 축이어도 된다" "대기"
+dv_looks() { # <line>... — put the lines under every 색 성격 line of the blocks
+  DV_BLOCKS=$(printf '%s\n' "$DV_BLOCKS" | DV_LOOKS=$(printf '%s\n' "$@") awk '{ print } /^\*\*색 성격\*\*:/ { print ENVIRON["DV_LOOKS"] }')
+}
+dir_reset; dv_looks '**특징**: 번호표처럼 순서가 보인다 — 저자 제안' '**의도 표현**: pill-button — 번호표의 둥근 형태 — 사람' '**의도 표현**: own-look — 순서를 잇는다 — 저자 제안'
+dir_state_case "특징과 의도 표현 줄이 있어도 형식이 선다" "대기"
+[ "$(dir_line 5)" = "후보 1-A, 1-B, 1-C" ] && pass "direction: 두 줄이 있어도 뒤 필드를 그대로 읽는다" || fail "direction 두 줄 뒤 필드 = $(dir_line 5)"
+dir_reset; dv_looks '**특징**:' '**의도 표현**: 꼴이 틀린 줄'
+dir_state_case "특징과 의도 표현 줄의 꼴은 형식 오류가 아니다" "대기"
+dir_reset; DV_BLOCKS=$(dv_block 1-a 두단 촘촘 금액 파랑)
+dir_state_case "후보 id 꼴이 틀리면 형식 오류" "형식 오류 — 후보 id 가 <회차>-<글자> 꼴이 아니다: 1-a"
+dir_reset; DV_BLOCKS="${DV_BLOCKS}
+$(dv_block 1-A 네단 촘촘 금액 파랑)"
+dir_state_case "후보 id 가 겹치면 형식 오류" "형식 오류 — 후보 id 가 두 번 나온다: 1-A"
+dir_reset; DV_SEL=$(dv_select 1-A)
+dir_state_case "선택됨이 아닌데 선택 줄이 있으면 형식 오류" "형식 오류 — 선택됨이 아닌데 선택 줄이 있다"
+dir_reset; DV_STATE=선택됨
+dir_state_case "선택됨인데 선택 줄이 없으면 형식 오류" "형식 오류 — 선택됨인데 선택 줄이 하나가 아니다"
+DV_SEL="$(dv_select 1-A)
+$(dv_select 1-B)"
+dir_state_case "선택 줄이 둘이면 형식 오류" "형식 오류 — 선택됨인데 선택 줄이 하나가 아니다"
+DV_SEL='**선택**: 후보 1-A'
+dir_state_case "선택 줄의 꼴이 틀리면 형식 오류" "형식 오류 — 선택 줄의 꼴이 틀리다"
+DV_SEL=$(dv_select 1-A | sed 's/후보 1-A/후보 2-A/')
+dir_state_case "선택한 후보의 블록이 없으면 형식 오류" "형식 오류 — 선택한 후보의 블록이 없다"
+DV_SEL=$(dv_select 1-A); write_dir; rm -f "$DV/docs-reuse.1-A.html"
+got=$(direction | sed -n 1p)
+[ "$got" = "0 후보 상태 형식 오류 — 선택한 후보의 파일이 없거나 sha256 이 다르다" ] && pass "direction: 선택한 후보의 화면이 없으면 형식 오류" || fail "direction 선택 화면 없음 = ${got}"
+rc=0; got=$(bash "$CHECK" direction "$RDOC" --chosen 2>/dev/null) || rc=$?
+[ "$rc:$got" = "1:" ] && pass "direction --chosen: 형식 오류면 아무것도 내지 않고 1" || fail "direction --chosen 형식 오류 = ${rc} ${got}"
+dir_reset; DV_STATE=선택됨; DV_SEL=$(dv_select 1-A); write_dir; echo '/* x */' >> "$DV/docs-reuse.1-A.tokens.css"
+got=$(direction | sed -n 1p)
+[ "$got" = "0 후보 상태 형식 오류 — 선택한 후보의 파일이 없거나 sha256 이 다르다" ] && pass "direction: 선택한 후보의 토큰이 바뀌면 형식 오류" || fail "direction 선택 토큰 = ${got}"
+
+# What a person can be shown: standing files of the current round only.
+dir_reset; write_dir; echo x >> "$DV/docs-reuse.1-B.html"; rm -f "$DV/docs-reuse.1-C.tokens.md"
+[ "$(dir_line 5)" = "후보 1-A" ] && pass "direction: 파일이 없거나 바뀐 후보는 내지 않는다" || fail "direction 후보 파일 = $(dir_line 5)"
+dir_reset; dv_files 1-D; dv_files 1-E
+DV_BLOCKS="${DV_BLOCKS}
+$(dv_block 1-D 두단 느슨 금액 파랑 '후보 1-A, 1-B')
+$(dv_block 1-E 한단 느슨 사진 초록 '받아 옴 — 후보 1-B')"
+write_dir
+[ "$(dir_line 5)" = "후보 1-A, 1-C, 1-D, 1-E" ] && pass "direction: 받아 온 후보는 바탕을 대신하고 고친 후보는 바탕과 나란히 선다" || fail "direction 받아 옴 = $(dir_line 5)"
+rm -f "$DV/docs-reuse.1-E.html"
+[ "$(dir_line 5)" = "후보 1-A, 1-B, 1-C, 1-D" ] && pass "direction: 받아 온 후보의 파일이 없으면 바탕이 남는다" || fail "direction 받아 옴 파일 없음 = $(dir_line 5)"
+dir_reset; dv_files 10-A; dv_files 10-B; dv_files 10-C; dv_files 9-A
+DV_BLOCKS="${DV_BLOCKS}
+$(dv_block 9-A 아홉 느슨 표 흰색)
+$(dv_block 10-A 지도 촘촘 위치 회색; dv_block 10-B 달력 느슨 날짜 분홍; dv_block 10-C 대화 한묶음 말 검정)"
+write_dir
+[ "$(dir_line 4)|$(dir_line 5)" = "회차 10|후보 10-A, 10-B, 10-C" ] && pass "direction: 회차는 수로 견준 가장 큰 번호이고 그 회차만 낸다" || fail "direction 회차 = $(direction)"
+
+# --- direction --input ----------------------------------------------------------
+DV_REC="$T/dv.interview.md"
+# The 특징 value and the bodies of three sub-blocks; an empty value leaves the
+# line or the block out. The 자리 body stands between the two compared blocks
+# and holds a heading inside its fence.
+dv_req_reset() {
+  DV_FEAT='번호표처럼 순서가 보인다'; DV_LOOK='- pill-button — 번호표의 둥근 형태'
+  DV_REFS='- 1 | 이미지 없음 | - | sha256=- | 동네 은행의 번호표'; DV_SEAT='## 펜스 안의 줄'
+}
+dv_sub() { [ -z "$2" ] || { echo; echo "### $1"; echo; echo '```'; printf '%s\n' "$2"; echo '```'; }; }
+dv_record() { # <design system> <brand> <model value> <ban>
+  {
+    echo '## 요구'; echo '**브랜드**: 다른 절의 줄'
+    echo '## 시각 방향'
+    echo "**브랜드**: $2"; echo '**톤**: 차분함'
+    [ -z "$DV_FEAT" ] || echo "**특징**: $DV_FEAT"
+    echo '**레퍼런스**: 없음'
+    echo "**디자인 시스템**: $1"; echo '**대상 화면**: home, list'
+    echo '**플랫폼·뷰포트**: 웹 1440'; echo '**테마**: 라이트'; echo '**문구 언어**: 한국어'
+    echo '**Recraft 상한**: 0장'
+    dv_sub '의도한 표현' "$DV_LOOK"; dv_sub 'Recraft 자리' "$DV_SEAT"; dv_sub '레퍼런스' "$DV_REFS"
+    echo; echo '### 모델값'; echo '```'; echo "ds-generate = $3 | 기본값"; echo '```'
+    echo; echo '### 금지 목록'; echo '```'; echo "$4"; echo '```'
+    echo '## 끝'; echo '**톤**: 다른 절의 줄'
+  } > "$DV_REC"
+}
+DV_REQ=$(printf '%s\n' '**브랜드**: 나루' '**톤**: 차분함' '**특징**: 번호표처럼 순서가 보인다' '**레퍼런스**: 없음' '**대상 화면**: home, list' '**플랫폼·뷰포트**: 웹 1440' '**테마**: 라이트' '**문구 언어**: 한국어' \
+  '### 의도한 표현' '- pill-button — 번호표의 둥근 형태' '### 레퍼런스' '- 1 | 이미지 없음 | - | sha256=- | 동네 은행의 번호표' | shasum -a 256 | awk '{print $1}')
+DV_OLD_REQ=$(printf '%s\n' '**브랜드**: 나루' '**톤**: 차분함' '**레퍼런스**: 없음' '**대상 화면**: home, list' '**플랫폼·뷰포트**: 웹 1440' '**테마**: 라이트' '**문구 언어**: 한국어' | shasum -a 256 | awk '{print $1}')
+input_case() { # <name> <expected>
+  local got; got=$(dir_line 3 --input "$DV_REC")
+  [ "$got" = "입력 $2" ] && pass "direction --input: $1" || fail "direction --input $1 = ${got}"
+}
+# Without system.md no design system is this document's.
+rm -f "$RSYS"
+dv_req_reset; dir_reset; DV_IN=$DV_REQ; write_dir
+dv_record 신규 나루 fable '# 씨앗'; input_case "여덟 줄과 두 블록이 같으면 일치" 일치
+dv_record 신규 나루 opus 'cream | 판단 | 크림 | -'; input_case "모델값과 금지 목록만 바뀌면 일치" 일치
+dv_record 신규 다루 fable '# 씨앗'; input_case "브랜드가 바뀌면 다름" 다름
+DV_FEAT='큰 숫자가 앞선다'; dv_record 신규 나루 fable '# 씨앗'; input_case "특징이 바뀌면 다름" 다름
+dv_req_reset; DV_LOOK='없음'; dv_record 신규 나루 fable '# 씨앗'; input_case "의도한 표현 블록이 바뀌면 다름" 다름
+dv_req_reset; DV_REFS='없음'; dv_record 신규 나루 fable '# 씨앗'; input_case "레퍼런스 블록이 바뀌면 다름" 다름
+dv_req_reset; DV_SEAT='- home · 아이콘 · 번호표'; dv_record 신규 나루 fable '# 씨앗'; input_case "다른 하위 블록만 바뀌면 일치" 일치
+DV_FEAT=''; DV_LOOK=''; DV_REFS=''; DV_IN=$DV_OLD_REQ; write_dir
+dv_record 신규 나루 fable '# 씨앗'; input_case "없는 줄과 블록은 건너뛴다" 일치
+dv_req_reset; DV_IN=$DV_REQ; write_dir
+write_system
+dv_record '레포 기존' 나루 fable '# 씨앗'; input_case "신규 후보에 기존 기록이고 선택이 없으면 다름" 다름
+DV_STATE=선택됨; DV_SEL=$(dv_select 1-A); write_dir
+input_case "선택이 있어도 디자인 시스템이 고른 것이 아니면 다름" 다름
+write_system "conf=${OKL}"; input_case "선택이 있고 이 문서의 사람 승인이면 일치" 일치
+write_system "conf=${OTHERL}"; input_case "다른 문서의 사람 승인이면 다름" 다름
+write_system
+cp "$RTOK" "$T/tokens.save"; cp "$DV/docs-reuse.1-A.tokens.css" "$RTOK"
+input_case "지금 tokens.css 가 고른 후보의 것이면 일치" 일치
+mv "$T/tokens.save" "$RTOK"
+# An interview record that says 신규 over a design system `system --owner` gives
+# to this document is compared as 기존.
+dv_record 신규 나루 fable '# 씨앗'; rm -f "$RSC"
+input_case "신규 후보의 선택에 신규 기록이고 이 문서의 디자인 시스템이 없으면 일치" 일치
+write_system; write_reuse '검토 통과'
+input_case "신규 기록이어도 이 문서의 디자인 시스템이 고른 것이 아니면 다름" 다름
+write_system "conf=${OKL}"; input_case "신규 기록이고 이 문서의 사람 승인이면 일치" 일치
+cp "$RTOK" "$T/tokens.save"; cp "$DV/docs-reuse.1-A.tokens.css" "$RTOK"
+write_system; write_reuse '검토 통과'
+input_case "신규 기록이고 이 문서의 tokens.css 가 고른 후보의 것이면 일치" 일치
+mv "$T/tokens.save" "$RTOK"; write_system
+dir_reset; DV_IN=$DV_REQ; DV_DS=기존; write_dir
+dv_record '레포 기존' 나루 fable '# 씨앗'; input_case "기존 후보에 기존 기록이면 일치" 일치
+rm -f "$RSC"
+dv_record 신규 나루 fable '# 씨앗'; input_case "이 문서의 디자인 시스템이 아니면 기존 후보에 신규 기록은 다름" 다름
+write_reuse '검토 통과'
+input_case "이 문서의 디자인 시스템이면 기존 후보에 신규 기록도 일치" 일치
+# A person's earlier stop answer decides this run's value while its case holds.
+A_NEW='system-mismatch · 경우=기존·파일 없음 · 신규로 만든다 · 기록=S2V#1.md'
+A_OVER='system-mismatch · 경우=owner-repo 불일치 · 새로 만들어 덮는다 · 기록=S2V#1.md'
+A_USE='system-mismatch · 경우=신규·다른 문서 · 있는 디자인 시스템을 쓴다 · 기록=S2V#2.md'
+A_OTHER='system-mismatch · 경우=신규·다른 문서 · 새로 만들어 덮는다 · 기록=S2V#1.md'
+A_WAIT='system-mismatch · 경우=디자인 시스템 확인 대기 · 확인 대기인 채 화면을 만든다 · 기록=S2V#1.md'
+prior_case() { # <name> <record's value> <interview's value> <answers> <expected>
+  dir_reset; DV_IN=$DV_REQ; DV_DS=$2; DV_PRIOR=$4; write_dir
+  dv_record "$3" 나루 fable '# 씨앗'; input_case "$1" "$5"
+}
+rm -f "$RSYS" "$RSC"
+prior_case "파일이 없어 신규로 만든다고 답했으면 신규 후보에 기존 기록도 일치" 신규 '레포 기존' "$A_NEW" 일치
+prior_case "claude.ai 기존도 같은 답이면 일치" 신규 'claude.ai 기존' "$A_NEW" 일치
+prior_case "파일이 없어도 답이 없으면 신규 후보에 기존 기록은 다름" 신규 '레포 기존' 없음 다름
+prior_case "다른 경우의 답은 파일 없음에 쓰지 않는다" 신규 '레포 기존' "$A_OVER" 다름
+prior_case "있는 디자인 시스템을 쓴다는 답도 파일이 없어졌으면 쓰지 않는다" 기존 신규 "$A_USE" 다름
+write_system
+prior_case "신규로 만든다는 답은 system.md 가 생기면 쓰지 않는다" 신규 '레포 기존' "$A_NEW" 다름
+prior_case "다른 문서의 것을 쓴다고 답했으면 기존 후보에 신규 기록도 일치" 기존 신규 "$A_USE" 일치
+prior_case "여러 답 가운데 그 경우의 답을 읽는다" 기존 신규 "${A_WAIT}; ${A_USE}" 일치
+prior_case "다른 문서의 것을 덮는다고 답했으면 기존 후보에 신규 기록은 다름" 기존 신규 "$A_OTHER" 다름
+prior_case "같은 경우의 답이 둘이면 뒤의 것을 쓴다" 기존 신규 "${A_OTHER}; ${A_USE}" 일치
+prior_case "이 레포의 system.md 에는 owner-repo 답을 쓰지 않는다" 신규 '레포 기존' "$A_OVER" 다름
+mkdir -p "$T/other-repo"
+awk -v r="$T/other-repo" 'NR == 2 { sub(/owner-repo=[^;]*;/, "owner-repo=" r ";") } { print }' "$RSYS" > "$T/rsys.other" && cp "$T/rsys.other" "$RSYS"
+prior_case "다른 레포의 것을 덮는다고 답했으면 신규 후보에 기존 기록도 일치" 신규 '레포 기존' "$A_OVER" 일치
+prior_case "다른 레포의 것에 답이 없으면 신규 후보에 기존 기록은 다름" 신규 '레포 기존' 없음 다름
+prior_case "다른 레포의 것에는 다른 문서 경우의 답을 쓰지 않는다" 기존 신규 "$A_USE" 다름
+write_system; write_reuse '검토 통과'
+prior_case "이 문서의 것이 된 디자인 시스템은 덮는다는 답과 상관없이 기존" 기존 신규 "$A_OTHER" 일치
+# A selection made in an attended call has an input of another shape.
+dir_reset; DV_IN=$DV_REQ; DV_RUN=대화형; DV_STATE=선택됨; DV_SEL=$(dv_select 1-A 대화형 대화형); write_dir
+input_case "대화형에서 고른 선택은 인터뷰 기록과 견주지 않는다" '안 봄'
+dv_record 신규 다루 fable '# 씨앗'; input_case "대화형 선택은 기록이 달라도 안 봄" '안 봄'
+printf '차분하게\n\n**대상 화면**: home, list\n' > "$DV/docs-reuse.input.md"
+DV_IN=$(sha_of "$DV/docs-reuse.input.md"); write_dir
+[ "$(dir_line 3 --input "$DV/docs-reuse.input.md")" = "입력 일치" ] && pass "direction --input: 대화형 선택도 방향 답 파일과는 견준다" || fail "direction 대화형 선택의 답 파일 = $(dir_line 3 --input "$DV/docs-reuse.input.md")"
+echo '더' >> "$DV/docs-reuse.input.md"
+[ "$(dir_line 3 --input "$DV/docs-reuse.input.md")" = "입력 다름" ] && pass "direction --input: 대화형 선택의 답 파일이 바뀌면 다름" || fail "direction 대화형 선택의 답 파일 변경"
+dir_reset; printf '차분하게\n\n**대상 화면**: home, list\n' > "$DV/docs-reuse.input.md"
+DV_IN=$(sha_of "$DV/docs-reuse.input.md"); DV_RUN=대화형; write_dir
+[ "$(dir_line 3 --input "$DV/docs-reuse.input.md")" = "입력 일치" ] && pass "direction --input: 방향 답 파일은 전체로 견준다" || fail "direction 답 파일 = $(dir_line 3 --input "$DV/docs-reuse.input.md")"
+echo '더' >> "$DV/docs-reuse.input.md"
+[ "$(dir_line 3 --input "$DV/docs-reuse.input.md")" = "입력 다름" ] && pass "direction --input: 방향 답이 바뀌면 다름" || fail "direction 답 파일 변경"
+
+# --- direction --run-dir ---------------------------------------------------------
+DV_RUND="$T/run/$DV_ID"; mkdir -p "$DV_RUND/halt"
+DV_LED="$T/ledger/$DV_ID.md"; : > "$DV_LED"
+dv_halt() { # <attempt> <step> [extra line]
+  { echo "**스텝**: $2"; [ -z "${3:-}" ] || echo "$3"; } > "$DV_RUND/halt/S2P#$1.md"
+}
+dv_answer() { echo "- \`중단 답\` | 중단 기록=$DV_RUND/halt/S2P#$1.md | 답한 주체=$2 | 선택지=$3" >> "$DV_LED"; }
+dir_run() { bash "$CHECK" direction "$RDOC" --run-dir "$DV_RUND" --ledger "$DV_LED" 2>&1 | sed 1,10d; }
+dir_reset; write_dir
+[ "$(dir_run)" = "방향-판정 기록 없음
+방향-판정 사람 답 없음
+고치기 횟수 0
+새 후보 횟수 0" ] && pass "direction: 런에 방향-판정 기록이 없으면 네 줄 모두 비었다" || fail "direction 빈 런 = $(dir_run)"
+dv_halt chained-20261101-aaaaaaaa '방향-판정 — 제시'
+[ "$(dir_run | sed -n 1p)" = "방향-판정 기록 없음" ] && pass "direction: 답이 넘어오지 않은 사본은 읽지 않는다" || fail "direction 답 없는 사본 = $(dir_run)"
+dv_answer chained-20261101-aaaaaaaa 사람 '고치거나 섞기'
+[ "$(dir_run)" = "방향-판정 기록 S2P#chained-20261101-aaaaaaaa.md
+방향-판정 사람 답 고치거나 섞기
+고치기 횟수 1
+새 후보 횟수 0" ] && pass "direction: 앞 런에서 넘어온 사본을 읽고 횟수에도 넣는다" || fail "direction 사본 = $(dir_run)"
+dv_halt 1 '방향-판정 — 제시'; dv_answer 1 사람 '후보 1-A'; dv_answer 1 사람 '새 후보'
+dv_halt 2 '방향-판정 — 제시'; dv_answer 2 사람 '고치거나 섞기'
+dv_halt 3 '방향-판정 — 다시 묻기' '- 입력 없음=S2P#2.md'; dv_answer 3 사람 '고치거나 섞기'
+dv_halt 4 '시각-판정'; dv_answer 4 사람 '새 후보'
+dv_halt 10 '방향-판정 — 제시'; dv_answer 10 좌석 '새 후보'
+[ "$(dir_run)" = "방향-판정 기록 S2P#10.md
+방향-판정 사람 답 없음
+고치기 횟수 2
+새 후보 횟수 1" ] && pass "direction: 번호가 가장 큰 기록, 마지막 사람 답, 입력 없음을 뺀 두 횟수" || fail "direction 런 = $(dir_run)"
+count_case() { # <name> <고치기> <새 후보>
+  local got; got=$(dir_run | sed -n 3,4p)
+  [ "$got" = "고치기 횟수 $2
+새 후보 횟수 $3" ] && pass "direction 횟수: $1" || fail "direction 횟수 $1 = ${got}"
+}
+count_reset() { rm -f "$DV_RUND"/halt/*; : > "$DV_LED"; }
+count_reset
+dv_halt 1 '방향-판정 — 제시'; dv_answer 1 사람 '고치거나 섞기'
+dv_halt 2 '방향-판정 — 다시 묻기' '- 후보 생성 실패=S2P#1.md'; dv_answer 2 사람 '새 후보'
+count_case "만들지 못한 고치기는 뺀다" 0 1
+dv_halt 3 '방향-판정 — 다시 묻기' '- 후보 생성 실패=S2P#2.md'
+count_case "만들지 못한 새 후보도 뺀다" 0 0
+count_reset
+dv_halt 1 '방향-판정 — 제시'; dv_answer 1 사람 '후보 1-A'; dv_halt 2 '방향-판정 — 제시'
+count_case "고칠 점이 없는 선택은 세지 않는다" 0 0
+dv_halt 2 '방향-판정 — 제시' '- 고치기로 셈=S2P#1.md'
+count_case "고칠 점이 붙은 선택은 고치기로 센다" 1 0
+dv_halt 3 '방향-판정 — 다시 묻기' '- 후보 생성 실패=S2P#1.md'
+count_case "고치기로 셈과 후보 생성 실패가 겹치면 세지 않는다" 0 0
+dv_halt 3 '방향-판정 — 다시 묻기' '- 입력 없음=S2P#1.md'
+count_case "고치기로 셈과 입력 없음이 겹치면 세지 않는다" 0 0
+count_reset
+dv_halt 1 '방향-판정 — 제시'; dv_answer 1 사람 '거부'
+dv_halt 2 '방향-판정 — 제시' '- 고치기로 셈=S2P#1.md'; dv_answer 2 사람 '고치거나 섞기'
+dv_halt 3 '방향-판정 — 제시' '- 고치기로 셈=S2P#2.md'
+count_case "고치기로 셈은 후보 선택에만 더하고 고치기를 두 번 세지 않는다" 1 0
+count_reset
+dv_halt 1 '방향-판정 — 제시'; dv_answer 1 사람 '고치거나 섞기'
+dv_halt 2 '방향-판정 — 제시'; dv_answer 2 사람 '새 후보'
+dv_halt 3 '방향-판정 — 제시'; dv_answer 3 사람 '후보 1-A'
+dv_halt chained-20261101-aaaaaaaa '방향-판정 — 제시' '- 입력 없음=S2P#1.md / 후보 생성 실패=S2P#2.md / 고치기로 셈=S2P#3.md'
+dv_answer chained-20261101-aaaaaaaa 사람 '고치거나 섞기'
+count_case "넘어온 사본 안의 이름은 이 런의 기록으로 읽지 않는다" 2 1
+
+# --- direction usage, and the other subcommands beside the candidates -----------
+dir_usage() { # <name> <args…>
+  local rc=0 name=$1; shift
+  bash "$CHECK" direction "$@" > /dev/null 2>&1 || rc=$?
+  [ "$rc" = 2 ] && pass "direction: ${name} 2" || fail "direction ${name} = ${rc}"
+}
+dir_usage "인자가 없으면"
+dir_usage "문서가 없으면" "$RR/docs/none.md"
+dir_usage "모르는 인자는" "$RDOC" --nope
+dir_usage "--run-dir 만 주면" "$RDOC" --run-dir "$DV_RUND"
+dir_usage "--ledger 만 주면" "$RDOC" --ledger "$DV_LED"
+dir_usage "--input 파일이 없으면" "$RDOC" --input "$T/none.md"
+dir_usage "--chosen 을 --input 과 함께 주면" "$RDOC" --chosen --input "$DV_REC"
+rc=0; got=$(bash "$CHECK" direction "$RDOC" --chosen 2>/dev/null) || rc=$?
+[ "$rc:$got" = "1:" ] && pass "direction --chosen: 선택이 없으면 아무것도 내지 않고 1" || fail "direction --chosen 선택 없음 = ${rc} ${got}"
+write_reuse 발행됨
+others() {
+  local c rc
+  for c in system confirm bundle system-users runtime-users approval stopped screen-states; do
+    rc=0; echo "== $c"; bash "$CHECK" "$c" "$RDOC" 2>&1 || rc=$?; echo "rc=$rc"
+  done
+  run_state
+}
+others > "$T/dv.with"
+mv "$DV" "$T/dv.keep"; others > "$T/dv.without"
+if cmp -s "$T/dv.with" "$T/dv.without"; then pass "direction: 후보 디렉터리가 있어도 다른 하위 명령의 출력이 같다"; else fail "후보 디렉터리가 다른 하위 명령의 출력을 바꿨다: $(diff "$T/dv.without" "$T/dv.with" | sed -n 1,5p)"; fi
+awk '/^\*\*상태\*\*/ { print; print "**방향**: 후보 1-A — 사람 답 S2P#1.md"; next } { print }' "$RSC" > "$T/rsc.dir" && cp "$T/rsc.dir" "$RSC"
+others > "$T/dv.field"
+if cmp -s "$T/dv.without" "$T/dv.field"; then pass "사이드카의 방향 줄은 승인과 입력 묶음을 바꾸지 않는다"; else fail "방향 줄이 출력을 바꿨다: $(diff "$T/dv.without" "$T/dv.field" | sed -n 1,5p)"; fi
+write_reuse 발행됨
+write_system
+
 # --- drift-disposition ----------------------------------------------------------
 # One line per drift line: a forbidden section, wording a screen-less slice
 # planned or merged (only with the three run inputs and a ledger row), the
@@ -2619,6 +3195,25 @@ else
     grep -qE '^\*\*특징\*\*: .+ — (사람|저자 제안)$' "$T/ex.lift" && pass "같은 예시에 특징 줄이 있다" || fail "예시에 특징 줄이 없다"
   else
     fail "공유 계약에 '### 금지 해제 예시' 아래 코드 블록이 없다"
+  fi
+  if example_block "$REFS" '후보 기록 예시' > "$T/ex.dir"; then
+    G="$T/grepo"
+    key=$(sed -n '1p' "$T/ex.dir" | sed -nE 's/^<!-- cc-visual-direction v1;.*owner-doc=([^;]*);.*$/\1/p')
+    if [ -z "$key" ]; then
+      fail "후보 기록 예시의 1행 기계 머리에서 owner-doc 을 읽지 못했다"
+    else
+      mkdir -p "$G/$(dirname "$key")" "$G/docs/visual-direction"
+      [ -d "$G/.git" ] || (cd "$G" && git init -q)
+      [ -f "$G/$key" ] || printf '%s\n' '# 예시 설계' > "$G/$key"
+      cp "$T/ex.dir" "$G/docs/visual-direction/$(printf '%s' "${key%.md}" | tr '/' '-').md"
+      got=$(bash "$CHECK" direction "$G/$key" 2>&1 | sed -n '1,4p')
+      [ "$got" = "후보 상태 대기
+런 20261011-0a1b2c3d
+입력 안 봄
+회차 1" ] && pass "후보 기록 예시를 direction 이 형식 오류 없이 읽는다" || fail "후보 기록 예시의 direction = ${got}"
+    fi
+  else
+    fail "공유 계약에 '### 후보 기록 예시' 아래 코드 블록이 없다"
   fi
 fi
 
@@ -2993,6 +3588,12 @@ ps_is "drift --screens: 줄이 없는 화면은 빈 출력과 종료 0" "0 " "$(
 ps_is "drift --screens: 고른 화면의 찾지 못한 줄만 내고 종료 2" "2 $PL2" "$(ps_run drift "$PD" --screens home,pay)"
 ps_is "drift: 인자가 없으면 블록 전체를 본다" "2 $PL2" "$(ps_run drift "$PD")"
 ps_is "drift --screens: 사이드카에 없는 화면은 종료 1" "1 어긋남 줄 없음 — 사이드카에 없는 화면 (ghost)" "$(ps_run drift "$PD" --screens ghost)"
+# The completeness findings left stand right before the drift block, their
+# lines opening with a screen id as drift lines do.
+ps_left_views() { ps_run drift "$PD"; echo; ps_run drift "$PD" --screens cart,home; echo; ps_run bundle "$PD" --screen home --lines; }
+PNOLEFT=$(ps_left_views)
+printf '%s\n' "### 남은 완성도 발견" "- home · 정렬 · 첫 화면 카드 세 장 — 금액 칸의 시작선이 다르다" "- cart · 위계 · 첫 화면 머리 — 제목과 라벨의 크기가 같다" "" "### 설계 문서 어긋남" "$PL1" "$PL2" "$PL3" "$PL4" > "$PP/after"; ps_write
+ps_is "남은 완성도 발견 블록이 있어도 drift 와 bundle --screen 의 출력이 같다" "$PNOLEFT" "$(ps_left_views)"
 rm -f "$PP/after"; ps_write
 case "$(ps_run drift "$PD" --screens home)" in "1 어긋남 블록 없음 — "*) pass "drift --screens: 블록이 없으면 종료 1" ;; *) fail "drift --screens 블록 없음 = $(ps_run drift "$PD" --screens home)" ;; esac
 

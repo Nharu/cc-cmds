@@ -1116,10 +1116,11 @@ for lit in \
     bad "visual-publish-unattended 문면의 다른 문서 승인 줄" "「${lit}」가 없다"
   fi
 done
-# The unattended publish stage reads only the canvas comments a person sent to
-# Claude. The person is told so by one sentence, the same bytes in the question
-# helper and in the stage's skill, and a canvas whose unsent comments could not
-# be seen is never recorded as having none.
+# The unattended publish stage can read only the canvas comments a person sent to
+# Claude, so the session that takes the answer reads the rest and carries them in
+# the answer's attachment. The person is told so by one note, the same bytes in
+# the question helper and in the stage's skill, and a canvas whose unsent
+# comments the stage could not see is never recorded as having none.
 vp_note=$(awk -F"'" '/^HQ_COMMENT_NOTE=/ { print $2; exit }' "$PLUGIN_ROOT/orchestrator/halt-question.sh")
 if [ -n "$vp_note" ] && grep -qF -- "「${vp_note}」" "$VP_SKILL"; then
   ok "visual-publish-unattended 문면과 질문 도우미의 코멘트 고정 문장이 같은 바이트다"
@@ -1129,16 +1130,26 @@ fi
 for lit in \
   'Of `ArtifactComments` this stage calls `read_comments` alone' \
   '`read_all_comments`, which the attended phases call first, needs a person'"'"'s permission, so this stage never calls it.' \
-  '`읽은 코멘트 · <화면 id> · Claude 에게 보낸 <n>건`, `읽은 코멘트 · <화면 id> · 보낸 것 없음`, or `읽은 코멘트 · <화면 id> · 못 읽음`' \
+  '**A canvas counts as read whole only when its scope line reads `모든 스레드`.**' \
+  '`읽은 코멘트 · <화면 id> · 모든 스레드 <n>건`' \
+  '`읽은 코멘트 · <화면 id> · 일부 <n>건`' \
+  '`읽은 코멘트 · <화면 id> · 못 읽음` when neither read succeeded' \
+  '「반영하지 못한 코멘트가 있을 수 있습니다. 고칠 내용을 메모에 적거나, 캔버스 계정 <로컬 부분> 으로 로그인한 세션에서 `수정 요청` 으로 답합니다」' \
+  'a `코멘트 읽기 · ` line is the scope of a read and no request' \
+  'join them by thread id, and when one side has no id, by the same wording once white space is folded.' \
+  'nor a scope line (`코멘트 읽기 · …`), which says what was read and asks for nothing.' \
   '**A comment read that fails does not stop the branch**' \
-  '「입력(Claude 에게 보낸 코멘트·첨부·직접 편집값)이 없어 바뀌지 않았다」' \
-  '보내지 않은 코멘트는 옮겨지지 않는다」' \
+  '「입력(코멘트·첨부·직접 편집값)이 없어 바뀌지 않았다」' \
+  '옛 캔버스의 코멘트는 이동 뒤 `수정 요청` 으로 답하면 답을 받은 세션이 읽습니다. 그 세션의 계정으로 옛 캔버스를 볼 수 없으면 고칠 내용을 메모에 적습니다」' \
   '[ · 코멘트 <n>건|보낸 것 없음|못 읽음 · 직접 편집' \
-  '「보낸 코멘트 <n>건 옮김. 보내지 않은 코멘트는 옮기지 못했습니다」' \
-  '「옛 캔버스에 Claude 에게 보낸 코멘트가 없습니다.' \
+  '「옛 캔버스 <URL> 의 코멘트 <n>건을 옮겼습니다. 나머지가 있으면 `수정 요청` 으로 답할 때 답을 받은 세션이 읽습니다」' \
+  '「옛 캔버스 <URL> 에서 옮긴 코멘트가 없습니다. 남긴 코멘트가 있으면 `수정 요청` 으로 답할 때 답을 받은 세션이 읽습니다. 메모에 적어도 됩니다」' \
+  '「옛 캔버스 <URL> 의 코멘트를 읽지 못했습니다. 답을 받을 세션의 계정에 이 캔버스를 공유하고 `수정 요청` 으로 답하거나, 고칠 내용을 메모에 적습니다」' \
+  'whether its line reads `코멘트 보낸 것 없음` or `코멘트 못 읽음`, every `시각-판정` record that asks about that screen carries' \
+  'the attachment has a scope line of the marker'"'"'s `이전` URL that reads `모든 스레드`**' \
   '**A `코멘트 보낸 것 없음` marker is removed only when both hold**'; do
   if grep -qF -- "$lit" "$VP_SKILL"; then
-    ok "visual-publish-unattended 문면이 보낸 코멘트만 읽는다고 적는다 — 「${lit}」"
+    ok "visual-publish-unattended 문면이 첨부의 코멘트를 요청으로 읽는다 — 「${lit}」"
   else
     bad "visual-publish-unattended 문면의 코멘트 읽는 범위" "「${lit}」가 없다"
   fi
@@ -1146,6 +1157,8 @@ done
 for lit in \
   'call `read_all_comments` first, the person deciding the permission it asks for; when it is refused, call `read_comments`' \
   'the line'"'"'s piece is `· 코멘트 없음`, with no marker; only this phase writes that value.' \
+  '(share the earlier canvas from the earlier account with this login, or allow the read that was refused, then this read is tried again)' \
+  '(share the earlier canvas from the earlier account with this login, or allow the read that was refused; the progress file' \
   'a screen whose comments read `못 읽음` or `보낸 것 없음` → do not run `moved`'; do
   if grep -qF -- "$lit" "$PLUGIN_ROOT/skills/visual/SKILL.md"; then
     ok "visual 문면이 모든 코멘트를 먼저 읽고 읽은 범위를 가린다 — 「${lit}」"
@@ -1154,13 +1167,46 @@ for lit in \
   fi
 done
 for lit in \
-  '무인의 열린 코멘트는 사람이 Claude 에게 보낸 스레드다.' \
+  '나머지는 사람의 답을 받은 좌석이 읽어 답의 첨부에 싣는다.' \
   '고칠 내용 없이 코멘트를 가리키기만 하는 첨부(「캔버스 코멘트」 등)는 항목이 아니다.' \
-  '코멘트를 읽은 범위(모든 스레드, Claude 에게 보낸 스레드만, 읽지 못함)를 적는다.'; do
+  '첨부의 `코멘트 읽기 · ` 로 시작하는 줄은 읽은 범위를 적은 범위 줄이고 항목이 아니므로 나누기 전에 뺀다.' \
+  '같은 스레드를 둘 이상의 출처에서 읽었으면 스레드 id 로 합쳐 항목 하나로 하고' \
+  '코멘트를 읽은 범위(`모든 스레드`, `일부`, `못 읽음`)를 적는다.'; do
   if grep -qF -- "$lit" "$PLUGIN_ROOT/skills/visual/references/contract.md"; then
     ok "visual 계약이 읽은 코멘트의 범위를 적는다 — 「${lit}」"
   else
     bad "visual 계약의 코멘트 읽는 범위" "「${lit}」가 없다"
+  fi
+done
+# The seat reads the comments before it writes the answer down, in a fixed tool
+# order and line form, and a canvas it could not read whole is asked about.
+for lit in \
+  '**Before a revision answer is written, the seat reads the canvas comments.**' \
+  'then read the canvas comments the answer asks for by the next paragraph' \
+  '`ToolSearch("select:ArtifactComments,mcp__claude-artifacts__read_all_comments")`' \
+  'For each URL call `read_comments`, then call `read_all_comments` unless that reply says it returned every thread.' \
+  '코멘트 읽기 · <화면 id|디자인 시스템> · <캔버스 URL> · 모든 스레드 <n>건' \
+  '- 코멘트 <스레드 id> — 「<위치>」 <문면>' \
+  '`화면 <id>: 코멘트 <스레드 id> — <문면>`, one line each, before `## 첨부 결정`' \
+  'any scope line reads `일부` or `못 읽음`** — do not call `halt-answer`.' \
+  '- `읽은 것만으로 고친다` — ' \
+  '- `계정을 맞춘 뒤 다시 읽는다` — ' \
+  '- `나중에 답한다` — ' \
+  'a `수정 요청` with neither a note nor a comment read is asked again for its request'; do
+  if grep -qF -- "$lit" "$PLUGIN_ROOT/skills/autopilot/references/act2-seat.md"; then
+    ok "좌석 절차가 답을 적기 전에 코멘트를 읽는다 — 「${lit}」"
+  else
+    bad "좌석 절차의 코멘트 읽기" "「${lit}」가 없다"
+  fi
+done
+# No text of the plugin tells a person to send a comment to Claude: sending one
+# starts a Claude on claude.ai editing the canvas before the answer.
+for old in 'Claude 에게 보내거나' 'Claude 에게 보내고' 'Claude 에게 보낸 뒤' 'Claude 에게 보냅니다' 'send the comments to move to Claude'; do
+  vp_hits=$(grep -rlF -- "$old" "$PLUGIN_ROOT")
+  if [ -z "$vp_hits" ]; then
+    ok "플러그인에 코멘트를 보내라는 문구 「${old}」가 없다"
+  else
+    bad "코멘트를 보내라는 문구" "「${old}」가 남았다: $vp_hits"
   fi
 done
 if grep -qF -- '그 런이 기대하는 줄(진입 때 읽은 줄 — 디자인 시스템 국면의 `발행-실패` 에 대한 `다시 발행` 이면 실패 기록의 `기대 확인=` 조각, 그 조각이 없거나 `없음` 이면 다른 문서 키의 `사람 승인` 은 모두 다른 줄 — 또는 그 런이 스스로 고쳐 쓴 줄)과 다르고 다른 문서 키의 `사람 승인` 이면 줄을 지우지도 쓰지도 않고 멈춘다' "$VP_SIDECAR"; then
@@ -1224,8 +1270,8 @@ done
 # The literals below are what the re-attachment needs to be issued at all and
 # issued safely: the cut classes — `한도 종료` among them, which qualifies on its
 # class alone — and the envelope that tells a limit crash filed `크래시` from a
-# broken stage, the session-started probe, the attempt cap, the reset-time
-# hold, the flag itself, and the continuation prompt — which must be one string
+# broken stage, the session-started probe, the attempt cap, the hold on a
+# parked segment, the reset-time hold, the flag itself, and the continuation prompt — which must be one string
 # in both copies, since a slash command in its place restarts the skill.
 # A crash whose row reads `일시 원인=예` — a dropped connection or a server
 # error — qualifies too, on the shift's own turn as the evidence the connection
@@ -1255,6 +1301,7 @@ for pair in "리드:$AP_ROUTER" "교대:$RS_CORPUS"; do
     '"session_id":"<세션 id>"' \
     'Four or more means the original and three re-attachments all ended cut' \
     'and only a cut adds to this count' \
+    'Its segment is not parked, or a later row lifted the park.' \
     'A limit must have cleared first.' \
     '`종단 부류=크래시` and `일시 원인=예`' \
     '`일시 원인=예`**, whatever the stage kind' \
@@ -2048,7 +2095,10 @@ for pair in "리드:$AP_ROUTER" "교대:$RS_CORPUS"; do
     '#### Planning the segments|Any other refusal with exit 2 naming a predecessor that no ledger shows landed — a slice the document does not declare, or one whose `레포` is not a target of this run — is the same ending: a run cannot gain a `선행 착지` row after its kickoff, so say in the handoff that a new run with that row is what plans the slice.' \
     '#### Planning the segments|When an earlier pass already made the slice'"'"'s derived branch and worktree (the `슬라이싱` entry'"'"'s branch and worktree), planning it again does not cut them a second time: skip calls 1 and 2 and issue call 3 alone.' \
     '#### Merging and applying a segment|**Whatever the review policy, merge a segment only when its snapshot `머지 대기` is empty.** A non-empty `머지 대기` names the predecessors, by `선행` or `머지 순서`, that have not landed yet: do other work, or wait as 「Waiting on a stage」 chooses.' \
-    '#### Merging and applying a segment|A refusal with exit 3 that names such a predecessor and its `상태` means the same — wait — whether the refused act was the merge or another act leaving the worktree whose grade the gate could not read; it is not **Any other cause** below, and nothing is written for it. A predecessor that was parked has already parked this segment through its cone.' \
+    '#### Merging and applying a segment|A refusal with exit 3 that names such a predecessor and its `상태` means the same — wait — whether the refused act was the merge or another act leaving the worktree whose grade the gate could not read; it is not **Any other cause** below, and nothing is written for the refusal itself.' \
+    '#### Merging and applying a segment|**A direct predecessor in `머지 대기` whose last `segment` row is `park` parks this segment too, and this segment'"'"'s own rows have to say so**, because the predecessor'"'"'s cone does not record why this one stopped: when nothing is left on it but the merge and what follows the merge (a deferred review, an apply) and it has no cause of its own, write its `park` row (with the plan row'"'"'s `선행`), then `act --kind blocked -- 스코프=cone 원인=막힘 '"'"'사유=선행 park'"'"' '"'"'근거=머지 대기 <those predecessors>'"'"' '"'"'앵커 세그먼트=<id>'"'"' '"'"'미완 선행=<those predecessors, comma-joined>'"'"'`.' \
+    '#### Merging and applying a segment|In a chain start from the predecessor'"'"'s side, since the gate takes a `미완 선행` token only while that predecessor'"'"'s last row is `park`. Write neither row again when both already stand, and only the cone row when the `park` row stands alone. Read the way back from the snapshot each time, never from a change you saw happen: a segment whose `segments[]` `사람 park` is `false` and that has a `cone_blocks[]` element whose `reason` is `선행 park` goes back to `상태=실행중` with a `segment` row, and its `다음` is read again, once no predecessor its `머지 대기` names reads `park` as its `segments[]` `상태` — an empty `머지 대기` included, as after the predecessor landed. Put every such segment back before you settle the termination clauses.' \
+    '#### Merging and applying a segment|**A segment whose `사람 park` is `true` stays `park` when its predecessors are released**, because a person'"'"'s answer may be what stopped it: write no `미완 선행` cone for it, and settle the termination clauses without putting it back. It goes back to `상태=실행중` only when a person, asked with a `사람-결정` on that segment after its `park` row, answered to resume it, and that row carries `'"'"'재개 승인=<승인 id>'"'"'`; the gate refuses the cone and any other such row with exit 3. When the answer that may have stopped it did not direct a stop and its predecessors are released, ask that question; a segment that already took its two such questions of the run stays `park`.' \
     '#### Merging and applying a segment|Never merge or rebase the moved base into a branch yourself: only a `베이스 해소` dispatch does that, and what it adds is reviewed before it merges.'
   do
     head=${spec%%|*}; lit=${spec#*|}
@@ -2171,6 +2221,11 @@ for pair in "리드:$AP_ROUTER" "교대:$RS_CORPUS"; do
 done
 check "교대 사본에 운반 행위의 대조 거절 문장이 한 번 실린다" \
   "$(mo_count "$(unfenced "$RS_SKILL")" '**A carry act (`--carry-answer`) refused this way is not the carry table'"'"'s `3` either**: write the same two rows, and do not carry that answer again in this run.')" "1"
+# A free-text answer the segment goes on from is told from one that stopped it
+# only by the `segment` row the shift writes after spending it, so the shift's
+# body, which every shift loads, has to ask for that row.
+check "교대 본문에 자유 입력 답을 소비한 뒤 진행 행을 쓰라는 문장이 한 번 실린다" \
+  "$(mo_count "$(unfenced "$RS_SKILL")" '**After `자유 입력 소비`, unless the answer directs a stop now or later, write the `segment` row the gate'"'"'s output names**: without it a later `park` reads as the person'"'"'s stop.')" "1"
 # The carry table's own file says it too, in a paragraph right after the table,
 # because item 8 of the halt-answer files hands every carry exit to that table.
 ha1_file="$PLUGIN_ROOT/skills/autopilot-router-shift/references/halt-answer-1.md"
@@ -2481,7 +2536,8 @@ for h in '#### Dispatching the audit stage' \
          '#### Merging and applying a segment' \
          '#### Re-dispatching the implementation after review findings' \
          '### Merging a segment and recording it' \
-         '### Stopping one segment for a person'; do
+         '### Stopping one segment for a person' \
+         '### Holding a key whose stage halt waits for a person'; do
   n_body=$(grep -cxF -- "$h" "$RS_SKILL" || true)
   n_refs=$(grep -lxF -- "$h" "$RS_REFS"/*.md | wc -l | tr -d ' ')
   check "교대 「${h#\#* }」 가 본문에 없고 references 한 파일에만 표제로 있다" "${n_body:-0}|${n_refs}" "0|1"
@@ -2720,6 +2776,28 @@ done <<'EOF'
 사람 둔 어긋남 판독|_common/pipeline-sidecar.md|Remove every whitespace character from the record's first `**스텝**` value and turn each of `—`, `–`, `‒`, `―` and `−` into `-`; the record is a kept-drift stop when what is left contains `CFI-U3BT-STOP` and, after it, `사람둔어긋남`.
 사람 둔 어긋남 판독|autopilot-router-shift/references/halt-answer-1.md|Remove every whitespace character from the record's first `**스텝**` value and turn each of `—`, `–`, `‒`, `―` and `−` into `-`; the record is a kept-drift stop when what is left contains `CFI-U3BT-STOP` and, after it, `사람둔어긋남`.
 금지 절 표시|_common/approval-reflection.md|, or whose colliding binding sentence stands in one of those sections,
+방향 후보|visual/references/contract.md|**저자는 하나만 받는다.** 후보마다 새 저자 하나를 띄우고
+방향 후보|visual/references/contract.md|고르지 않은 후보의 파일과 설명은 저자에게도 검토자에게도 주지 않는다.
+방향 후보|visual/references/contract.md|사람이 `지금 디자인 시스템으로 만든다` 를 고른 때의 첫 생성과, 그 화면을 이어 하는 호출(`direction` 의 `선택 tokens.css` 가 `없음` 이 아니고 지금 `tokens.css` 의 sha256 과 다른 때)도 아래 규칙을 따른다.
+방향 후보|visual/SKILL.md|When it is back, read `system.md` once more: a usable one that appeared meanwhile goes to the two items below.
+방향 후보|visual/SKILL.md|and write `system.md` last, as below without a `**확인**` line
+방향 후보|visual/SKILL.md|an earlier call already moved the tokens; copy nothing and go on with it.
+방향 후보|visual/SKILL.md|so read its `system.md` again as Step 1.3 does, right before the copy, and go by what stands there now
+방향 후보|visual/SKILL.md|Any other usable one → overwrite nothing in `docs/visual-system/`.
+방향 후보|visual/references/contract.md|그 후보에 걸리는 `**특징**`·`**의도 표현**` 줄(`sidecar.md` §7), 씨앗 파일을 더한 금지 목록과 `system.md` 의 `**금지 해제**` 줄
+방향 후보|visual/references/contract.md|`--lifts` 는 그 후보의 `**의도 표현**` 줄과 지금 `system.md` 의 `**금지 해제**` 줄만 담은 트리 밖 임시 파일이다.
+방향 후보|visual/references/contract.md|선택으로 쓰지 않고 그 후보를 바탕으로 한 고치기로 다루며 고치기 횟수에 넣는다.
+방향 후보|visual/references/contract.md|저자가 봉투를 돌려주지 않거나 부모가 거절할 봉투만 돌려주면 같은 입력으로 새 저자를 한 번 더 띄운다.
+방향 후보|visual/SKILL.md|a text that says what to change makes the answer `고치거나 섞기` with that candidate as the base, and it counts toward the three
+방향 후보|visual/SKILL.md|Set the record to `대기` only when `direction` prints all of the round's first three on its `후보` line
+방향 후보|visual/SKILL.md|with the chosen candidate's `**특징**` and `**의도 표현**` lines moved into it byte for byte
+방향 후보|visual/SKILL.md|a sidecar standing does not keep it from opening
+방향 후보|visual/SKILL.md|No candidates are opened here unless the person answers `방향을 바꿔 다시 생성` after the third failed round
+방향 후보|visual/SKILL.md|make no candidates and leave the candidate record as it is, but still write the answer file
+방향 후보|visual/SKILL.md|Beside a sidecar the question has one more 옵션, `후보 없이 이어 간다`
+방향 후보|visual/SKILL.md|ask nothing about it, open no round and go on without a candidate
+방향 후보|visual/SKILL.md|**When the answer opens a round, write the record's head in the same step as the file**
+방향 후보|visual/SKILL.md|The unattended publish stage does not read the candidate record here: with no `**방향**` line it generates again without a candidate.
 EOF
 # The implementation builds a line the approval kept as the document has it
 # and stops for nothing: no instruction to write the kept-drift stop may come
@@ -2741,6 +2819,89 @@ for f in _common/approval-reflection.md design-reconverge/SKILL.md; do
   n=$(grep -cF -- '실패 — <종단>' "$SK/$f" || true)
   n2=$(grep -cF -- '실패 — <the end>' "$SK/$f" || true)
   check "반영 종단 ${f} 가 두 번째 같은 종단에 실패 줄을 쓰지 않는다" "$(( ${n:-0} + ${n2:-0} ))" "0"
+done
+# ---------------------------------------------------------------------------
+# The visual review judges completeness on the render, and what it could not
+# get fixed reaches the person who approves. The contract holds the axis, its
+# four items, the cap pass and the author's look at its own render; the two
+# generating skills each name the cap pass where they stop at the cap and keep
+# the third round's bytes unpolished; the two places that ask for approval show
+# the findings left. A copy that loses one passes a plain screen on zero
+# findings, passes bytes no reviewer saw, stops where it should go on, or
+# drops the findings left without anyone seeing them, and stays green.
+# ---------------------------------------------------------------------------
+while IFS='|' read -r who file lit; do
+  [ -n "$file" ] || continue
+  n=$(grep -cF -- "$lit" "$SK/$file" || true)
+  check "$who ${file} 가 「${lit}」 을 싣는다" "$([ "${n:-0}" -ge 1 ] && echo 예 || echo 아니오)" "예"
+done <<'EOF'
+완성도 축|visual/references/contract.md|**여섯 축**
+완성도 축|visual/references/contract.md|6. **시각적 완성도** — 렌더 이미지에서 아래 네 항목을 화면마다 판정한다.
+완성도 축|visual/references/contract.md|- `위계` — 첫 화면에서 이 화면의 주된 정보나 행동이
+완성도 축|visual/references/contract.md|- `여백과 밀도` — 한 그룹 안의 간격이
+완성도 축|visual/references/contract.md|- `구성` — 쓰임이 다른 구역이 눈으로 갈리고
+완성도 축|visual/references/contract.md|- `정렬` — 같은 단의 요소가 시작선이나 끝선을 함께 쓰고
+완성도 축|visual/references/contract.md|렌더가 있는데 이 줄이나 항목이 빠진 회차는 판정을 내지 못한 회차다.
+상한 통과|visual/references/contract.md|셋째 회차가 유효한 판정을 냈고, 막는 발견이 시각적 완성도 발견뿐이면 상한 통과다.
+상한 통과|visual/references/contract.md|하나라도 있거나 셋째 회차가 판정을 내지 못했으면 상한 통과가 아니고
+상한 통과|visual/references/contract.md|수정 반영 회차에는 상한 통과가 없다
+상한 통과|visual/SKILL.md|except on a 상한 통과 (`contract.md` §3), when only completeness findings are left after a third round that gave a valid verdict
+상한 통과|visual/SKILL.md|After the third failed round that is not a 상한 통과, AskUserQuestion
+상한 통과|visual/SKILL.md|On `ACCEPT` or a 상한 통과 (`contract.md` §3)
+상한 통과|visual-unattended/SKILL.md|The one exception is a 상한 통과 (`contract.md` §3)
+상한 통과|visual-unattended/SKILL.md|After the third failed round, a 상한 통과 (`contract.md` §3) goes to Step 4; any other halts at `review-cap`
+셋째 회차 바이트|visual/references/contract.md|**생성 검토의 셋째 회차는 `REJECT` 여도 다듬지 않는다.** 그 회차의 검토자가 본 뒤에는 화면 파일의 바이트를 바꾸지 않는다
+셋째 회차 바이트|visual/references/contract.md|다듬기도 토큰 블록 채우기도 하지 않는다. 그래서 그 회차의 `scan` 에 남은 토큰 블록 발견은 수정 목록 건수에 그대로 센다.
+셋째 회차 바이트|visual/references/contract.md|`3회 — 수정 목록 <n>건 — 건너뜀`
+셋째 회차 바이트|visual/references/contract.md|수정 반영 회차는 저자가 검토보다 먼저 고치므로 이 문단에 해당하지 않는다
+셋째 회차 바이트|visual/references/sidecar.md|생성 검토의 셋째 회차는 수정 목록이 있어도 `건너뜀` 이다
+셋째 회차 바이트|visual/SKILL.md|`REJECT` in round 1 or 2 → build the fix list and polish it
+셋째 회차 바이트|visual/SKILL.md|but do not polish: the screen files keep the bytes that round's reviewer saw
+셋째 회차 바이트|visual/SKILL.md|`REJECT` in round 3 → build the fix list and write the `**다듬기**` line with `건너뜀`
+셋째 회차 바이트|visual-unattended/SKILL.md|in rounds 1 and 2 polish it per `contract.md` §7
+셋째 회차 바이트|visual-unattended/SKILL.md|in round 3 do not polish it: the screen files keep the bytes that round's reviewer saw, and the `**다듬기**` line reads `건너뜀`
+자기 확인|visual/references/contract.md|**자기 확인.** 생성한 화면을 쓰고 토큰 블록을 채운 뒤, 첫 검토 회차 전에
+자기 확인|visual/SKILL.md|run the 자기 확인 of `contract.md` §6 once before the first review round
+자기 확인|visual-unattended/SKILL.md|run the 자기 확인 of `contract.md` §6 once before the first review round
+남은 완성도 발견|visual/references/sidecar.md|- <화면 id> · <항목> · <렌더의 자리> — <까닭>
+남은 완성도 발견|visual/SKILL.md|that screen's lines of `### 남은 완성도 발견`
+남은 완성도 발견|visual/SKILL.md|「완성도 판정 안 함 — 렌더 불가」
+남은 완성도 발견|visual-publish-unattended/SKILL.md|a group headed 「남은 완성도 발견 — 발행을 막지 않음」 with those screens' lines alone
+남은 완성도 발견|visual-publish-unattended/SKILL.md|「완성도 판정 안 함 — 렌더 불가」
+남은 완성도 발견|visual/SKILL.md|shown whatever `**검토 렌더**` reads
+남은 완성도 발견|visual/SKILL.md|「아래 발견은 렌더를 찍은 마지막 검토의 것이고, 그 뒤 바뀐 화면은 다시 판정하지 않았습니다」
+남은 완성도 발견|visual-publish-unattended/SKILL.md|The group, the count and the added risk stand whatever the sidecar's `**검토 렌더**` reads.
+남은 완성도 발견|visual-publish-unattended/SKILL.md|「아래 발견은 렌더를 찍은 마지막 검토의 것이고, 그 뒤 바뀐 화면은 다시 판정하지 않았습니다」
+검토 렌더 쓰기|visual/references/sidecar.md|`**검토**` 줄을 쓰는 모든 쓰기가 같은 쓰기에서 이 줄도 쓴다
+검토 렌더 쓰기|visual/references/sidecar.md|`**검토**` 줄을 쓰지 않는 쓰기는 이 줄을 바이트 그대로 옮긴다
+검토 렌더 쓰기|visual/references/contract.md|같은 쓰기에서 `**검토 렌더**` 줄도 `sidecar.md` §2 의 규칙으로 쓴다
+검토 렌더 쓰기|visual/SKILL.md|update `**검토**` and, in the same write, `**검토 렌더**` by the rule of `sidecar.md` §2
+검토 렌더 쓰기|visual/SKILL.md|write `**검토**` as that paragraph says and `**검토 렌더**` by the rule of `sidecar.md` §2 in the same write
+검토 렌더 쓰기|visual/SKILL.md|in the same sidecar write that sets `**검토**` and `**검토 렌더**` (`sidecar.md` §2)
+검토 렌더 쓰기|visual-unattended/SKILL.md|writes the `**검토 렌더**` line by the rule of `sidecar.md` §2
+검토 렌더 쓰기|visual-publish-unattended/SKILL.md|That write also sets the `**검토 렌더**` line by the rule of `sidecar.md` §2
+이관 수정본의 발견|visual-publish-unattended/SKILL.md|`${CC_PIPELINE_RUN_DIR}/visual-migration/<s>.<the screen file's name>.review`
+이관 수정본의 발견|visual-publish-unattended/SKILL.md|Write the record first and the copy after it
+이관 수정본의 발견|visual-publish-unattended/SKILL.md|A name ending `.review` is a review record, never a copy
+이관 수정본의 발견|visual-publish-unattended/SKILL.md|When sub-step 2 published a regeneration copy, whichever invocation wrote it, the same write takes the revision's result from the review record beside that copy
+이관 수정본의 발견|visual-publish-unattended/SKILL.md|and it replaces this screen's lines of `### 남은 완성도 발견` with the record's
+이관 수정본의 발견|visual-publish-unattended/SKILL.md|「화면 <id> 의 남은 완성도 발견을 갱신하지 못했습니다 — 보이는 발견은 앞선 버전의 것입니다」
+이관 수정본의 발견|visual-publish-unattended/SKILL.md|a record with no copy of its name beside it, or whose `**사본 sha256**` is not that copy's, was cut off between the two writes and is not read
+이관 수정본의 발견|visual-publish-unattended/SKILL.md|or the one line `그대로` when there is no such record
+이관 수정본의 발견|visual-publish-unattended/SKILL.md|in the latest record of every other screen whose copy is not published yet, and leaves the rest of that record byte for byte
+검토 렌더 쓰기|visual/references/sidecar.md|국면이 시작할 때 값이 `불가(환경)` 이었고 그 국면이 사이드카의 화면을 모두 검토하지는 않았으면 `불가(환경)` 으로 둔다
+이관 수정본의 발견|visual-publish-unattended/SKILL.md|remove every regeneration copy of that screen, of any serial, and every review record of it
+이관 수정본의 발견|visual/references/sidecar.md|수정본을 발행한 화면에서는 `**검토**`·`**검토 렌더**`·`**다듬기**`·`**레퍼런스 입력**` 줄과 그 화면의 `### 남은 완성도 발견` 줄도 같은 쓰기에서 바뀐다
+EOF
+# A copy an earlier invocation wrote is published by a later one, so a write
+# tied to the invocation that made the copy leaves the previous version's lines.
+n=$(grep -cF -- 'of this invocation wrote' "$SK/visual-publish-unattended/SKILL.md" || true)
+check "이관 수정본의 발견 visual-publish-unattended/SKILL.md 가 이번 호출이 쓴 사본으로 좁히지 않는다" "${n:-0}" "0"
+# The notice that nothing was rendered is added to the findings left; a copy
+# that shows it in their place hides them from the person who approves.
+for file in visual/SKILL.md visual-publish-unattended/SKILL.md; do
+  n=$(grep -cF -- '「완성도 판정 안 함 — 렌더 불가」 instead' "$SK/$file" || true)
+  check "남은 완성도 발견 ${file} 가 렌더 불가 안내로 발견을 대신하지 않는다" "${n:-0}" "0"
 done
 # ---------------------------------------------------------------------------
 # A base resolution narrows its push check to the files both sides of the merge

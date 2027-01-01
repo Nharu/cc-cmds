@@ -98,6 +98,12 @@
 경로	notify-macos	plugins/cc-cmds/hooks/gate-pretool.sh
 경로	notify-macos	plugins/cc-cmds/hostq/**
 경로	notify-macos	plugins/cc-cmds/hooks/stage-cache-keepalive.sh
+# Options after the pattern become patterns only in the `pgrep` and `pkill` of
+# macOS, so the hook that refuses them is checked against the real `pgrep` on
+# this leg. The hook sources the host queue's command splitter.
+경로	notify-macos	scripts/test-process-kill-pretool-hook.sh
+경로	notify-macos	plugins/cc-cmds/hooks/process-kill-pretool.sh
+경로	notify-macos	plugins/cc-cmds/hostq/classify.sh
 경로	notify-macos	tests/fixtures/active-notify-lifecycle/**
 경로	notify-macos	tests/fixtures/active-notify-hooks/**
 경로	notify-macos	tests/fixtures/lint-bash-portability/**

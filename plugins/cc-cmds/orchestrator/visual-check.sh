@@ -50,6 +50,19 @@
 #                      there once and equal are the token-color and
 #                      token-space findings on its content lines dropped;
 #                      external-ref and ban item findings there stay.
+#         font-block   (only with --tokens) the screen's font block, found by
+#                      the token block's line rule with the opening line
+#                      `<style data-cc-fonts>`, against the fingerprint line
+#                      `/* cc-fonts sha256=<64 hex> */` that ends the tokens
+#                      file when fonts are carried: the sha256 of the bytes
+#                      between the two lines. Fingerprint and no block → a
+#                      finding on line 1; other content, or a block with no
+#                      fingerprint → one on the opening line; two or more
+#                      blocks → one on the second opening line.
+#       Every rule but token-block and asset-region reads the screen without
+#       its font bytes — an equal font block as empty lines, any other with the
+#       value after `base64,` dropped — and so does the text of a finding line.
+#       size and system --form read it the same way.
 #         asset-region an asset region of the screen that does not stand. An
 #                      expanded region runs from the raw line whose trimmed
 #                      text is `<!-- cc-asset:<id> 시작 sha256=<64 hex> -->`
@@ -112,6 +125,14 @@
 #       is reported as lifted only. A seed id whose pattern in the read list is
 #       one the seed names on an `# 옛 패턴: <id> | <pattern>` line runs with
 #       the seed's current pattern.
+#       With --tokens, the fonts the design system chose are read from
+#       `fonts.json` in the tokens file's directory (`visual-fonts.py
+#       choices`); without --tokens or that file there are none. When there are
+#       any, a last header line `# 글꼴: <family>(<kind>), …` follows, and the
+#       `마크업` items `serif-display` and `mono-label` pass a declaration that
+#       names a chosen serif (monospace) family, the generic `serif`
+#       (`monospace`) after it included: a line is a finding only when it still
+#       matches with those names masked inside that declaration.
 #   size <screen file>
 #       Print the number of start tags (`<` followed by a letter) outside
 #       comments and script.
@@ -324,7 +345,8 @@
 #       that holds: `다시 묻기 — 기록에 기계 검사 조각 없음` (the record's
 #       `**관측 상세**` has no `기계 검사 sha256=` piece),
 #       `다시 묻기 — 승인이 받지 않는 발견 <rule id>, …` (an `external-ref`,
-#       `token-block`, `token-undefined` or `dc-skeleton` finding),
+#       `token-block`, `font-block`, `token-undefined` or `dc-skeleton`
+#       finding),
 #       `다시 묻기 — 기계 검사 결과가 다르다` (the scan output's sha256 is not
 #       the piece), else `승인 가능 — 기계 검사 결과가 기록과 같다`. Exit 0
 #       approvable, 1 ask again. Writes nothing outside its temporary
@@ -336,6 +358,17 @@
 #       count, and the `confirm` line (see `cmd_run_state`). The generation and
 #       publish stages and the gate read the phase state here and nowhere
 #       else. Exits 0.
+#   direction <design doc> [--input <file>] [--run-dir <dir> --ledger <file>]
+#       Print the state of the document's direction candidates on ten fixed
+#       lines — the record's state, run, input match, round, showable candidates
+#       and selection — and, with a run, four more on its `방향-판정` records
+#       (see `cmd_direction`). `--input` is the interview record or the
+#       direction answer file; an interview record is not compared with a
+#       selection made in an attended call. A malformed record is a line, not an
+#       exit code. Exits 0.
+#   direction <design doc> --chosen
+#       Print the paths of the chosen candidate's screen and token files, and
+#       of no other candidate. Exit 1 when there is no standing selection.
 #   approval-standing <design doc> --run-dir <dir> --ledger <file> --manifest <file>
 #       Print whether a person's screen approval still stands on the canvases
 #       of the sidecar. The answers are the sidecar's own approval lines and the
@@ -453,11 +486,13 @@
 #       runtime-repin --record: ask again; approval-rescan: ask again;
 #       reuse: not reusable; answer-current: an answer to an earlier design;
 #       system --owner: not this document's; system
-#       --form: `사이드카 없음` or `형식 어긋남 <screen file>`; stopped:
+#       --form: `사이드카 없음` or `형식 어긋남 <screen file>`;
+#       direction --chosen: no standing selection; stopped:
 #       the block cannot be read
 #   2 — usage error, an unreadable file, a malformed ban list or pattern,
 #       --bans while the shipped `visual-bans.seed` cannot be read, a
 #       --tokens file that is missing or contains `</style` (any case), a
+#       `fonts.json` beside it that is there but cannot be read (scan), a
 #       screen that ends inside a comment, a tag, a template string or an
 #       unclosed <style>/<script>, or whose CSS or script block comment is
 #       still open at its </style>/</script> or closing attribute quote
@@ -477,7 +512,7 @@
 set -euo pipefail
 
 usage() {
-  echo "사용법: visual-check.sh scan <화면>... [--bans <파일>] [--lifts <system.md>] [--tokens <tokens.css>] [--form DC|일반] | size <화면> | approval <설계 문서> [--screens <id>,<id>…] | screen-states <설계 문서> | next-batch <설계 문서> [--exclude <id>,<id>…] | approval-migrate <설계 문서> | drift <설계 문서> [--screens <id>,<id>…] | bundle <설계 문서> [--screen <id>] [--lines] | binding <설계 문서> | system <설계 문서> [--owner | --form] | confirm <설계 문서> | system-users <설계 문서> [--also <hex>] | runtime-users <설계 문서> | runtime-repin <설계 문서> --scan <파일> [--record <기록>] | approval-rescan <화면>... --bans <파일> --record <기록> [--lifts <system.md>] [--tokens <tokens.css>] [--form DC|일반] | run-state <설계 문서> --run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트> | approval-standing <설계 문서> --run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트> | answer-current <설계 문서> --record <중단 기록> | drift-disposition <설계 문서> [--run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트>] | reuse <설계 문서> --record <기록> | pin <설계 문서> | since-approval <설계 문서> | stopped <설계 문서> | scan-new <기준선 검사 파일> <후보 검사 파일> <기준선 디렉터리> <후보 디렉터리>" >&2
+  echo "사용법: visual-check.sh scan <화면>... [--bans <파일>] [--lifts <system.md>] [--tokens <tokens.css>] [--form DC|일반] | size <화면> | approval <설계 문서> [--screens <id>,<id>…] | screen-states <설계 문서> | next-batch <설계 문서> [--exclude <id>,<id>…] | approval-migrate <설계 문서> | drift <설계 문서> [--screens <id>,<id>…] | bundle <설계 문서> [--screen <id>] [--lines] | binding <설계 문서> | system <설계 문서> [--owner | --form] | confirm <설계 문서> | system-users <설계 문서> [--also <hex>] | runtime-users <설계 문서> | runtime-repin <설계 문서> --scan <파일> [--record <기록>] | approval-rescan <화면>... --bans <파일> --record <기록> [--lifts <system.md>] [--tokens <tokens.css>] [--form DC|일반] | run-state <설계 문서> --run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트> | direction <설계 문서> [--input <인터뷰 기록|방향 답 파일>] [--run-dir <런 디렉터리> --ledger <원장>] | direction <설계 문서> --chosen | approval-standing <설계 문서> --run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트> | answer-current <설계 문서> --record <중단 기록> | drift-disposition <설계 문서> [--run-dir <런 디렉터리> --ledger <원장> --manifest <매니페스트>] | reuse <설계 문서> --record <기록> | pin <설계 문서> | since-approval <설계 문서> | stopped <설계 문서> | scan-new <기준선 검사 파일> <후보 검사 파일> <기준선 디렉터리> <후보 디렉터리>" >&2
   exit 2
 }
 
@@ -549,8 +584,9 @@ REF_IMPORT="@import[[:space:]]+(\"[^\"]*\"|${SQ}[^${SQ}]*${SQ})"
 # macOS awk aborts with `illegal byte sequence` on a substr that cuts a
 # multi-byte character (Hangul in a string or comment) in half. A character's
 # bytes always land in one stream, so the streams stay valid text.
+# $3 is the screen name an error line shows when $1 is a font_view copy.
 split_streams() {
-  LC_ALL=C awk -v out="$2" -v file="$1" '
+  LC_ALL=C awk -v out="$2" -v file="${3:-$1}" '
     BEGIN { mode = "html"; hc = 0; cc = 0; jc = 0; intag = 0; q = ""; aeq = 0; aval = 0; sattr = 0; cq = ""; jq = ""; tk = 0; lost = "" }
     {
       line = $0; n = length(line); css = ""; mk = ""; js = ""; jline = 0; esc = 0; i = 1
@@ -698,11 +734,176 @@ split_streams() {
   ' "$1"
 }
 
+# font_view <screen file> <tokens file or -> <copy path> <found file> — set
+# FONT_VIEW to the file the other rules read: the screen itself when it holds
+# no font block, else a copy with the same line numbers and no font bytes. One
+# block whose content has the sha256 of the tokens file's fingerprint line (its
+# last line) leaves empty lines; otherwise only the value after `base64,` is
+# dropped, in every block. With a tokens file, the `font-block\t<line>` finding
+# the block draws, if any, is appended to the found file.
+font_view() {
+  local mark='' n o c second same=0
+  FONT_VIEW=$1
+  if [ "$2" != - ]; then
+    mark=$(LC_ALL=C awk '
+      { sub(/\r$/, "") }
+      $0 != "" { l = $0 }
+      END {
+        p = "/* cc-fonts sha256="; v = substr(l, length(p) + 1, 64)
+        if (l == p v " */" && length(v) == 64 && v ~ /^[0-9a-f]+$/) print v
+      }
+    ' "$2")
+  fi
+  : > "$3.body"
+  LC_ALL=C awk -v body="$3.body" '
+    { s = "" }
+    index($0, "<style data-cc-fonts>") || index($0, "</style>") { s = $0; gsub(/^[[:space:]]+|[[:space:]]+$/, "", s) }
+    !inb { if (s == "<style data-cc-fonts>") { inb = 1; at = FNR; bn = 0 }; next }
+    s == "</style>" {
+      inb = 0; k++
+      if (k == 1) { o = at; c = FNR; for (i = 1; i <= bn; i++) print b[i] > body }
+      else if (k == 2) second = at
+      next
+    }
+    k == 0 { b[++bn] = $0 }
+    END { print k + 0, o + 0, c + 0, second + 0 }
+  ' "$1" > "$3.marks"
+  read -r n o c second < "$3.marks"
+  if [ "$n" = 1 ] && [ -n "$mark" ] && [ "$(sha256_of "$3.body")" = "$mark" ]; then same=1; fi
+  if [ "$2" != - ]; then
+    if [ "$n" = 0 ]; then
+      [ -z "$mark" ] || printf 'font-block\t1\n' >> "$4"
+    elif [ "$n" != 1 ]; then
+      printf 'font-block\t%s\n' "$second" >> "$4"
+    elif [ "$same" = 0 ]; then
+      printf 'font-block\t%s\n' "$o" >> "$4"
+    fi
+  fi
+  [ "$n" != 0 ] || return 0
+  FONT_VIEW=$3
+  if [ "$same" = 1 ]; then
+    LC_ALL=C awk -v o="$o" -v c="$c" 'FNR > o + 0 && FNR < c + 0 { print ""; next } { print }' "$1" > "$3"
+    return 0
+  fi
+  # The closing lines are read first, so an opening line with none is no block.
+  LC_ALL=C awk '
+    { s = "" }
+    index($0, "<style data-cc-fonts>") || index($0, "</style>") { s = $0; gsub(/^[[:space:]]+|[[:space:]]+$/, "", s) }
+    NR == FNR {
+      if (!inb) { if (s == "<style data-cc-fonts>") { inb = 1; at = FNR } }
+      else if (s == "</style>") { inb = 0; end[at] = FNR }
+      next
+    }
+    FNR < stop {
+      out = ""; r = $0
+      while ((p = index(r, "base64,")) > 0) {
+        out = out substr(r, 1, p + 6); r = substr(r, p + 7)
+        if (match(r, /^[^)"\047[:space:]]+/)) r = substr(r, RLENGTH + 1)
+      }
+      print out r; next
+    }
+    { if (FNR in end) stop = end[FNR]; print }
+  ' "$1" "$1" > "$3"
+}
+
 # hits <rule> <stream file> <regex> [i] — append `<rule>\t<line>` per match.
 hits() {
   local opt=-nE
   [ "${4:-}" = i ] && opt=-niE
   { grep "$opt" -- "$3" "$2" || true; } | cut -d: -f1 | awk -v r="$1" '{print r "\t" $1}' >> "$FOUND"
+}
+
+# font_hits <rule> <stream file> <regex> <families file> <generic name> —
+# `hits` for a ban item on a kind of font the design system chose. In each
+# `font`/`font-family` declaration whose value holds a chosen family, that
+# family and the generic name are masked inside that value alone, and a line is
+# a match only when it matches both as it stands and masked. A family is masked
+# as a whole list item, so choosing `Georgia` masks no `Georgia Pro`.
+font_hits() {
+  { grep -nE -- "$3" "$2" || true; } | cut -d: -f1 > "$WORK/fhits"
+  [ -s "$WORK/fhits" ] || return 0
+  LC_ALL=C awk -v gen="$5" '
+    # The length of a declaration value at the start of v. It ends at `;`, `}`,
+    # `<`, `>`, the next declaration, or a quote that opens no family name (the
+    # one closing a style attribute).
+    function value_len(v,   i, n, c, j, t) {
+      n = length(v)
+      for (i = 1; i <= n; i++) {
+        c = substr(v, i, 1)
+        if (index(";}<>", c)) return i - 1
+        if (c == "f" && substr(v, i, 40) ~ /^font(-family)?[[:space:]]*:/) return i - 1
+        if (c == "\"" || c == "\047") {
+          j = index(substr(v, i + 1), c); t = substr(v, i + 1, j - 1)
+          if (!j || t ~ /[<>=;{}"\047]/ || (i > 1 && substr(v, i - 1, 1) !~ /[[:space:],(]/)) return i - 1
+          i += j
+        }
+      }
+      return n
+    }
+    function is_size(s) {
+      sub(/^.*[[:space:]]/, "", s)
+      return s ~ /^[.0-9]/ || s ~ /\)$/ || s ~ /^(xx?-small|small|medium|large|x?x?x-large|smaller|larger)$/
+    }
+    # 1 for a chosen family, 2 for the generic name, 0 for any other item; ms
+    # and ml hold the place of the name in the item.
+    function item(it, short,   s, e, c, p, low, nm, l) {
+      sub(/[[:space:]]*![[:space:]]*[Ii][Mm][Pp][Oo][Rr][Tt][Aa][Nn][Tt][[:space:]]*$/, "", it)
+      sub(/[[:space:])]+$/, "", it)
+      s = 1; while (substr(it, s, 1) ~ /[[:space:]]/) s++
+      e = length(it); c = substr(it, e, 1)
+      if (c == "\"" || c == "\047") {
+        for (p = e - 1; p >= s && substr(it, p, 1) != c; p--) ;
+        if (p < s || (p > s && !short)) return 0
+        ms = p + 1; ml = e - p - 1
+        return (tolower(substr(it, ms, ml)) in fam) ? 1 : 0
+      }
+      low = tolower(substr(it, s)); ms = s; ml = length(low)
+      if (low in fam) return 1
+      if (low == gen) return 2
+      if (!short) return 0
+      for (nm in all) {
+        l = length(nm)
+        if (length(low) > l + 1 && substr(low, length(low) - l) == " " nm && is_size(substr(low, 1, length(low) - l - 1))) {
+          ms = e - l + 1; ml = l
+          return (nm in fam) ? 1 : 2
+        }
+      }
+      return 0
+    }
+    function mask(v, short,   n, i, c, q, its, k, cls, at, len, any, out) {
+      n = length(v); k = 1; its[1] = ""; q = ""
+      for (i = 1; i <= n; i++) {
+        c = substr(v, i, 1)
+        if (q != "") { if (c == q) q = "" }
+        else if (c == "\"" || c == "\047") q = c
+        else if (c == ",") { its[++k] = ""; continue }
+        its[k] = its[k] c
+      }
+      for (i = 1; i <= k; i++) { cls[i] = item(its[i], short); at[i] = ms; len[i] = ml; if (cls[i] == 1) any = 1 }
+      if (!any) return v
+      out = ""
+      for (i = 1; i <= k; i++) {
+        if (cls[i]) its[i] = substr(its[i], 1, at[i] - 1) " " substr(its[i], at[i] + len[i])
+        out = out (i > 1 ? "," : "") its[i]
+      }
+      return out
+    }
+    FILENAME == ARGV[1] { fam[tolower($0)] = 1; all[tolower($0)] = 1; next }
+    FILENAME == ARGV[2] { want[$1] = 1; next }
+    FNR == 1 { all[gen] = 1 }
+    !(FNR in want) { print ""; next }
+    {
+      out = ""; r = $0
+      while (match(r, /font(-family)?[[:space:]]*:/)) {
+        short = substr(r, RSTART, 5) != "font-"
+        out = out substr(r, 1, RSTART + RLENGTH - 1); r = substr(r, RSTART + RLENGTH)
+        l = value_len(r); out = out mask(substr(r, 1, l), short); r = substr(r, l + 1)
+      }
+      print out r
+    }
+  ' "$4" "$WORK/fhits" "$2" > "$WORK/masked"
+  { grep -nE -- "$3" "$WORK/masked" || true; } | cut -d: -f1 \
+    | awk -v r="$1" 'NR == FNR { h[$1] = 1; next } $1 in h { print r "\t" $1 }' "$WORK/fhits" - >> "$FOUND"
 }
 
 ext_refs() {
@@ -1118,6 +1319,20 @@ cmd_scan() {
   if [ -n "$bans" ] && [ -n "$lifts" ]; then
     read_intents "$lifts" "$banlist" "$lifted"
   fi
+  # The chosen fonts, `<kind>\t<family>` per line, come from the directory of
+  # the tokens file; a screen's own place never names them.
+  local fontdir fonts=''
+  : > "$WORK/chosen"
+  if [ -n "$tokens" ]; then
+    fontdir=$(dirname "$tokens")
+    if [ -e "$fontdir/fonts.json" ] || [ -L "$fontdir/fonts.json" ]; then
+      python3 -I "$(dirname "${BASH_SOURCE[0]}")/visual-fonts.py" choices "$fontdir" > "$WORK/chosen" 2> "$WORK/chosen.err" \
+        || { echo "visual-check.sh scan: 고른 글꼴을 읽을 수 없다: $(tail -n 1 "$WORK/chosen.err")" >&2; exit 2; }
+      fonts=$(awk -F '\t' '!seen[tolower($2)]++ { printf "%s%s(%s)", (n++ ? ", " : ""), $2, $1 }' "$WORK/chosen")
+    fi
+  fi
+  awk -F '\t' '$1 == "세리프" { print $2 }' "$WORK/chosen" > "$WORK/chosen.serif"
+  awk -F '\t' '$1 == "고정폭" { print $2 }' "$WORK/chosen" > "$WORK/chosen.mono"
 
   echo "# 검사 밖: 계산된 색(스크립트가 실행 중에 값을 이어 만드는 색)은 이 검사가 보지 못한다"
   if [ -n "$lifted" ]; then
@@ -1134,6 +1349,7 @@ cmd_scan() {
     echo "# 의도 통과: ${INTENT_PASS:-없음}"
     echo "# 의도 무시: ${INTENT_SKIP:-없음}"
   fi
+  [ -z "$fonts" ] || echo "# 글꼴: $fonts"
 
   local any=0 s id kind nature pat bo bc
   for f in "${fl[@]}"; do
@@ -1141,7 +1357,8 @@ cmd_scan() {
     rm -rf "$s"; mkdir "$s"
     FOUND="$WORK/found"
     : > "$FOUND"
-    split_streams "$f" "$s" || exit 2
+    font_view "$f" "${tokens:--}" "$WORK/view" "$FOUND"
+    split_streams "$FONT_VIEW" "$s" "$f" || exit 2
 
     { grep -nE -- "$CSS_HEX" "$s/css" || true; } | { grep -vE -- "$CSS_SELECTOR" || true; } \
       | cut -d: -f1 | awk '{print "token-color\t" $1}' >> "$FOUND"
@@ -1159,7 +1376,11 @@ cmd_scan() {
     while IFS="$(printf '\t')" read -r id kind nature pat; do
       [ -n "$id" ] && [ "$kind" != 판단 ] || continue
       case " $lifted $INTENT_IDS " in *" $id "*) continue ;; esac
-      if [ "$kind" = 마크업 ]; then
+      if [ "$kind:$id" = 마크업:serif-display ] && [ -s "$WORK/chosen.serif" ]; then
+        font_hits "$id" "$s/markup" "$pat" "$WORK/chosen.serif" serif
+      elif [ "$kind:$id" = 마크업:mono-label ] && [ -s "$WORK/chosen.mono" ]; then
+        font_hits "$id" "$s/markup" "$pat" "$WORK/chosen.mono" monospace
+      elif [ "$kind" = 마크업 ]; then
         hits "$id" "$s/markup" "$pat"
       else
         hits "$id" "$s/script" "$pat"
@@ -1199,7 +1420,7 @@ cmd_scan() {
         | awk -F '\t' -v file="$f" '
             NR == FNR { t = $0; gsub(/^[[:space:]]+|[[:space:]]+$/, "", t); src[FNR] = t; next }
             { print $1 " " file ":" $2 " " src[$2] }
-          ' "$f" -
+          ' "$FONT_VIEW" -
     fi
   done
   [ "$any" = 0 ] || exit 1
@@ -1210,7 +1431,8 @@ cmd_size() {
   [ -f "$1" ] || { echo "visual-check.sh size: 화면 파일이 없다: $1" >&2; exit 2; }
   WORK=$(mktemp -d "${TMPDIR:-/tmp}/visual-check.XXXXXX")
   trap 'rm -rf "$WORK"' EXIT
-  split_streams "$1" "$WORK" || exit 2
+  font_view "$1" - "$WORK/view" /dev/null
+  split_streams "$FONT_VIEW" "$WORK" "$1" || exit 2
   { grep -oE '<[A-Za-z]' "$WORK/markup" || true; } | wc -l | tr -d ' '
 }
 
@@ -2390,7 +2612,8 @@ sidecar_form() {
 # Returns 2 when the screen cannot be parsed.
 screen_has_dc_tag() {
   rm -rf "$2"; mkdir "$2"
-  split_streams "$1" "$2" || return 2
+  font_view "$1" - "$2/view" /dev/null
+  split_streams "$FONT_VIEW" "$2" "$1" || return 2
   LC_ALL=C grep -qiE -e '<x-dc([[:space:]]|/|>)' -e '<x-dc$' "$2/markup"
 }
 
@@ -2416,8 +2639,41 @@ form_verdict() {
   echo "$form"
 }
 
+# system_owner_verdict — the `system --owner` line for the located sidecar:
+# whether the base's design system belongs to this document. Succeeds only when
+# it does.
+system_owner_verdict() {
+  local sys="$BASE/docs/visual-system/system.md" want norm full owner
+  [ -f "$sys" ] || { echo "이 문서의 디자인 시스템 아님 — system.md 없음"; return 1; }
+  # A person's approval line that names this document makes the design system
+  # this document's whatever its sidecar says; the tokens line is still
+  # compared. A waiting line has no branch of its own and takes the sidecar
+  # judgment below. The generation stage reaches this call over a waiting line
+  # only on a resumed turn that chose to make screens on the unconfirmed
+  # palette; the halt an exit 1 gives it there carries that earlier answer
+  # forward, so the next turn does not ask the first question again.
+  if [ "$(confirm_state "$sys")" = "사람 승인 — 문서 ${DOC_KEY}" ]; then
+    system_tokens_match \
+      || { echo "이 문서의 디자인 시스템 아님 — tokens.css sha256 줄이 실제 tokens.css 와 다르다"; return 1; }
+    echo "이 문서의 디자인 시스템 — 사람 확인"
+    return 0
+  fi
+  [ -f "$SIDECAR" ] || { echo "이 문서의 디자인 시스템 아님 — 사이드카 없음"; return 1; }
+  owner=$(sidecar_owner)
+  [ -n "$owner" ] || { echo "이 문서의 디자인 시스템 아님 — 사이드카 머리가 cc-visual v1 이 아니다"; return 1; }
+  [ "$owner" = "$DOC_KEY" ] || { echo "이 문서의 디자인 시스템 아님 — 사이드카의 owner-doc 이 이 문서가 아니다"; return 1; }
+  want=$(sidecar_field '디자인 시스템 sha256')
+  norm=$(system_norm_sha "$sys")
+  full=$(sha256_of "$sys")
+  [ "$want" = "$norm" ] || [ "$want" = "$full" ] \
+    || { echo "이 문서의 디자인 시스템 아님 — 디자인 시스템 다이제스트가 다르다"; return 1; }
+  system_tokens_match \
+    || { echo "이 문서의 디자인 시스템 아님 — tokens.css sha256 줄이 실제 tokens.css 와 다르다"; return 1; }
+  echo "이 문서의 디자인 시스템"
+}
+
 cmd_system() {
-  local doc='' owner_mode=0 form_mode=0 why sys want norm full owner
+  local doc='' owner_mode=0 form_mode=0 why sys
   while [ $# -gt 0 ]; do
     case "$1" in
       --owner) owner_mode=1; shift ;;
@@ -2434,37 +2690,12 @@ cmd_system() {
   fi
   locate_sidecar "$doc" >/dev/null
   if [ "$form_mode" = 1 ]; then form_verdict; return 0; fi
+  if [ "$owner_mode" = 1 ]; then
+    system_owner_verdict || exit 1
+    return 0
+  fi
   sys="$BASE/docs/visual-system/system.md"
-  if [ "$owner_mode" = 0 ]; then
-    if [ -f "$sys" ]; then system_norm_sha "$sys"; else echo '(없음)'; fi
-    return 0
-  fi
-  [ -f "$sys" ] || { echo "이 문서의 디자인 시스템 아님 — system.md 없음"; exit 1; }
-  # A person's approval line that names this document makes the design system
-  # this document's whatever its sidecar says; the tokens line is still
-  # compared. A waiting line has no branch of its own and takes the sidecar
-  # judgment below. The generation stage reaches this call over a waiting line
-  # only on a resumed turn that chose to make screens on the unconfirmed
-  # palette; the halt an exit 1 gives it there carries that earlier answer
-  # forward, so the next turn does not ask the first question again.
-  if [ "$(confirm_state "$sys")" = "사람 승인 — 문서 ${DOC_KEY}" ]; then
-    system_tokens_match \
-      || { echo "이 문서의 디자인 시스템 아님 — tokens.css sha256 줄이 실제 tokens.css 와 다르다"; exit 1; }
-    echo "이 문서의 디자인 시스템 — 사람 확인"
-    return 0
-  fi
-  [ -f "$SIDECAR" ] || { echo "이 문서의 디자인 시스템 아님 — 사이드카 없음"; exit 1; }
-  owner=$(sidecar_owner)
-  [ -n "$owner" ] || { echo "이 문서의 디자인 시스템 아님 — 사이드카 머리가 cc-visual v1 이 아니다"; exit 1; }
-  [ "$owner" = "$DOC_KEY" ] || { echo "이 문서의 디자인 시스템 아님 — 사이드카의 owner-doc 이 이 문서가 아니다"; exit 1; }
-  want=$(sidecar_field '디자인 시스템 sha256')
-  norm=$(system_norm_sha "$sys")
-  full=$(sha256_of "$sys")
-  [ "$want" = "$norm" ] || [ "$want" = "$full" ] \
-    || { echo "이 문서의 디자인 시스템 아님 — 디자인 시스템 다이제스트가 다르다"; exit 1; }
-  system_tokens_match \
-    || { echo "이 문서의 디자인 시스템 아님 — tokens.css sha256 줄이 실제 tokens.css 와 다르다"; exit 1; }
-  echo "이 문서의 디자인 시스템"
+  if [ -f "$sys" ]; then system_norm_sha "$sys"; else echo '(없음)'; fi
 }
 
 cmd_confirm() {
@@ -2705,7 +2936,7 @@ EOF
 # `scan` output header never names the ban list, so a run on the copy is
 # byte-equal to a run on the host path. The verdict is the first that holds:
 # the record carries no `기계 검사 sha256=` piece; the scan holds a finding of a
-# rule the approval never takes (`external-ref`, `token-block`,
+# rule the approval never takes (`external-ref`, `token-block`, `font-block`,
 # `token-undefined`, `dc-skeleton`); the scan output's `scan_sha` differs from the piece; else the
 # result is the one the person answered. Prints the verdict, then
 # `금지 목록 sha256=<hex>`, then `기계 검사 sha256=<hex>`, then the scan output
@@ -2746,7 +2977,7 @@ cmd_approval_rescan() {
   want=$(detail_hex "$detail" '기계 검사 sha256')
   blocked=$(awk '
     /^# / || $0 == "" { next }
-    $1 == "external-ref" || $1 == "token-block" || $1 == "token-undefined" || $1 == "dc-skeleton" {
+    $1 == "external-ref" || $1 == "token-block" || $1 == "font-block" || $1 == "token-undefined" || $1 == "dc-skeleton" {
       if (!seen[$1]++) out = out (out == "" ? "" : ", ") $1
     }
     END { printf "%s", out }
@@ -2925,6 +3156,433 @@ cmd_run_state() {
   echo "시각-판정 사람 답 ${vva:-없음}"
   echo "수정 횟수 ${n}"
   echo "확인 $(confirm_state "$BASE/docs/visual-system/system.md")"
+}
+
+# --- direction candidates -----------------------------------------------------
+#
+# The candidate record `<base>/docs/visual-direction/<slug>.md` holds the
+# directions a person compares before any screen is made. Its grammar is §7 of
+# `skills/visual/references/sidecar.md`, and the functions below are its only
+# parser.
+
+# file_is <path> <hex> — succeed when the file exists and has that sha256.
+file_is() {
+  [ -f "$1" ] && [ "$(sha256_of "$1")" = "$2" ]
+}
+
+# direction_owner <record> — the `owner-doc` of a `cc-visual-direction v1`
+# header in the first two lines, or nothing.
+direction_owner() {
+  { head -n 2 "$1" | grep -E '^<!-- cc-visual-direction v1;' || true; } \
+    | sed -nE 's/^.*[; ]owner-doc=([^;]*);.*$/\1/p' | head -n 1
+}
+
+# direction_blocks <record> — one line per `### 후보 <id>` block in file order,
+# its columns separated by the byte 037: id, 구성, 밀도, 위계, 색 성격, 바탕,
+# 화면 sha256, tokens.css sha256, tokens.md sha256. A missing field is empty.
+direction_blocks() {
+  LC_ALL=C awk '
+    function trim(v) { sub(/^[[:space:]]+/, "", v); sub(/[[:space:]]+$/, "", v); return v }
+    function flush(  i) {
+      if (!on) return
+      printf "%s", id
+      for (i = 1; i <= n; i++) printf "\037%s", V[i]
+      printf "\n"
+    }
+    BEGIN { n = split("구성|밀도|위계|색 성격|바탕|화면 sha256|tokens.css sha256|tokens.md sha256", K, "|"); H = "### 후보 " }
+    /^### / {
+      flush(); on = 0
+      for (i = 1; i <= n; i++) V[i] = ""
+      if (index($0, H) == 1) { on = 1; id = trim(substr($0, length(H) + 1)) }
+      next
+    }
+    on {
+      for (i = 1; i <= n; i++) {
+        k = "**" K[i] "**:"
+        if (V[i] == "" && index($0, k) == 1) V[i] = trim(substr($0, length(k) + 1))
+      }
+    }
+    END { flush() }
+  ' "$1"
+}
+
+# direction_axis_fault <blocks file> <입력 디자인 시스템> — the first reason the
+# direction texts break the grammar, or nothing: a candidate id that is not
+# `<round>-<letter>` or stands twice, an empty axis, or, among the first three
+# candidates of one round (`A`, `B`, `C`), two equal 구성 values or two
+# candidates whose text differs in fewer than two axes. The axes are 구성, 밀도,
+# 위계 and 색 성격; the current (largest) round leaves 색 성격 out when the
+# record's design system is `기존`.
+direction_axis_fault() {
+  LC_ALL=C awk -F '\037' -v ds="$2" '
+    function fail(m) { if (!bad) print m; bad = 1; exit }
+    BEGIN { split("구성|밀도|위계|색 성격", A, "|") }
+    {
+      if ($1 !~ /^[1-9][0-9]*-[A-Z]$/) fail("후보 id 가 <회차>-<글자> 꼴이 아니다: " $1)
+      if ($1 in seen) fail("후보 id 가 두 번 나온다: " $1)
+      seen[$1] = 1
+      for (i = 1; i <= 4; i++) if ($(i + 1) == "") fail("후보 " $1 " 의 방향 설명 축이 비었다: " A[i])
+      split($1, p, "-")
+      if (p[1] + 0 > max) max = p[1] + 0
+      for (i = 1; i <= 4; i++) V[$1, i] = $(i + 1)
+    }
+    END {
+      if (bad) exit
+      split("A|B|C", L, "|")
+      for (r = 1; r <= max; r++)
+        for (x = 1; x <= 2; x++)
+          for (y = x + 1; y <= 3; y++) {
+            a = r "-" L[x]; b = r "-" L[y]
+            if (!(a in seen) || !(b in seen)) continue
+            if (V[a, 1] == V[b, 1]) fail("후보 " a " 와 " b " 의 구성이 같다")
+            last = (r == max && ds == "기존") ? 3 : 4
+            d = 0
+            for (i = 1; i <= last; i++) if (V[a, i] != V[b, i]) d++
+            if (d < 2) fail("후보 " a " 와 " b " 가 두 축 이상에서 다르지 않다")
+          }
+    }
+  ' "$1"
+}
+
+# direction_files_stand <id> <화면 sha256> <tokens.css sha256> <tokens.md sha256>
+# — succeed when the candidate's screen, and each token file the record gives a
+# hash, exist and match. `없음` means the candidate has no such token file.
+direction_files_stand() {
+  local p="$BASE/docs/visual-direction/${SLUG}.$1"
+  file_is "$p.html" "$2" || return 1
+  [ "$3" = 없음 ] || file_is "$p.tokens.css" "$3" || return 1
+  [ "$4" = 없음 ] || file_is "$p.tokens.md" "$4"
+}
+
+# direction_load <record> — read the record into DIR_STATE (`후보 상태` value),
+# DIR_RUN, DIR_ROUND, DIR_DS, SEL_ID, SEL_SHA, SEL_CSS, SEL_MD, SEL_ANSWER and
+# SEL_RUN, and its blocks into $WORK/cands. A record that does not stand sets
+# DIR_STATE to `형식 오류 — <reason>` and leaves every other value `없음`. A
+# record at `만드는 중` whose `**대표 화면**` is `(미정)` has opened a round and
+# written none of its candidates: its round is the one after the largest block
+# id, and the design system value it carries is not the blocks' own.
+direction_load() {
+  local rec=$1 owner state fault sels n id c1 c2 c3 c4 base sha css md opened=0 axis_ds
+  local re='^\*\*선택\*\*: 후보 ([1-9][0-9]*-[A-Z]) — 화면 sha256 ([0-9a-f]{64}) — tokens\.css sha256 ([0-9a-f]{64}|없음) — 사람 답 ([A-Za-z0-9._#-]+\.md|대화형) — 런 ([^[:space:]]+) — [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z[[:space:]]*$'
+  DIR_STATE=없음; DIR_RUN=없음; DIR_ROUND=없음; DIR_DS=없음
+  SEL_ID=없음; SEL_SHA=없음; SEL_CSS=없음; SEL_MD=없음; SEL_ANSWER=없음; SEL_RUN=없음
+  : > "$WORK/cands"
+  [ -f "$rec" ] || return 0
+  owner=$(direction_owner "$rec")
+  [ -n "$owner" ] || { DIR_STATE='형식 오류 — 머리가 cc-visual-direction v1 이 아니다'; return 0; }
+  [ "$owner" = "$DOC_KEY" ] || { DIR_STATE='형식 오류 — owner-doc 이 이 문서가 아니다'; return 0; }
+  state=$(SIDECAR="$rec" sidecar_field '상태')
+  case "$state" in
+    '만드는 중'|대기|선택됨) ;;
+    *) DIR_STATE="형식 오류 — 상태 값이 아니다: ${state:-(없음)}"; return 0 ;;
+  esac
+  DIR_DS=$(SIDECAR="$rec" sidecar_field '입력 디자인 시스템')
+  axis_ds=$DIR_DS
+  if [ "$state" = '만드는 중' ] && [ "$(SIDECAR="$rec" sidecar_field '대표 화면')" = '(미정)' ]; then
+    opened=1; axis_ds=''
+  fi
+  direction_blocks "$rec" > "$WORK/blocks"
+  fault=$(direction_axis_fault "$WORK/blocks" "$axis_ds")
+  [ -z "$fault" ] || { DIR_STATE="형식 오류 — ${fault}"; DIR_DS=없음; return 0; }
+  sels=$(LC_ALL=C grep -E '^\*\*선택\*\*:' "$rec" || true)
+  n=$(printf '%s' "$sels" | grep -c . || true)
+  if [ "$state" != 선택됨 ]; then
+    [ "$n" = 0 ] || { DIR_STATE='형식 오류 — 선택됨이 아닌데 선택 줄이 있다'; DIR_DS=없음; return 0; }
+  else
+    [ "$n" = 1 ] || { DIR_STATE='형식 오류 — 선택됨인데 선택 줄이 하나가 아니다'; DIR_DS=없음; return 0; }
+    printf '%s\n' "$sels" | grep -qE "$re" \
+      || { DIR_STATE='형식 오류 — 선택 줄의 꼴이 틀리다'; DIR_DS=없음; return 0; }
+    fault='선택한 후보의 블록이 없다'
+    while IFS=$'\037' read -r id c1 c2 c3 c4 base sha css md; do
+      [ "$id" = "$(printf '%s\n' "$sels" | sed -E "s/$re/\\1/")" ] || continue
+      fault='선택한 후보의 파일이 없거나 sha256 이 다르다'
+      [ "$sha" = "$(printf '%s\n' "$sels" | sed -E "s/$re/\\2/")" ] || break
+      [ "$css" = "$(printf '%s\n' "$sels" | sed -E "s/$re/\\3/")" ] || break
+      direction_files_stand "$id" "$sha" "$css" "$md" || break
+      fault=''
+      SEL_ID=$id; SEL_SHA=$sha; SEL_CSS=$css; SEL_MD=$md
+      break
+    done < "$WORK/blocks"
+    [ -z "$fault" ] || { DIR_STATE="형식 오류 — ${fault}"; DIR_DS=없음; return 0; }
+    SEL_ANSWER=$(printf '%s\n' "$sels" | sed -E "s/$re/\\4/")
+    SEL_RUN=$(printf '%s\n' "$sels" | sed -E "s/$re/\\5/")
+  fi
+  DIR_STATE=$state
+  DIR_RUN=$(SIDECAR="$rec" sidecar_field '런')
+  cp "$WORK/blocks" "$WORK/cands"
+  DIR_ROUND=$(awk -F- -v o="$opened" '$1 + 0 > m { m = $1 + 0 } END { m += o; print m ? m : "없음" }' "$WORK/cands")
+}
+
+# direction_shown — the candidates of the current round a person can be shown,
+# joined by `, `: those whose files stand, less the base of a standing
+# candidate taken from the canvas (`받아 옴 — 후보 <id>`).
+direction_shown() {
+  local id c1 c2 c3 c4 base sha css md
+  : > "$WORK/stand"; : > "$WORK/replaced"
+  while IFS=$'\037' read -r id c1 c2 c3 c4 base sha css md; do
+    [ "${id%%-*}" = "$DIR_ROUND" ] || continue
+    direction_files_stand "$id" "$sha" "$css" "$md" || continue
+    echo "$id" >> "$WORK/stand"
+    case "$base" in '받아 옴 — 후보 '*) echo "${base#받아 옴 — 후보 }" >> "$WORK/replaced" ;; esac
+  done < "$WORK/cands"
+  { grep -vxF -f "$WORK/replaced" "$WORK/stand" || true; } | join_lines
+}
+
+# direction_input_text <interview record> — the requirement text of its
+# `## 시각 방향` section in the record's order, each line ended by a newline:
+# the eight requirement lines above the first `### `, and for `### 의도한 표현`
+# and `### 레퍼런스` the heading line and the lines inside the first fence after
+# it. A line or block the record lacks is left out. A heading inside a fence is
+# not a heading.
+direction_input_text() {
+  LC_ALL=C awk '
+    BEGIN { n = split("브랜드|톤|특징|레퍼런스|대상 화면|플랫폼·뷰포트|테마|문구 언어", K, "|") }
+    /^```/ {
+      if (fence) { fence = 0; if (grab) { grab = 0; want = 0 } }
+      else { fence = 1; grab = want }
+      next
+    }
+    fence { if (grab) print; next }
+    $0 == "## 시각 방향" { on = 1; next }
+    /^## / { if (on) exit; next }
+    !on { next }
+    /^### / { sub_seen = 1; want = ($0 == "### 의도한 표현" || $0 == "### 레퍼런스"); if (want) print; next }
+    !sub_seen { for (i = 1; i <= n; i++) if (index($0, "**" K[i] "**:") == 1) { print; break } }
+  ' "$1"
+}
+
+# system_in_repo <system.md> — succeed when line 2 is a `cc-visual-system v1`
+# head whose `owner-repo=` resolves to the same physical path as the base. A
+# missing, empty or unresolvable value is another repository's file. The rule is
+# `system_owner_ok` of visual-config.sh.
+system_in_repo() {
+  local head val phys basep
+  head=$(sed -n 2p "$1")
+  case "$head" in '<!-- cc-visual-system v1;'*owner-repo=*) ;; *) return 1 ;; esac
+  val=${head#*owner-repo=}
+  val=${val%%;*}
+  val=${val%-->}
+  val=$(printf '%s\n' "$val" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+  [ -n "$val" ] || return 1
+  phys=$(cd "$val" 2>/dev/null && pwd -P) || return 1
+  basep=$(cd "$BASE" 2>/dev/null && pwd -P) || return 1
+  [ "$phys" = "$basep" ]
+}
+
+# direction_prior_answer <record> <case> — the label of the last `system-mismatch`
+# answer of that case on the record's `**앞선 정지 답**` line, or nothing.
+direction_prior_answer() {
+  SIDECAR="$1" sidecar_field '앞선 정지 답' \
+    | LC_ALL=C awk -v p="system-mismatch · 경우=$2 · " -v q=' · 기록=' '
+        {
+          n = split($0, A, "; ")
+          for (i = 1; i <= n; i++) {
+            if (index(A[i], p) != 1) continue
+            r = substr(A[i], length(p) + 1)
+            if ((k = index(r, q)) > 1) v = substr(r, 1, k - 1)
+          }
+        }
+        END { if (v != "") print v }
+      '
+}
+
+# direction_system_value <record> <interview's 디자인 시스템 line> — this run's
+# design system value, `신규` or `기존`; fails on a line that is neither. It is
+# the generation stage's judgment with the person's earlier stop answers
+# applied, and an answer counts only while the case it answered still holds:
+# `새로 만들어 덮는다` while system.md is another repository's, `신규로 만든다`
+# while the existing system the record names has no system.md, `있는 디자인
+# 시스템을 쓴다` while system.md is this repository's and not this document's.
+# With no such answer `신규` counts as `기존` when the `system --owner` judgment
+# gives the design system to this document.
+direction_system_value() {
+  local rec=$1 line=$2 sys="$BASE/docs/visual-system/system.md" at=없음
+  if [ -f "$sys" ]; then
+    if system_in_repo "$sys"; then at=이레포; else at=다른레포; fi
+  fi
+  case "$line" in *기존|*신규) ;; *) return 1 ;; esac
+  if [ "$at" = 다른레포 ] && [ "$(direction_prior_answer "$rec" 'owner-repo 불일치')" = '새로 만들어 덮는다' ]; then
+    echo 신규; return 0
+  fi
+  case "$line" in
+    *기존)
+      if [ "$at" = 없음 ] && [ "$(direction_prior_answer "$rec" '기존·파일 없음')" = '신규로 만든다' ]; then
+        echo 신규
+      else
+        echo 기존
+      fi ;;
+    *)
+      if system_owner_verdict >/dev/null; then
+        echo 기존
+      elif [ "$at" = 이레포 ] && [ "$(direction_prior_answer "$rec" '신규·다른 문서')" = '있는 디자인 시스템을 쓴다' ]; then
+        echo 기존
+      else
+        echo 신규
+      fi ;;
+  esac
+}
+
+# direction_input_state <record> <input> — `일치`, `다름` or `안 봄`. The
+# document's direction answer file is compared whole. An interview record is not
+# compared with a selection made in an attended call, whose input is a text of
+# another shape. Otherwise it is compared by its requirement text and, apart
+# from it, by its design system value (`direction_system_value`): a
+# record made for an existing system does not fit a new one, and a record made
+# for a new one fits an existing system only when that system is the one its
+# own selection made — a person approved it for this document, or its
+# `tokens.css` is the selected candidate's.
+direction_input_state() {
+  local want now ds
+  want=$(SIDECAR="$1" sidecar_field '입력 sha256')
+  if [ "${2##*/}" = "${SLUG}.input.md" ] || ! grep -qxF '## 시각 방향' "$2"; then
+    if [ "$(sha256_of "$2")" = "$want" ]; then echo 일치; else echo 다름; fi
+    return 0
+  fi
+  [ "$SEL_RUN" != 대화형 ] || { echo '안 봄'; return 0; }
+  now=$(direction_input_text "$2" | sha256_stdin)
+  [ "$now" = "$want" ] || { echo 다름; return 0; }
+  ds=$(LC_ALL=C awk '
+    $0 == "## 시각 방향" { on = 1; next }
+    on && /^###? / { exit }
+    on && index($0, "**디자인 시스템**:") == 1 { sub(/[[:space:]]+$/, ""); print; exit }
+  ' "$2")
+  ds=$(direction_system_value "$1" "$ds") || { echo 다름; return 0; }
+  if [ "$ds" != "$DIR_DS" ]; then
+    [ "$DIR_DS" = 신규 ] && [ "$SEL_ID" != 없음 ] || { echo 다름; return 0; }
+    if [ "$(confirm_state "$BASE/docs/visual-system/system.md")" != "사람 승인 — 문서 ${DOC_KEY}" ]; then
+      file_is "$BASE/docs/visual-system/tokens.css" "$SEL_CSS" || { echo 다름; return 0; }
+    fi
+  fi
+  echo 일치
+}
+
+# carried_record <halt dir> <prefix> <rows file> — the copy
+# `S2P#chained-<run>.md` of an earlier run's record whose step has the prefix
+# and that a person's row answers; the last such row wins. The driver's
+# `visual_publish_carried_record` reads the same rows the same way.
+carried_record() {
+  local row f best=''
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    [ "$(row_field "$row" '답한 주체')" = 사람 ] || continue
+    f=$(row_field "$row" '중단 기록'); f=${f##*/}
+    case "$f" in S2P#chained-*.md) ;; *) continue ;; esac
+    halt_step_has_prefix "$1/$f" "$2" || continue
+    best="$1/$f"
+  done < "$3"
+  printf '%s' "$best"
+}
+
+# direction_run_lines <run dir> <ledger> — the four lines of this run's
+# `방향-판정` records. The counts are the records whose person's last answer is
+# that label, less those another such record names with `입력 없음=<file name>`
+# or `후보 생성 실패=<file name>`. A record named with `고치기로 셈=<file name>`
+# whose answer is `후보 <id>` is a revision too, unless it is left out. A copy
+# from an earlier run names that run's files, so the names in it are not read.
+direction_run_lines() {
+  local halt="$1/halt" rows="$WORK/rows" rec ans='' f fix=0 fresh=0
+  run_answer_rows "$2" "$(basename "$1")" > "$rows"
+  rec=$(latest_record "$halt" '방향-판정')
+  [ -n "$rec" ] || rec=$(carried_record "$halt" '방향-판정' "$rows")
+  [ -z "$rec" ] || ans=$(person_answer "$rows" "$rec")
+  : > "$WORK/skip"; : > "$WORK/revise"
+  for f in "$halt"/S2P#*.md; do
+    case "${f##*/}" in S2P#chained-*) continue ;; esac
+    halt_step_has_prefix "$f" '방향-판정' || continue
+    { grep -oE '(입력 없음|후보 생성 실패)=[A-Za-z0-9._#-]+\.md' "$f" || true; } | sed 's/^[^=]*=//' >> "$WORK/skip"
+    { grep -oE '고치기로 셈=[A-Za-z0-9._#-]+\.md' "$f" || true; } | sed 's/^[^=]*=//' >> "$WORK/revise"
+  done
+  for f in "$halt"/S2P#*.md; do
+    halt_step_has_prefix "$f" '방향-판정' || continue
+    ! grep -qxF -- "${f##*/}" "$WORK/skip" || continue
+    case "$(person_answer "$rows" "$f")" in
+      '고치거나 섞기') fix=$((fix + 1)) ;;
+      '새 후보') fresh=$((fresh + 1)) ;;
+      '후보 '*) ! grep -qxF -- "${f##*/}" "$WORK/revise" || fix=$((fix + 1)) ;;
+    esac
+  done
+  rec=${rec##*/}
+  echo "방향-판정 기록 ${rec:-없음}"
+  echo "방향-판정 사람 답 ${ans:-없음}"
+  echo "고치기 횟수 ${fix}"
+  echo "새 후보 횟수 ${fresh}"
+}
+
+# cmd_direction <design doc> [--input <file>] [--run-dir <dir> --ledger <file>]
+# cmd_direction <design doc> --chosen
+# — the direction candidates of the document, on ten fixed lines:
+#   후보 상태 없음|만드는 중|대기|선택됨|형식 오류 — <reason>
+#   런 <run id>|대화형|없음
+#   입력 일치|다름|안 봄
+#   회차 <n>|없음
+#   후보 <id>, <id>, …|없음
+#   선택 <id>|없음
+#   선택 화면 <hex>|없음
+#   선택 tokens.css <hex>|없음
+#   선택 사람 답 <file name>|대화형|없음
+#   선택 런 <run id>|대화형|없음
+# and, with a run, four more:
+#   방향-판정 기록 <file name>|없음
+#   방향-판정 사람 답 <option>|없음
+#   고치기 횟수 <n>
+#   새 후보 횟수 <n>
+# `입력` is `안 봄` without --input, without a record, for a malformed one, and
+# for an interview record given beside a selection made in an attended call.
+# Exits 0 whatever the state; 2 on a usage error or an unreadable file.
+# `--chosen` prints the paths of the chosen candidate's screen and token files
+# and nothing else; without a standing selection it exits 1.
+cmd_direction() {
+  local doc='' input='' rdir='' ledger='' chosen=0 why rec in_state shown p
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --input) [ $# -ge 2 ] && [ -n "$2" ] || usage; input=$2; shift 2 ;;
+      --run-dir) [ $# -ge 2 ] && [ -n "$2" ] || usage; rdir=$2; shift 2 ;;
+      --ledger) [ $# -ge 2 ] && [ -n "$2" ] || usage; ledger=$2; shift 2 ;;
+      --chosen) chosen=1; shift ;;
+      --*) usage ;;
+      *) [ -z "$doc" ] || usage; doc=$1; shift ;;
+    esac
+  done
+  [ -n "$doc" ] || usage
+  [ -n "$rdir" ] && [ -n "$ledger" ] || [ -z "$rdir$ledger" ] || usage
+  [ "$chosen" = 0 ] || [ -z "$input$rdir" ] || usage
+  [ -f "$doc" ] || { echo "visual-check.sh direction: 설계 문서가 없다: $doc" >&2; exit 2; }
+  [ -z "$input" ] || { [ -f "$input" ] && [ -r "$input" ]; } \
+    || { echo "visual-check.sh direction: 입력 파일을 읽을 수 없다: $input" >&2; exit 2; }
+  if ! why=$(locate_sidecar "$doc"); then
+    echo "visual-check.sh direction: ${why}" >&2; exit 2
+  fi
+  locate_sidecar "$doc" >/dev/null
+  rec="$BASE/docs/visual-direction/${SLUG}.md"
+  [ ! -e "$rec" ] || { [ -f "$rec" ] && [ -r "$rec" ]; } \
+    || { echo "visual-check.sh direction: 후보 기록을 읽을 수 없다: $rec" >&2; exit 2; }
+  WORK=$(mktemp -d "${TMPDIR:-/tmp}/visual-check.XXXXXX")
+  trap 'rm -rf "$WORK"' EXIT
+  direction_load "$rec"
+  if [ "$chosen" = 1 ]; then
+    [ "$SEL_ID" != 없음 ] || { echo "visual-check.sh direction: 고른 후보가 없다 (${DIR_STATE})" >&2; exit 1; }
+    p="$BASE/docs/visual-direction/${SLUG}.${SEL_ID}"
+    echo "$p.html"
+    [ "$SEL_CSS" = 없음 ] || echo "$p.tokens.css"
+    [ "$SEL_MD" = 없음 ] || echo "$p.tokens.md"
+    return 0
+  fi
+  in_state='안 봄'
+  if [ -n "$input" ]; then
+    case "$DIR_STATE" in 없음|'형식 오류'*) ;; *) in_state=$(direction_input_state "$rec" "$input") ;; esac
+  fi
+  shown=$(direction_shown)
+  echo "후보 상태 ${DIR_STATE}"
+  echo "런 ${DIR_RUN:-없음}"
+  echo "입력 ${in_state}"
+  echo "회차 ${DIR_ROUND}"
+  echo "후보 ${shown:-없음}"
+  echo "선택 ${SEL_ID}"
+  echo "선택 화면 ${SEL_SHA}"
+  echo "선택 tokens.css ${SEL_CSS}"
+  echo "선택 사람 답 ${SEL_ANSWER}"
+  echo "선택 런 ${SEL_RUN}"
+  [ -z "$rdir" ] || direction_run_lines "$rdir" "$ledger"
 }
 
 # --- the answers of a chain of runs -------------------------------------------
@@ -3799,6 +4457,7 @@ case "$sub" in
   runtime-repin) cmd_runtime_repin "$@" ;;
   approval-rescan) cmd_approval_rescan "$@" ;;
   run-state) cmd_run_state "$@" ;;
+  direction) cmd_direction "$@" ;;
   approval-standing) cmd_approval_standing "$@" ;;
   answer-current) cmd_answer_current "$@" ;;
   drift-disposition) cmd_drift_disposition "$@" ;;

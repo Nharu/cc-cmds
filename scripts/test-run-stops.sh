@@ -439,7 +439,7 @@ check "pin: the adoption carry names its attachment .answer.md" \
 check "pin: the chain carry names its copy #chained-" \
   "$(sed -n '/^gate_chain_halt_import() {/,/^}/p' "$GATE" | grep -cF '#chained-$GATE_CARRY_SRC')" "1"
 check "pin: the approval carry names its copy #approved-" \
-  "$(sed -n '/^gate_chain_approval_import() {/,/^}/p' "$GATE" | grep -cF 'dst="$RUN_DIR/halt/$key#approved-$src-$ab.md"')" "1"
+  "$(sed -n '/^gate_chain_approval_import() {/,/^}/p' "$GATE" | grep -cF 'dst="$RUN_DIR/halt/$key#approved-$nsrc-$ab.md"')" "1"
 check "pin: the shift halt record is <seg>#<n>.md under the shift halt directory" \
   "$( { grep -cF 'sdst="$sdir/$seg#$sn.md"' "$GATE" || true; } )" "1"
 check "pin: the shift halt directory is the run's halt/shift" \
