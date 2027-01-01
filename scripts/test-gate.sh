@@ -43644,6 +43644,10 @@ check "34v: 초안 그대로 없는 좌석 답은 미결 결정 정지에서 계
 hd_n0=$(hd_ha)
 hd_seat HN "$hd_f" "첨부=$CAP_DIR/halt/HN-other.answer.md"
 hd_no "초안 그대로=예 와 첨부를 함께 실은 답" 2 "$hd_f"
+hd_seat HN "$hd_f" '유료 비용=0.5 bedrock'
+hd_no "초안 그대로=예 와 유료 비용을 함께 실은 답" 3 "$hd_f"
+hd_err "그 거절은 초안 그대로 답이 유료 비용을 싣지 않는다고 말한다" '`초안 그대로=예` 답은 `유료 비용` 을 싣지 않습니다'
+check "34v: 그 거절은 유료 호출 행도 남기지 않는다" "$( { cap_rows '유료 호출' | grep -c . || true; } | tr -d ' ')" "0"
 hd_call 좌석 HN "$hd_f" '초안 그대로=아니오'
 hd_no "초안 그대로=아니오" 2 "$hd_f"
 printf '앞서 있던 첨부\n' > "$CAP_DIR/halt/HN-ok.answer.md"
@@ -44876,7 +44880,7 @@ rm -f "$CAP_DIR/done"
 CAP_STUB="$RL_CAP_STUB_SAVE"
 
 # --- 34f. 교대 정지 기록 — 한 세그먼트만 세우고 나머지는 계속 돈다 ----------
-# --- section: 34f | group: cone | covers: act, snapshot | anchors: 34f: push원격불일치 기록은 추천 (없음) 이다, 34f: 다음 교대의 세그먼트 행이 그 답을 소비한다, 34f: 좌석 실행 답은 스위치가 꺼져도 통과한다 ---
+# --- section: 34f | group: cone | covers: act, snapshot, gate_item_paid_mark, gate_spend_words_ok, gate_append_spend | anchors: 34f: 문서에 없는 항목도 금액 0 을 실으면 통과한다, 34f: 표시 없는 항목만인 좌석 실행 답은 유료 비용 없이 통과한다, 34f: push원격불일치 기록은 추천 (없음) 이다, 34f: 다음 교대의 세그먼트 행이 그 답을 소비한다, 34f: 좌석 실행 답은 스위치가 꺼져도 통과한다 ---
 #
 # A SHIFT STOPS ONE SEGMENT, NOT THE RUN. A segment-scope question used to end
 # the shift with `handoff 사유=중단`, so siblings that did not depend on the
@@ -44894,6 +44898,22 @@ CC_CMDS_AUTOPILOT_AUTO_RESOLVE=1
 SHH_RID=RSHH1
 cap_fx_new "$SHH_RID"
 mkdir -p "$CAP_DIR/halt/shift"
+# THE DESIGN DOCUMENT a seat run's items are looked up in: R2 and R5 carry no
+# caution, R11 to R14 carry the paid mark in the four renderings a reader takes,
+# and R15 carries another caution. R9 is in no document.
+shh_base=$(dirname "$(cd "$WT" && git rev-parse --path-format=absolute --git-common-dir)")
+SHH_KEY="docs/fixture-34f-$SHH_RID.md"
+sed -e "s|^\*\*설계 문서\*\*: .*|**설계 문서**: $SHH_KEY|" -e "s|owner-doc=(없음)|owner-doc=$SHH_KEY|" "$CAP_NM" > "$CAP_NM.t" && mv "$CAP_NM.t" "$CAP_NM"
+sed "s|owner-doc=(없음)|owner-doc=$SHH_KEY|" "$CAP_GRANT" > "$CAP_GRANT.t" && mv "$CAP_GRANT.t" "$CAP_GRANT"
+mkdir -p "$shh_base/docs"
+printf '%s\n' '# 픽스처 설계 34f' '' '**상태**: 동결' '' '## 구현 시 검증 항목' '' \
+  '### R2. 표시 없는 항목' '- **검증 등급**: 구현 시 검증' '' \
+  '### R5. 표시 없는 항목' '- **검증 등급**: 구현 시 검증' '' \
+  '### R11. 유료 항목' '- **검증 등급**: 구현 시 검증' '- **실행 주의**: 유료/외부 변이' '' \
+  '### R12. 유료 항목' '**실행 주의**: 유료/외부 변이' '' \
+  '### R13. 유료 항목' '- 실행 주의: 유료/외부 변이' '' \
+  '### R14. 유료 항목' '실행 주의: 장시간(>10분) · 유료/외부 변이' '' \
+  '### R15. 오래 걸리는 항목' '- **실행 주의**: 장시간(>10분)' > "$shh_base/$SHH_KEY"
 SHH_SEAT="6e6e6e6e-1111-2222-3333-444444444444"
 { cap_usage_line 10000 5000 1000; } > "$NTX/$SHH_SEAT.jsonl"
 shh_seg() {  # shh_seg <id> <worktree> [필드…] — a segment row the seat writes
@@ -45156,11 +45176,14 @@ shh_sr() {  # shh_sr <키> <실행 버전> — the key's settled implement attem
   printf -- '- `stage-result` | 교대=0 | 세그먼트=%s | 스테이지=%s | 종류=implement | 실행 버전=%s | 세션 id=s-%s-%s | 종단 부류=의도된 park | prev=x\n' \
     "$1" "$1" "$2" "$1" "$2" >> "$CAP_LEDGER"
 }
-shh_runrec() {  # shh_runrec <파일> <stage> <스텝> [선택지 줄…]
+shh_why() {  # shh_why <이름> <문면 조각> — the refusal is that check's own, not another with the same code
+  case "$msg" in *"$2"*) ok "34f: $1 의 거절이 까닭을 댄다" ;; *) bad "34f: $1 의 거절이 까닭을 댄다" "$msg" ;; esac
+}
+shh_runrec() {  # shh_runrec <파일> <stage> <스텝> [선택지 줄…] — SHH_ITEMS names the items, R2 and R5 when unset
   local f="$1" st="$2" step="$3"; shift 3
   { printf '<!-- cc-pipeline-halt v1; writer=implement-unattended; reader=orchestrator; stage=%s; run=%s -->\n' "$st" "$SHH_RID"
     printf '**중단 시각**: 2026-10-12T00:00:00Z\n**스킬**: implement-unattended\n**스텝**: %s\n' "$step"
-    printf '**분류**: gate-unanswerable\n**좌석 실행 항목**: R2, R5\n**질문 문면**: 잔여 검증 레시피를 좌석이 돌려 주십시오\n**선택지**:\n'
+    printf '**분류**: gate-unanswerable\n**좌석 실행 항목**: %s\n**질문 문면**: 잔여 검증 레시피를 좌석이 돌려 주십시오\n**선택지**:\n' "${SHH_ITEMS:-R2, R5}"
     printf '%s\n' "$@"
     printf '**하네스 오류**: (없음)\n**재호출 명령**: (없음)\n**후속**: 보류 큐\n<!-- /cc-pipeline-halt v1 -->\n'
   } > "$f"
@@ -45179,6 +45202,7 @@ shh_runrec "$SHH_A5" 'SR1#1' 'Step 3 잔여 검증 좌석 실행 — R2·R5 의 
 shh_h0=$(shh_ha)
 shh_run SR1 "$SHH_A5"
 shh_refused "답한 주체를 넘기지 않은 좌석 실행 답" 2 '중단 답' "$shh_h0"
+shh_why "답한 주체를 넘기지 않은 좌석 실행 답" 'the seat names `답한 주체`'
 cap_gate "$SHH_SEAT" '' act --manifest "$CAP_NM" --kind halt-answer --target infra --segment SR1 \
          --cutpoint 커밋 --surface 읽기 --snapshot-digest "$(cap_H "$SHH_SEAT" '')" \
          --rationale "픽스처 — 갈래 밖의 좌석 답" \
@@ -45196,16 +45220,19 @@ shh_runrec "$SHH_SR2" 'SR2#1' 'Step 3 — 레시피가 게이트에 막혔다' "
 shh_h0=$(shh_ha)
 shh_run SR2 "$SHH_SR2" '답한 주체=좌석'
 shh_refused "스텝이 좌석 실행 문면이 아닌 기록의 좌석 실행 답" 3 '중단 답' "$shh_h0"
+shh_why "스텝이 좌석 실행 문면이 아닌 기록의 좌석 실행 답" "this record's step is"
 shh_sr SR3 1
 SHH_SR3="$CAP_DIR/halt/SR3#1.md"
 shh_runrec "$SHH_SR3" 'SR3#1' 'Step 3 잔여 검증 좌석 실행 — 선택지 줄이 없다' '- `보류` — 사람이 처분을 정한다.'
 shh_run SR3 "$SHH_SR3" '답한 주체=좌석'
 shh_refused "좌석 실행 선택지 줄이 없는 기록의 좌석 실행 답" 3 '중단 답' "$shh_h0"
+shh_why "좌석 실행 선택지 줄이 없는 기록의 좌석 실행 답" 'offers no `좌석 실행` option line'
 shh_sr SR4 1
 SHH_SR4="$CAP_DIR/halt/SR4#1.md"
 shh_runrec "$SHH_SR4" 'SR4#1' 'Step 3 게이트 도달 좌석 실행 — 도구 설치가 막혔다' "$SHH_RUNOPT" '- `보류` — 사람이 처분을 정한다.'
 shh_run SR4 "$SHH_SR4" '답한 주체=좌석'
 shh_refused "첨부 없는 게이트 도달 좌석 실행 답" 2 '중단 답' "$shh_h0"
+shh_why "첨부 없는 게이트 도달 좌석 실행 답" 'a seat run of a command halt carries `첨부`'
 
 # 고칠 곳 판정 — 좌석 실행 답만 고칠 곳·판정 근거·측정 등급을 싣는다. 외부 서비스로
 # 판정하고 잰 항목이 모두 검증불가(드리프트)면 외부-보류 로 라우팅되고, 교대의 park 행이
@@ -45218,12 +45245,14 @@ shh_runrec "$SHH_SR5" 'SR5#1' 'Step 3 잔여 검증 좌석 실행 — 외부 API
 shh_h0=$(shh_ha)
 shh_run SR5 "$SHH_SR5" '답한 주체=좌석' '고칠 곳=외부 서비스' "$SHH_DRIFT"
 shh_refused "판정 근거 없는 외부 서비스 판정" 2 '중단 답' "$shh_h0"
+shh_why "판정 근거 없는 외부 서비스 판정" 'carries `판정 근거`'
 shh_run SR5 "$SHH_SR5" '답한 주체=좌석' '고칠 곳=외부 서비스' '판정 근거=x' '판정 주체=게이트' "$SHH_DRIFT"
 shh_refused "판정 주체 를 넘긴 좌석 실행 답" 3 '중단 답' "$shh_h0"
 shh_run SR5 "$SHH_SR5" '답한 주체=좌석' '고칠 곳=외부 서비스' '판정 근거=x' '판정 신호=관측 근거' "$SHH_DRIFT"
 shh_refused "판정 신호 를 넘긴 좌석 실행 답" 3 '중단 답' "$shh_h0"
 shh_run SR5 "$SHH_SR5" '답한 주체=좌석' '고칠 곳=외부 서비스' '판정 근거=x' '측정 등급=R2:모름'
 shh_refused "닫힌 값이 아닌 측정 등급" 2 '중단 답' "$shh_h0"
+shh_why "닫힌 값이 아닌 측정 등급" 'with each grade one of'
 shh_run SR5 "$SHH_SR5" '답한 주체=좌석' '고칠 곳=외부 서비스' \
   '판정 근거=GET /v1/items 503 Service Unavailable — Authorization: Bearer abcdef0123456789abcdef' "$SHH_DRIFT"
 check "34f: 외부 서비스 판정의 좌석 실행 답이 받힌다" "$rc" "0"
@@ -45281,6 +45310,59 @@ cap_gate "$SHH_SEAT" '' act --manifest "$CAP_NM" --kind halt-answer --target inf
          --rationale "픽스처 — 사람의 답" \
          -- "중단 기록=$SHH_SR7" '선택지=보류' '답한 주체=사람' '근거=사람이 고름' '고칠 곳=런' '판정 근거=x'
 shh_refused "좌석 실행이 아닌 답의 고칠 곳" 3 '중단 답' "$shh_h0"
+
+# WHAT THE SEAT'S RUN COST RIDES ON THE ANSWER. An item the document marks as a
+# paid call is not answered without `유료 비용`, whoever the answer names, and an
+# item whose mark cannot be read counts as paid. Each refusal is asserted with
+# both row counts, because a cost row left behind by a refused answer would be
+# added again by the next one.
+shh_sp() { { cap_rows '유료 호출' | grep -c . || true; } | tr -d ' '; }
+shh_norow() {  # shh_norow <이름> <기대 코드> <문면 조각> — that code and reason, and neither row
+  check "34f: $1 은 $2 이고 답 행도 비용 행도 없다" "$rc|$(shh_ha)|$(shh_sp)" "$2|$shh_h0|$shh_p0"
+  shh_why "$1" "$3"
+}
+SHH_RUNSTEP='Step 3 잔여 검증 좌석 실행 — 비용'
+shh_sr SP1 1
+SHH_SP1="$CAP_DIR/halt/SP1#1.md"
+shh_h0=$(shh_ha); shh_p0=$(shh_sp)
+for shh_k in R11 R12 R13 R14; do
+  SHH_ITEMS="R2, $shh_k" shh_runrec "$SHH_SP1" 'SP1#1' "$SHH_RUNSTEP" "$SHH_RUNOPT"
+  shh_run SP1 "$SHH_SP1" '답한 주체=좌석'
+  shh_norow "유료 항목 $shh_k 에 비용을 싣지 않은 좌석의 답" 2 "$shh_k(실행 주의: 유료/외부 변이)"
+done
+shh_run SP1 "$SHH_SP1" '답한 주체=사람'
+shh_norow "유료 항목에 비용을 싣지 않은 사람의 답" 2 'R14(실행 주의: 유료/외부 변이)'
+for shh_k in '0.5' '미상' '' '0.1234567 bedrock' '0.5  bedrock' '0.5 bed/rock' '모름 bedrock'; do
+  shh_run SP1 "$SHH_SP1" '답한 주체=좌석' "유료 비용=$shh_k"
+  shh_norow "꼴이 틀린 유료 비용 「${shh_k}」" 2 '`유료 비용` 은 한 번만'
+done
+shh_run SP1 "$SHH_SP1" '답한 주체=좌석' '유료 비용=0.5 bedrock' '유료 비용=0.5 bedrock'
+shh_norow "두 번 실은 유료 비용" 2 '받은 횟수 2'
+cap_gate "$SHH_SHIFT" "$SHH_RID#1" act --manifest "$CAP_NM" --kind halt-answer --target infra --segment SP1 \
+         --cutpoint 커밋 --surface 읽기 --snapshot-digest "$(cap_H "$SHH_SHIFT" "$SHH_RID#1")" \
+         --rationale "픽스처 — 교대의 답" -- "중단 기록=$SHH_SP1" '선택지=좌석 실행' '근거=교대' '유료 비용=0.5 bedrock'
+shh_norow "교대의 답이 실은 유료 비용" 3 '교대의 답은 `유료 비용` 을 싣지 않습니다'
+SHH_ITEMS='(없음)' shh_runrec "$SHH_SP1" 'SP1#1' "$SHH_RUNSTEP" "$SHH_RUNOPT"
+shh_run SP1 "$SHH_SP1" '답한 주체=좌석'
+shh_norow "항목 목록이 빈 기록에 비용을 싣지 않은 답" 2 '목록이 비어 있어'
+SHH_ITEMS=R9 shh_runrec "$SHH_SP1" 'SP1#1' "$SHH_RUNSTEP" "$SHH_RUNOPT"
+shh_run SP1 "$SHH_SP1" '답한 주체=좌석'
+shh_norow "문서에 없는 항목에 비용을 싣지 않은 답" 2 'R9(설계 문서에서 유료 표시를 읽을 수 없음)'
+shh_run SP1 "$SHH_SP1" '답한 주체=좌석' '유료 비용=0 bedrock'
+check "34f: 문서에 없는 항목도 금액 0 을 실으면 통과한다" "$rc|$(shh_ha)|$(shh_sp)" "0|$((shh_h0 + 1))|$((shh_p0 + 1))"
+[ "$rc" = "0" ] || printf '  34f: %s\n' "$msg"
+shh_r=$(cap_rows '유료 호출' | tail -1)
+check "34f: 그 비용 행은 금액 0 과 답한 기록을 싣는다" \
+  "$(row_field "$shh_r" '금액 usd')|$(row_field "$shh_r" 출처)|$(row_field "$shh_r" '누적 usd')|$(row_field "$shh_r" '답 기록')" \
+  "0|bedrock|0.000000|halt/SP1#1.md"
+shh_sr SP2 1
+SHH_SP2="$CAP_DIR/halt/SP2#1.md"
+SHH_ITEMS='R2, R15' shh_runrec "$SHH_SP2" 'SP2#1' "$SHH_RUNSTEP" "$SHH_RUNOPT"
+shh_h0=$(shh_ha); shh_p0=$(shh_sp)
+shh_run SP2 "$SHH_SP2" '답한 주체=좌석'
+check "34f: 표시 없는 항목만인 좌석 실행 답은 유료 비용 없이 통과한다" "$rc|$(shh_ha)|$(shh_sp)" "0|$((shh_h0 + 1))|$shh_p0"
+unset -f shh_sp shh_norow shh_why
+rm -f "$shh_base/$SHH_KEY"
 CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$SHH_PREV_AR"
 
 # --- 34q. 종료 절 근거 요청 — 절 키 원뿔은 세그먼트를 잡지 않는다 ---
@@ -45933,7 +46015,7 @@ pcq_rrc=$rc
 cap_gate "$PCQ_SEAT" '' act --manifest "$CAP_NM" --kind halt-answer --target infra --segment RX5 \
          --cutpoint 커밋 --surface 읽기 --snapshot-digest "$(cap_H "$PCQ_SEAT" '')" \
          --rationale "픽스처 — 좌석 실행" \
-         -- "중단 기록=$PCQ_RR" '선택지=좌석 실행' '답한 주체=좌석' '근거=좌석이 R2·R5 레시피를 돌림' \
+         -- "중단 기록=$PCQ_RR" '선택지=좌석 실행' '답한 주체=좌석' '근거=좌석이 R2·R5 레시피를 돌림' '유료 비용=0 bedrock' \
             '고칠 곳=외부 서비스' '판정 근거=GET /v1/items 503 Service Unavailable' \
             '측정 등급=R2:검증불가(드리프트),R5:검증불가(드리프트)'
 check "34qp: 외부-보류 라우팅의 답은 귀결 절을 싣지 않는다" \
@@ -46943,7 +47025,7 @@ if [ -n "$CX_HAD_RO" ]; then export CC_GATE_TOKEN_RO="$CX_PREV_RO"; else unset C
 CC_CMDS_AUTOPILOT_AUTO_RESOLVE="$CX_PREV_AR"
 
 # --- 34qg. 외부 조회·외부 쓰기·유료 호출 — 교대가 외부 상태와 지출로 종료 절을 정산한다 ---
-# --- section: 34qg | group: cone | covers: act, snapshot, clause, clause-exec, clause_disposition_check, gate_append_spend, gate_record_spend, gate_external_preconditions, gate_perform_external_read, gate_perform_external_write, gate_clause_external_evidence_check, gate_snapshot_spend_json_into, gate_evidence_anchors, gate_spend_argv_check, gate_preauth_argv, gate_opaque_floor, hook | anchors: 34qg: 등급보다 높은 --surface 를 단 스테이지 좌석의 spend 가 선다, 34qg: 등급보다 높은 --surface 를 단 external-read 가 선다, 34qg: 등급보다 낮은 --surface 를 단 external-write 는 6 이고 행도 요청도 없다, 34qg: 64 KiB 를 넘는 코멘트 목록은 자르지 않고 1 이며 실패가 응답 꼴이다, 34qg: 스테이지 좌석의 spend 는 모든 절단점에서 선다, 34qg: 워크트리쓰기로 선언한 도우미 직접 호출은 인터프리터 플래그가 있어도 거절되고 요청이 없다, 34qg: 호출 꼴 픽스처는 네 줄이다, 34qg: 쓸 수 없는 자격은 1 이고 실패가 자격이며 행과 실패 수에 남는다, 34qg: 자격 없는 http-get 의 URL 에 ? 가 있으면 2 이고 행이 없다, 34qg: 응답이 되돌린 기준 URL 은 가려지지 않는다, 34qg: 정수부 일곱 자리의 금액은 거절된다, 34qg: 유료 호출 행의 세 필드가 필드 표에 있다, 34qg: 게시된 본문 바이트가 .body.md 와 같고 그것이 argv 의 본문이다, 34qg: 원장에 본문 문자열이 없고 본문 sha256 이 있다, 34qg: 빈 본문·64 KiB 초과·두 원소·원소 없음은 2 이고 행도 요청도 없다, 34qg: 외부 조회·외부 쓰기는 --segment - 가 아니면 2 이고 행이 없다, 34qg: 65 바이트 출처는 거절된다, 34qg: 자격을 단 http-get 은 접두사·자격 형태·경로가 무엇이든 2 이고 행도 요청도 파일도 없다, 34qg: 겹친 두 external-read 가 서로 다른 회차와 파일을 갖고 sha256 이 자기 행과 같다, 34qg: 도우미가 거절한 external-write 는 2 이고 행도 임시 파일도 없다, 34qg: gh 어댑터가 읽기 전용 자격 환경에서 불린다, 34qg: 스테이지 좌석의 spend 에 단 --reach 와 --destructive 는 2 이고 행이 없다, 34qg: 저장소와 잡 경로의 . 과 .. 조각은 2 이고 행이 없다, 34qg: 2xx 라도 표의 필드가 없는 응답은 1 이고 실패가 응답 꼴이다, 34qg: 훅이 좌석의 실제 호출 형태를 허용한다, 34qg: 젠킨스 조회가 0 이고 앵커 줄이 실패=0 을 싣는다, 34qg: 조회를 인용한 충족에 자체 근거=예 가 붙는다, 34qg: 다른 절의 조회를 인용한 충족은 거절된다, 34qg: 처분이 외부 조회도 외부 쓰기도 아닌 절의 external-read 는 거절된다, 34qg: 클릭업 3xx 는 따라가지 않고 자격 헤더가 다른 호스트로 가지 않는다, 34qg: 앵커 줄의 실패 수가 이 절의 실패 조회를 센다, 34qg: 옛 형식 사전 인가 행만으로 코멘트 쓰기가 승인 대기 없이 0 이다, 34qg: 같은 절의 두 번째 external-write 는 거절된다, 34qg: 사전 인가 행 없는 쓰기는 승인 대기다, 34qg: 이 절의 답 줄을 인용한 충족이 선다, 34qg: 유료 호출 행 없음 근거는 거절된다, 34qg: 스냅숏 spend 는 마지막 유료 호출 행이다, 34qg: 스테이지 좌석의 spend 가 선다, 34qg: 스테이지 좌석의 external-read 와 external-write 는 거절된다, 34qg: 표지 토큰 값이 원장·런 디렉터리·행위 출력 어디에도 없다 ---
+# --- section: 34qg | group: cone | covers: act, snapshot, clause, clause-exec, clause_disposition_check, gate_append_spend, gate_record_spend, gate_external_preconditions, gate_perform_external_read, gate_perform_external_write, gate_clause_external_evidence_check, gate_snapshot_spend_json_into, gate_evidence_anchors, gate_spend_argv_check, gate_spend_words_ok, gate_append, gate_preauth_argv, gate_opaque_floor, hook | anchors: 34qg: 등급보다 높은 --surface 를 단 스테이지 좌석의 spend 가 선다, 34qg: 등급보다 높은 --surface 를 단 external-read 가 선다, 34qg: 등급보다 낮은 --surface 를 단 external-write 는 6 이고 행도 요청도 없다, 34qg: 64 KiB 를 넘는 코멘트 목록은 자르지 않고 1 이며 실패가 응답 꼴이다, 34qg: 스테이지 좌석의 spend 는 모든 절단점에서 선다, 34qg: 워크트리쓰기로 선언한 도우미 직접 호출은 인터프리터 플래그가 있어도 거절되고 요청이 없다, 34qg: 호출 꼴 픽스처는 네 줄이다, 34qg: 쓸 수 없는 자격은 1 이고 실패가 자격이며 행과 실패 수에 남는다, 34qg: 자격 없는 http-get 의 URL 에 ? 가 있으면 2 이고 행이 없다, 34qg: 응답이 되돌린 기준 URL 은 가려지지 않는다, 34qg: 정수부 일곱 자리의 금액은 거절된다, 34qg: 유료 호출 행의 다섯 필드가 필드 표에 있다, 34qg: 좌석의 답이 실은 비용이 답 행 바로 앞의 유료 호출 행으로 선다, 34qg: 금액을 모르는 호출이 있는 누적을 인용한 충족은 거절된다, 34qg: 게시된 본문 바이트가 .body.md 와 같고 그것이 argv 의 본문이다, 34qg: 원장에 본문 문자열이 없고 본문 sha256 이 있다, 34qg: 빈 본문·64 KiB 초과·두 원소·원소 없음은 2 이고 행도 요청도 없다, 34qg: 외부 조회·외부 쓰기는 --segment - 가 아니면 2 이고 행이 없다, 34qg: 65 바이트 출처는 거절된다, 34qg: 자격을 단 http-get 은 접두사·자격 형태·경로가 무엇이든 2 이고 행도 요청도 파일도 없다, 34qg: 겹친 두 external-read 가 서로 다른 회차와 파일을 갖고 sha256 이 자기 행과 같다, 34qg: 도우미가 거절한 external-write 는 2 이고 행도 임시 파일도 없다, 34qg: gh 어댑터가 읽기 전용 자격 환경에서 불린다, 34qg: 스테이지 좌석의 spend 에 단 --reach 와 --destructive 는 2 이고 행이 없다, 34qg: 저장소와 잡 경로의 . 과 .. 조각은 2 이고 행이 없다, 34qg: 2xx 라도 표의 필드가 없는 응답은 1 이고 실패가 응답 꼴이다, 34qg: 훅이 좌석의 실제 호출 형태를 허용한다, 34qg: 젠킨스 조회가 0 이고 앵커 줄이 실패=0 을 싣는다, 34qg: 조회를 인용한 충족에 자체 근거=예 가 붙는다, 34qg: 다른 절의 조회를 인용한 충족은 거절된다, 34qg: 처분이 외부 조회도 외부 쓰기도 아닌 절의 external-read 는 거절된다, 34qg: 클릭업 3xx 는 따라가지 않고 자격 헤더가 다른 호스트로 가지 않는다, 34qg: 앵커 줄의 실패 수가 이 절의 실패 조회를 센다, 34qg: 옛 형식 사전 인가 행만으로 코멘트 쓰기가 승인 대기 없이 0 이다, 34qg: 같은 절의 두 번째 external-write 는 거절된다, 34qg: 사전 인가 행 없는 쓰기는 승인 대기다, 34qg: 이 절의 답 줄을 인용한 충족이 선다, 34qg: 유료 호출 행 없음 근거는 거절된다, 34qg: 스냅숏 spend 는 마지막 유료 호출 행이다, 34qg: 스테이지 좌석의 spend 가 선다, 34qg: 스테이지 좌석의 external-read 와 external-write 는 거절된다, 34qg: 표지 토큰 값이 원장·런 디렉터리·행위 출력 어디에도 없다 ---
 #
 # A CLAUSE WHOSE EVIDENCE IS THE STATE OF AN EXTERNAL SYSTEM IS SETTLED BY THE
 # SHIFT WITHOUT A PERSON. The gate's helper reads ClickUp, Jenkins and a plain
@@ -46995,6 +47077,10 @@ xs_files() { ls -A "$CAP_DIR/external" | wc -l | tr -d ' '; }  # xs_files — ho
 xs_leaks() { { grep -c '"path": "/leak/' "$XS_W/requests.jsonl" 2>/dev/null || true; } | tail -1; }
 xs_cfx=()
 while IFS= read -r xs_line; do [ -n "$xs_line" ] && xs_cfx+=("$xs_line"); done < "$XS_FX/clauses.txt"
+# Three more total clauses, for the costs the seat's answers carry.
+for xs_k in C9 C10 C11; do
+  xs_cfx+=("- \`종료 절\` | id=$xs_k | 문면=좌석의 비용까지 더한 유료 호출 합계가 상한 이하다 ($xs_k) | 근거 처분=런 안 사실")
+done
 cx_fx_hook() { cx_target_fields '배포트리거 식별자=argv:deploy-hook-42'; }
 cx_fx RXSA "${xs_cfx[@]}"
 unset -f cx_fx_hook
@@ -47414,6 +47500,67 @@ cap_stage_gate "Q1#1" Q1 '' act --manifest "$CAP_NM" --kind spend --target infra
                --surface 읽기 --snapshot-digest @H@ --rationale "픽스처 — 스테이지 지출" -- 0.01 typesafe
 check "34qg: 대조 — 두 플래그를 뺀 같은 spend 는 선다" "$rc|$(cx_n '유료 호출')" "0|$((xs_n + 1))"
 
+# The seat's cost comes in on its answer: one append of the cost row and the
+# answer row, in that order and chained. Everything above ran with no
+# unmeasured call; from the `미상` answer on, the run's total stays partial.
+xs_seat_cost() {  # xs_seat_cost <절> <유료 비용 값> — a clause question and the answer that carries that cost
+  local rec="$CAP_DIR/halt/shift/clause-$1#1.md"
+  cx_halt - '종료 절 근거' "절=$1" '질문=합계가 상한 이하인가?' '관측=좌석이 유료 호출을 돌렸다'
+  check "34qg: 픽스처 — $1 의 근거 정지가 선다" "$rc" "0"
+  printf '%s\n' '콘솔에서 본 합계' > "${rec%.md}.answer.md"
+  cx_seat_ans "$rec" 사람 '근거 제출' "clause-$1" "첨부=${rec%.md}.answer.md" "유료 비용=$2"
+  [ "$rc" = "0" ] || printf '  34qg: %s\n' "$msg"
+  xs_a=$( { grep -oE '^\[spend\] 행 A-[0-9a-f]{8}' "$CAP_ERR" || true; } | sed 's/^.*행 //')
+}
+xs_r=$(cap_rows '유료 호출' | tail -1)
+check "34qg: 미상이 없을 때의 spend 행에는 미상 건수도 답 기록도 없다" \
+  "$(row_field "$xs_r" '미상 건수')|$(row_field "$xs_r" '답 기록')|$(cap_snap "$CX_SEAT" '' | jq -c '.spend["금액 미상"]')" "||0"
+xs_tot=$(row_field "$xs_r" '누적 usd'); xs_n=$(cx_n '유료 호출')
+xs_seat_cost C9 '0.94 bedrock'
+xs_three=$(grep -B2 '^- `중단 답`' "$CAP_LEDGER" | tail -3)
+xs_b=$(printf '%s\n' "$xs_three" | sed -n 1p); xs_c=$(printf '%s\n' "$xs_three" | sed -n 2p); xs_w=$(printf '%s\n' "$xs_three" | sed -n 3p)
+check "34qg: 좌석의 답이 실은 비용이 답 행 바로 앞의 유료 호출 행으로 선다" \
+  "$rc|$(cx_n '유료 호출')|$(row_field "$xs_c" '금액 usd')|$(row_field "$xs_c" 출처)|$(row_field "$xs_c" '누적 usd')|$(row_field "$xs_c" '답 기록')|$(row_field "$xs_w" '선택지')" \
+  "0|$((xs_n + 1))|0.94|bedrock|$(awk -v a="$xs_tot" 'BEGIN{ printf "%.6f", a + 0.94 }')|halt/shift/clause-C9#1.md|근거 제출"
+check "34qg: 비용 행과 답 행의 prev 가 앞 행의 sha256 으로 이어진다" \
+  "$(row_field "$xs_c" prev)|$(row_field "$xs_w" prev)" \
+  "$(printf '%s' "$xs_b" | shasum -a 256 | cut -d' ' -f1)|$(printf '%s' "$xs_c" | shasum -a 256 | cut -d' ' -f1)"
+check "34qg: 그 답이 비용 행의 앵커를 표준 오류에 찍는다" "$xs_a" "A-$(row_field "$xs_c" prev | cut -c1-8)"
+cx_clause C9 충족 "지출 $xs_a 누적"
+check "34qg: 좌석의 비용 행을 인용한 충족이 선다" \
+  "$rc|$(row_field "$(cap_rows '종료 절' | tail -1)" '자체 근거')" "0|예"
+xs_tot=$(row_field "$xs_c" '누적 usd')
+xs_seat_cost C10 '미상 bedrock'
+xs_r=$(cap_rows '유료 호출' | tail -1)
+check "34qg: 금액을 모르는 비용은 누적을 그대로 두고 미상 건수를 센다" \
+  "$rc|$(row_field "$xs_r" '금액 usd')|$(row_field "$xs_r" '누적 usd')|$(row_field "$xs_r" '미상 건수')|$(cap_snap "$CX_SEAT" '' | jq -c '.spend["금액 미상"]')" \
+  "0|미상|$xs_tot|1|1"
+xs_al=$(grep -n '^- `중단 답`' "$CAP_LEDGER" | tail -1 | cut -d: -f1)
+cx_clause C10 충족 "지출 $xs_a 누적"
+check "34qg: 금액을 모르는 호출이 있는 누적을 인용한 충족은 거절된다" "$rc" "3"
+case "$msg" in
+  *'금액을 모르는 유료 호출이 1건'*) ok "34qg: 그 거절이 건수를 댄다" ;;
+  *) bad "34qg: 그 거절이 건수를 댄다" "$msg" ;;
+esac
+cx_clause C10 충족 "중단 답 줄 $xs_al"
+check "34qg: 그 절도 사람의 답 줄을 인용하면 충족이 선다" "$rc" "0"
+xs_act spend - 0.01 jev-judgment
+xs_r=$(cap_rows '유료 호출' | tail -1)
+check "34qg: 뒤의 spend 행이 미상 건수를 물려받는다" \
+  "$rc|$(row_field "$xs_r" '미상 건수')|$(row_field "$xs_r" '답 기록')|$(row_field "$xs_r" '누적 usd')" \
+  "0|1||$(awk -v a="$xs_tot" 'BEGIN{ printf "%.6f", a + 0.01 }')"
+cx_clause C11 충족 "지출 $xs_a 누적"
+check "34qg: 물려받은 미상 건수의 행을 인용한 충족도 거절된다" "$rc" "3"
+xs_n=$(cx_n '유료 호출')
+cap_gate "$CX_SEAT" '' act --manifest "$CAP_NM" --kind spend --target infra --segment - --cutpoint 커밋 \
+         --surface 읽기 --snapshot-digest "$(cap_H "$CX_SEAT" '')" --rationale "픽스처 — 좌석의 지출" -- 0.5 bedrock
+check "34qg: 표지 없는 좌석의 spend 는 거절되고 행이 없다" "$rc|$(cx_n '유료 호출')" "3|$xs_n"
+case "$msg" in
+  *'`halt-answer` 의 `유료 비용='*) ok "34qg: 그 거절이 답에 싣는 길을 가리킨다" ;;
+  *) bad "34qg: 그 거절이 답에 싣는 길을 가리킨다" "$msg" ;;
+esac
+unset -f xs_seat_cost
+
 # The sidecar's field table names every field the three rows carry.
 xs_fields() {  # xs_fields <계열> <필드…> — the fields that series' line of the table does not name
   local s="$1" d f out=''; shift
@@ -47424,7 +47571,7 @@ xs_fields() {  # xs_fields <계열> <필드…> — the fields that series' line
 xs_keys() {  # xs_keys <계열> — the fields of that series' last row, one a line, without the shift and the chain every row has
   cap_rows "$1" | tail -1 | awk -F ' [|] ' '{ for (i = 2; i <= NF; i++) { k = $i; sub(/=.*/, "", k); if (k != "교대" && k != "prev") print k } }'
 }
-check "34qg: 유료 호출 행의 세 필드가 필드 표에 있다" "$(xs_fields '유료 호출' '금액 usd' 출처 '누적 usd')" ""
+check "34qg: 유료 호출 행의 다섯 필드가 필드 표에 있다" "$(xs_fields '유료 호출' '금액 usd' 출처 '누적 usd' '미상 건수' '답 기록')" ""
 for xs_k in '외부 조회:7' '외부 쓰기:9'; do
   xs_args=()
   while IFS= read -r xs_line; do [ -n "$xs_line" ] && xs_args+=("$xs_line"); done < <(xs_keys "${xs_k%:*}")
@@ -48992,6 +49139,14 @@ cap_gate "$SAP_SEAT" 'SH-SAP' act --manifest "$CAP_NM" --kind halt-answer --targ
          --cutpoint 커밋 --surface 읽기 --snapshot-digest "$(cap_H "$SAP_SEAT" 'SH-SAP')" --rationale x \
          -- "중단 기록=$CAP_DIR/halt/SAP#4.md" '근거=교대' '선택지=좌석 적용'
 sap_refused "교대의 좌석 적용 답" 'a shift does not answer a seat-apply halt'
+# The seat ran nothing for a seat-apply record, so neither label takes a cost.
+for sap_k in '좌석 적용' '사람 몫으로 넘김'; do
+  cap_gate "$SAP_SEAT" '' act --manifest "$CAP_NM" --kind halt-answer --target infra --segment SAP \
+           --cutpoint 커밋 --surface 읽기 --snapshot-digest "$(cap_H "$SAP_SEAT" '')" --rationale x \
+           -- "중단 기록=$CAP_DIR/halt/SAP#4.md" '답한 주체=사람' '근거=사람이 골랐다' "선택지=$sap_k" '유료 비용=0.5 bedrock'
+  sap_refused "유료 비용을 실은 $sap_k 답" '답은 `유료 비용` 을 싣지 않습니다'
+done
+check "34s: 그 거절들은 유료 호출 행도 남기지 않는다" "$( { cap_rows '유료 호출' | grep -c . || true; } | tr -d ' ')" "0"
 sap_apply_rec "$CAP_DIR/halt/SAP#5.md" 'SAP#5' "$SAP_BASE" "$(sap_line a.txt 규칙카탈로그 없음 100644 "$(sap_b64 'a\n')")"
 sap_ans "$CAP_DIR/halt/SAP#5.md" 사람
 sap_refused "분류되지 않는 경로의 좌석 적용" 'is not an enforcement surface'
