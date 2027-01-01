@@ -1270,8 +1270,8 @@ done
 # The literals below are what the re-attachment needs to be issued at all and
 # issued safely: the cut classes — `한도 종료` among them, which qualifies on its
 # class alone — and the envelope that tells a limit crash filed `크래시` from a
-# broken stage, the session-started probe, the attempt cap, the reset-time
-# hold, the flag itself, and the continuation prompt — which must be one string
+# broken stage, the session-started probe, the attempt cap, the hold on a
+# parked segment, the reset-time hold, the flag itself, and the continuation prompt — which must be one string
 # in both copies, since a slash command in its place restarts the skill.
 # A crash whose row reads `일시 원인=예` — a dropped connection or a server
 # error — qualifies too, on the shift's own turn as the evidence the connection
@@ -1301,6 +1301,7 @@ for pair in "리드:$AP_ROUTER" "교대:$RS_CORPUS"; do
     '"session_id":"<세션 id>"' \
     'Four or more means the original and three re-attachments all ended cut' \
     'and only a cut adds to this count' \
+    'Its segment is not parked, or a later row lifted the park.' \
     'A limit must have cleared first.' \
     '`종단 부류=크래시` and `일시 원인=예`' \
     '`일시 원인=예`**, whatever the stage kind' \
@@ -2775,6 +2776,28 @@ done <<'EOF'
 사람 둔 어긋남 판독|_common/pipeline-sidecar.md|Remove every whitespace character from the record's first `**스텝**` value and turn each of `—`, `–`, `‒`, `―` and `−` into `-`; the record is a kept-drift stop when what is left contains `CFI-U3BT-STOP` and, after it, `사람둔어긋남`.
 사람 둔 어긋남 판독|autopilot-router-shift/references/halt-answer-1.md|Remove every whitespace character from the record's first `**스텝**` value and turn each of `—`, `–`, `‒`, `―` and `−` into `-`; the record is a kept-drift stop when what is left contains `CFI-U3BT-STOP` and, after it, `사람둔어긋남`.
 금지 절 표시|_common/approval-reflection.md|, or whose colliding binding sentence stands in one of those sections,
+방향 후보|visual/references/contract.md|**저자는 하나만 받는다.** 후보마다 새 저자 하나를 띄우고
+방향 후보|visual/references/contract.md|고르지 않은 후보의 파일과 설명은 저자에게도 검토자에게도 주지 않는다.
+방향 후보|visual/references/contract.md|사람이 `지금 디자인 시스템으로 만든다` 를 고른 때의 첫 생성과, 그 화면을 이어 하는 호출(`direction` 의 `선택 tokens.css` 가 `없음` 이 아니고 지금 `tokens.css` 의 sha256 과 다른 때)도 아래 규칙을 따른다.
+방향 후보|visual/SKILL.md|When it is back, read `system.md` once more: a usable one that appeared meanwhile goes to the two items below.
+방향 후보|visual/SKILL.md|and write `system.md` last, as below without a `**확인**` line
+방향 후보|visual/SKILL.md|an earlier call already moved the tokens; copy nothing and go on with it.
+방향 후보|visual/SKILL.md|so read its `system.md` again as Step 1.3 does, right before the copy, and go by what stands there now
+방향 후보|visual/SKILL.md|Any other usable one → overwrite nothing in `docs/visual-system/`.
+방향 후보|visual/references/contract.md|그 후보에 걸리는 `**특징**`·`**의도 표현**` 줄(`sidecar.md` §7), 씨앗 파일을 더한 금지 목록과 `system.md` 의 `**금지 해제**` 줄
+방향 후보|visual/references/contract.md|`--lifts` 는 그 후보의 `**의도 표현**` 줄과 지금 `system.md` 의 `**금지 해제**` 줄만 담은 트리 밖 임시 파일이다.
+방향 후보|visual/references/contract.md|선택으로 쓰지 않고 그 후보를 바탕으로 한 고치기로 다루며 고치기 횟수에 넣는다.
+방향 후보|visual/references/contract.md|저자가 봉투를 돌려주지 않거나 부모가 거절할 봉투만 돌려주면 같은 입력으로 새 저자를 한 번 더 띄운다.
+방향 후보|visual/SKILL.md|a text that says what to change makes the answer `고치거나 섞기` with that candidate as the base, and it counts toward the three
+방향 후보|visual/SKILL.md|Set the record to `대기` only when `direction` prints all of the round's first three on its `후보` line
+방향 후보|visual/SKILL.md|with the chosen candidate's `**특징**` and `**의도 표현**` lines moved into it byte for byte
+방향 후보|visual/SKILL.md|a sidecar standing does not keep it from opening
+방향 후보|visual/SKILL.md|No candidates are opened here unless the person answers `방향을 바꿔 다시 생성` after the third failed round
+방향 후보|visual/SKILL.md|make no candidates and leave the candidate record as it is, but still write the answer file
+방향 후보|visual/SKILL.md|Beside a sidecar the question has one more 옵션, `후보 없이 이어 간다`
+방향 후보|visual/SKILL.md|ask nothing about it, open no round and go on without a candidate
+방향 후보|visual/SKILL.md|**When the answer opens a round, write the record's head in the same step as the file**
+방향 후보|visual/SKILL.md|The unattended publish stage does not read the candidate record here: with no `**방향**` line it generates again without a candidate.
 EOF
 # The implementation builds a line the approval kept as the document has it
 # and stops for nothing: no instruction to write the kept-drift stop may come

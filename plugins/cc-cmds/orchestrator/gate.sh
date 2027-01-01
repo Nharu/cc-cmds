@@ -31192,13 +31192,14 @@ gate_halt_answer_is_park() {
   # record's `**스킬**` line; <라우팅> is the answer row's `라우팅`, empty before
   # any answer. <원장> defaults to this run's ledger.
   #
-  # ONE JUDGMENT FOR FOUR READERS. The consumer decides what spends an answer
+  # ONE JUDGMENT FOR FIVE READERS. The consumer decides what spends an answer
   # from it, `park-consequence` decides which label of a record waiting for a
   # person a consequence row may name, `halt-answer` decides whether the
-  # answer it writes agrees to that consequence, and
-  # `gate_segment_person_park_line` decides whether a person's answer may be
-  # what stopped a segment. Separate spellings could let a label count as a park for the
-  # consequence and not for the consumer.
+  # answer it writes agrees to that consequence,
+  # `gate_segment_park_stands` decides whether a cut lead fix may be
+  # re-attached, and `gate_segment_person_park_line` decides whether a person's
+  # answer may be what stopped a segment. Separate spellings could let a label
+  # count as a park for the consequence and not for the consumer.
   #
   # Besides the label `세그먼트 park` itself, four answers are parks: `보류` to
   # an implement-unattended `Step 3 강제 표면 좌석 적용` record (route
@@ -39711,6 +39712,82 @@ gate_segment_lead_fix_after_last_cycle() {
   # gate_segment_lead_fix_after_last_cycle <segment> — true when a lead-fix row
   # follows the segment's last cycle row: the re-check review is next.
   [ "$(gate_report_count "$(gate_segment_review_walk "$1")" '리드 수정 뒤')" = "1" ]
+}
+
+gate_segment_park_stands() {
+  # gate_segment_park_stands <segment> — true when the segment is parked and
+  # nothing later lifted the park. Its `상태=park` rows and its answers a park
+  # carries out (`gate_halt_answer_is_park`) set the park, a `segment` row of
+  # another `상태` or any other answer of the key lifts it, and the last of them
+  # in ledger order decides. A `segment` row with no `상태` does neither.
+  #
+  # EVERY ANSWER OF THE KEY IS READ, whichever record it answers and whether or
+  # not it is spent. The park can answer a shift's stop rather than the cut
+  # stage's own, and the row of the session an answer resumed spends that
+  # answer without parking the segment again. The last `상태` alone is not
+  # enough either way: an answer lifts a park without writing a `segment` row,
+  # and a segment waiting for its screens leaves park on a `상태=실행중` row that
+  # no answer of its key precedes.
+  local row st stands=0
+  while IFS= read -r row; do
+    case "$row" in
+      '- `segment` '*)
+        [ "$(gate_row_field "$row" 'id')" = "$1" ] || continue
+        st=$(gate_row_field "$row" '상태')
+        case "$st" in
+          '') ;;
+          park) stands=1 ;;
+          *) stands=0 ;;
+        esac ;;
+      '- `중단 답` '*)
+        [ "$(gate_row_field "$row" '세그먼트')" = "$1" ] || continue
+        if gate_halt_answer_is_park "$1" "$(gate_row_field "$row" '중단 기록')" \
+             "$(gate_row_field "$row" '스킬')" "$(gate_row_field "$row" '선택지')" \
+             "$(gate_row_field "$row" '라우팅')"; then
+          stands=1
+        else
+          stands=0
+        fi ;;
+    esac
+  done <<EOF
+$( { grep -E '^- `(segment|중단 답)` ' "$LEDGER" 2>/dev/null || true; } )
+EOF
+  [ "$stands" = "1" ]
+}
+
+gate_lead_fix_reattach() {
+  # gate_lead_fix_reattach <segment> — true when `--resume` names the session of
+  # the lead fix the segment's last cycle sent, that lead fix did not end
+  # `정상 완료`, and the segment is not parked (`gate_segment_park_stands`): its
+  # row follows the last cycle row and is the segment's last settled
+  # `stage-result` row, attempts that died before a session passed over.
+  #
+  # A PARKED SEGMENT'S LEAD FIX STAYS DOWN. A stop that leaves no `stage-result`
+  # row can park the segment after its lead fix was cut, and the cut row is then
+  # still the last one: without this check the session would go on committing to
+  # a branch a person put down.
+  #
+  # A RE-ATTACHMENT IS NOT A SECOND LEAD FIX. A lead fix's own row turns `다음`
+  # to the re-check whatever it ended as, so the `다음` check alone refuses the
+  # session that halted for a person, or was cut, and the person's answer has no
+  # way back to it. The round still holds one lead fix: a finished one, another
+  # session, and a lead fix an earlier cycle sent are judged by `다음`.
+  local row
+  [ -n "${GATE_RESUME:-}" ] || return 1
+  gate_segment_lead_fix_after_last_cycle "$1" || return 1
+  row=$(gate_stage_last_settled_row "$1")
+  [ "$(gate_row_field "$row" '종류')" = "lead-fix" ] || return 1
+  [ "$(gate_row_field "$row" '세션 id')" = "$GATE_RESUME" ] || return 1
+  [ "$(gate_row_field "$row" '종단 부류')" != "정상 완료" ] || return 1
+  ! gate_segment_park_stands "$1"
+}
+
+gate_lead_fix_next_refuse() {
+  # gate_lead_fix_next_refuse <segment> — the lead-fix dispatch's `다음` refusal:
+  # its warning and GATE_EXIT_RULE.
+  warn "세그먼트 ${1} 의 다음 처분은 「$(gate_segment_review_next "$1")」 입니다 — 리드 수정은 「다음」 이 「리드 수정」 일 때만 파견합니다"
+  warn "스냅숏의 review_next[] 의 「다음」 을 읽고 그 처분으로 가세요"
+  exit "$GATE_EXIT_RULE"
 }
 
 gate_segment_last_cycle_is_recheck() {
@@ -68686,7 +68763,7 @@ gate_verb_act() {
     done
     [ $# -ge 1 ] || { warn "act --kind clause-exec 는 「절=<id>」(와 「트리=<세그먼트 id>」·「분리=예」) 뒤에 실행할 명령이 있어야 합니다"; exit "$GATE_EXIT_VOCAB"; }
   fi
-  local argv="$*" impl_budget_out='' impl_cj_out='' decl_phrase_due=''
+  local argv="$*" impl_budget_out='' impl_cj_out='' lf_next_out='' decl_phrase_due=''
 
   [ -n "$alias" ]    || { printf 'gate: --target is required\n' >&2; exit 2; }
   [ -n "$cutpoint" ] || { printf 'gate: --cutpoint is required\n' >&2; exit 2; }
@@ -70260,7 +70337,9 @@ gate_verb_act() {
     # `다음` HOLDS THE LEAD FIX AND THE REVIEW AFTER IT. The lead fix is
     # dispatched only while `다음` is `리드 수정`. That alone keeps it to one per
     # round: once a lead-fix row stands, whatever it ended as, `다음` is the
-    # re-check, and a second lead fix waits for that review to ask for it. A
+    # re-check, and a second lead fix waits for that review to ask for it. The
+    # re-attachment of that lead fix's own unfinished session is not a second
+    # one and passes unless the segment is parked (`gate_lead_fix_reattach`). A
     # re-convergence whose prompt carries the scope `설계 수준 잔여 <report>` is
     # dispatched only while `다음` is `재수렴`, and on the report of the last
     # cycle, the one whose design-level items it reads. A review dispatch
@@ -70303,10 +70382,16 @@ gate_verb_act() {
     case "${1:-}" in
       lead-fix)
         rn_next=$(gate_segment_review_next "$segment")
-        if [ "$rn_next" != "리드 수정" ] && [ -z "$rk_ok" ]; then
-          warn "세그먼트 ${segment} 의 다음 처분은 「${rn_next}」 입니다 — 리드 수정은 「다음」 이 「리드 수정」 일 때만 파견합니다"
-          warn "스냅숏의 review_next[] 의 「다음」 을 읽고 그 처분으로 가세요"
-          exit "$GATE_EXIT_RULE"
+        if [ "$rn_next" != "리드 수정" ] && [ -z "$rk_ok" ] && ! gate_lead_fix_reattach "$segment"; then
+          # A carry act waits for `gate_carry_check`, as the implement budget
+          # refusal does: a halted lead fix is not in the re-entry table, so its
+          # answer ends 19 there and goes to `--resume`, and only a carry the
+          # check would hand to a fresh session is refused for `다음`.
+          if [ -n "$GATE_CARRY_ANSWER" ]; then
+            lf_next_out=1
+          else
+            gate_lead_fix_next_refuse "$segment"
+          fi
         fi ;;
       reconverge)
         # A carry act passes here on `리드 수정` when the halt it answers is the
@@ -70621,6 +70706,7 @@ gate_verb_act() {
     [ "$ha_rc" = "0" ] || exit "$ha_rc"
     [ -z "$impl_cj_out" ] || gate_ci_join_line_refuse "$segment"
     [ -z "$impl_budget_out" ] || gate_implement_budget_refuse "$segment"
+    [ -z "$lf_next_out" ] || gate_lead_fix_next_refuse "$segment"
   elif [ "$kind" = "skill" ] && { [ "$verb" = "act" ] || [ "$verb" = "plan" ]; }; then
     # AN ANSWER AN EARLIER RUN CARRIED OVER GOES ON ONLY THROUGH A CARRY ACT.
     # Any other dispatch of its key would land a `stage-result` that spends the
