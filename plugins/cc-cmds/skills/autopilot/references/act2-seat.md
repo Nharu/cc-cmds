@@ -210,8 +210,8 @@ A comment whose location the tool did not return leaves out `「<위치>」`. Th
 **When a canvas was not read whole — any scope line reads `일부` or `못 읽음`** — do not call `halt-answer`. Tell the person, for each such canvas, the screen id and the URL and the reason the tool returned (`not found`, the permission refused, the tool missing); the canvas account, by the rule below; and what they can do: write what to fix in the memo, log in as that account, share the canvas with this session's account, or allow the read in the permission window. The account depends on which canvas it is:
 
 - **A current canvas** — the account the record's migration notice gives the new canvas when there is one, otherwise the local part of the address `visual-config.sh expect <설계 문서>` prints as `기록 <주소> …`.
-- **An earlier canvas, the URL of a 「옛 캔버스 <URL>」 line** — never the account above, which owns the new canvas. Give the local part of `<이전 주소>` only when `visual-config.sh expect <설계 문서> --move` prints `대기 <계정> <이전 주소>` and the record's migration notice has that URL on the left of an `이전 URL → 새 URL` line.
-- **Neither gives one** — on `없음`, `손상`, or an earlier canvas the notice does not list, leave out the account line and the login way, and ask the person to share the canvas from the account that owns it.
+- **An earlier canvas, the URL of a 「옛 캔버스 <URL>」 line** — never the account above, which owns the new canvas. Give the local part of `<이전 주소>` only when `visual-config.sh expect <설계 문서> --move` prints `대기 <계정> <이전 주소>`, the record's migration notice has that URL on the left of an `이전 URL → 새 URL` line, and the local part of `<계정>` is that of the account the notice gives the new canvas — a later move names another earlier account.
+- **Neither gives one** — any other output of either command, a failed one included, or an earlier canvas that misses one of those conditions: leave out the account line and the login way, and ask the person to share the canvas from the account that owns it.
 
 Then ask once with `AskUserQuestion`:
 
