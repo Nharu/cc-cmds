@@ -210,7 +210,9 @@
 #   gate.sh act --kind spend ... -- <usd> <source>
 #                    a stage or a shift records one paid call; one 유료 호출 row
 #                    whose 누적 usd is the running total, the total on stdout and
-#                    `[spend] 행 A-<8 hex>` on stderr. Any --cutpoint is taken
+#                    `[spend] 행 A-<8 hex>` on stderr. The seat's paid calls
+#                    are the same rows, written by halt-answer from its
+#                    `유료 비용`. Any --cutpoint is taken
 #                    and judged as 커밋. `--segment` is `-` or the
 #                    stage's own segment and is not carried into the row. None
 #                    of the three takes --reach or --destructive
@@ -12616,41 +12618,57 @@ gate_append_cost() {
 }
 
 gate_append_spend() {
-  # gate_append_spend <usd> <source> — one `유료 호출` row whose `누적 usd` is
-  # the previous such row's total plus this amount, read and written inside the
-  # ledger lock for the reason `gate_append_cost` gives. It is a second writer
-  # and not that one: the cost row's prefix and fields are bound into its
-  # locked script. The total keeps six decimals, the precision an amount is
-  # taken at. Prints `<total> <prev>` — the new total and the `prev` the row was
-  # chained with, from which its anchor is read.
-  local usd="$1" src="$2" tool rc=0 out=''
+  # gate_append_spend <usd|미상> <source> [<answered record>] [<next row's body>]
+  # — one `유료 호출` row whose `누적 usd` is the previous such row's total plus
+  # this amount, read and written inside the ledger lock for the reason
+  # `gate_append_cost` gives. It is a second writer and not that one: the cost
+  # row's prefix and fields are bound into its locked script. The total keeps
+  # six decimals, the precision an amount is taken at. Prints `<total> <prev>` —
+  # the new total and the `prev` the row was chained with, from which its anchor
+  # is read.
+  #
+  # `미상` IS A PAID CALL WHOSE AMOUNT NOBODY COULD MEASURE. It adds nothing to
+  # the total and one to `미상 건수`, which every later row inherits, so a reader
+  # of the last row alone learns that the total is partial. At zero the field is
+  # not written, and such a row keeps the bytes it had before the field existed.
+  #
+  # THE NEXT ROW GOES OUT IN THE SAME `printf`. A halt answer that carries its
+  # cost is one act: a stop between two appends would leave a cost that is added
+  # again when the record is answered again, or an answer with its cost lost.
+  # The next row's `prev` is the digest of the cost row, `prev` field included.
+  local usd="$1" src="$2" rec="${3:-}" next="${4:-}" tool rc=0 out=''
+  local script='
+    led=$2
+    lastsp=$(grep "$5" "$led" 2>/dev/null | tail -1 | tr "|" "\n")
+    prevusd=$(printf "%s\n" "$lastsp" | sed -n "s/^ *누적 usd=//p" | tr -d " " | tail -1)
+    unk=$(printf "%s\n" "$lastsp" | sed -n "s/^ *미상 건수=//p" | tr -d " " | tail -1)
+    unk=${unk:-0}
+    add=$1
+    if [ "$1" = "미상" ]; then add=0; unk=$((unk + 1)); fi
+    total=$(awk -v a="${prevusd:-0}" -v b="$add" "BEGIN{ printf \"%.6f\", a + b }")
+    row="$6 | 금액 usd=$1 | 출처=$3 | 누적 usd=$total"
+    [ "$unk" = 0 ] || row="$row | 미상 건수=$unk"
+    [ -z "$8" ] || row="$row | 답 기록=$8"
+    last=$(grep "$4" "$led" 2>/dev/null | tail -1)
+    [ -n "$last" ] || last=$7
+    prev=$(printf "%s" "$last" | shasum -a 256 | cut -d" " -f1)
+    row="$row | prev=$prev"
+    if [ -n "$9" ]; then
+      nprev=$(printf "%s" "$row" | shasum -a 256 | cut -d" " -f1)
+      printf "%s\n%s | prev=%s\n" "$row" "$9" "$nprev" >> "$led" || exit 1
+    else
+      printf "%s\n" "$row" >> "$led" || exit 1
+    fi
+    printf "%s %s\n" "$total" "$prev"'
+  set -- /bin/sh -c "$script" _ "$usd" "$LEDGER" "$src" '^- `' '^- `유료 호출`' '- `유료 호출`' \
+    "## 실행 $RUN_ID" "$rec" "$next"
   tool=$(lock_tool)
-  if [ -n "$tool" ] && [ -x "$tool" ] && [ -n "${RUN_DIR:-}" ]; then
-    out=$("$tool" -k "$RUN_DIR/ledger.lock" \
-      /bin/sh -c '
-        led=$2
-        prevusd=$(grep "$5" "$led" 2>/dev/null | tail -1 | tr "|" "\n" \
-                  | sed -n "s/^ *누적 usd=//p" | tr -d " " | tail -1)
-        total=$(awk -v a="${prevusd:-0}" -v b="$1" "BEGIN{ printf \"%.6f\", a + b }")
-        body="$6 | 금액 usd=$1 | 출처=$3 | 누적 usd=$total"
-        last=$(grep "$4" "$led" 2>/dev/null | tail -1)
-        [ -n "$last" ] || last=$7
-        prev=$(printf "%s" "$last" | shasum -a 256 | cut -d" " -f1)
-        printf "%s | prev=%s\n" "$body" "$prev" >> "$led" || exit 1
-        printf "%s %s\n" "$total" "$prev"
-      ' _ "$usd" "$LEDGER" "$src" '^- `' '^- `유료 호출`' '- `유료 호출`' "## 실행 $RUN_ID") || rc=$?
-  else
-    # Unserialized, as `gate_append_cost`'s matching branch says: reached only
-    # where no lock tool exists, which `run.sh` refuses to run on.
-    local prevusd total prev
-    prevusd=$( { gate_rows '유료 호출' || true; } | sed '/^$/d' | tail -1 | tr '|' '\n' \
-              | sed -n 's/^ *누적 usd=//p' | tr -d ' ' | tail -1)
-    total=$(awk -v a="${prevusd:-0}" -v b="$usd" 'BEGIN{ printf "%.6f", a + b }')
-    prev=$(gate_chain_tip)
-    printf '%s | prev=%s\n' "- \`유료 호출\` | 금액 usd=$usd | 출처=$src | 누적 usd=$total" "$prev" \
-      >> "$LEDGER" || rc=$?
-    out="$total $prev"
+  # The lock tool and the run directory are observed, not assumed, as
+  # `run_chained_append` says; without them the same script runs unlocked.
+  if [ -n "$tool" ] && [ -x "$tool" ] && [ -d "${RUN_DIR:-}" ]; then
+    set -- "$tool" -k "$RUN_DIR/ledger.lock" "$@"
   fi
+  out=$("$@") || rc=$?
   run_ledger_gen_bump "$usd"
   [ "$rc" = "0" ] && [ -n "$out" ] || die "could not write the ledger row (rc=$rc) — an act with no record is not performed: 유료 호출"
   printf '%s\n' "$out"
@@ -12929,9 +12947,18 @@ gate_append() {
   # never turn an ordinary append into a conditional one; placed after the
   # series so every call site still opens with the literal series name the
   # field table lint reads.
-  local guard_id="" guard_states="" guard_noreason="0"
+  #
+  # `--with-spend <usd|미상> <출처> <답 기록>` IN THE SAME PLACE writes a
+  # `유료 호출` row right before this one, both in one append under one lock
+  # (`gate_append_spend`). It is never used together with `--transition`. The
+  # anchor of the cost row is left in GATE_SPEND_ANCHOR.
+  local guard_id="" guard_states="" guard_noreason="0" sp_usd="" sp_src="" sp_rec="" sp_out
   if [ "${1:-}" = "--transition" ]; then
     guard_id="$2"; guard_states="$3"; guard_noreason="$4"
+    shift 4
+  elif [ "${1:-}" = "--with-spend" ]; then
+    sp_usd="$2"; sp_src="$3"; sp_rec="$4"
+    sp_rec=${sp_rec//|//}; sp_rec=${sp_rec//$_GP_LF/ }; sp_rec=${sp_rec//$_GP_CR/ }
     shift 4
   fi
   # THE TWO ROUTING SERIES ARE CHECKED ON THE ARGUMENTS AS PASSED, before the
@@ -13027,6 +13054,23 @@ gate_append() {
   run_row_bytes_of_body_into n "$body"
   if [ "$n" -gt "$GATE_ROW_MAX" ]; then
     die "the ledger row is over the cap (${n} > ${GATE_ROW_MAX} bytes) — a long value has to be moved out to a sidecar: ${series}"
+  fi
+
+  # A ROW THAT CARRIES ITS COST hands both rows to the cost row's writer, the
+  # one place the running total is computed. The cost row is measured first, its
+  # total and its count at the widest they get, by the same ruler.
+  if [ -n "$sp_usd" ]; then
+    run_row_bytes_of_body_into n "- \`유료 호출\` | 금액 usd=$sp_usd | 출처=$sp_src | 누적 usd=9999999999.999999 | 미상 건수=9999999999 | 답 기록=$sp_rec"
+    if [ "$n" -gt "$GATE_ROW_MAX" ]; then
+      die "the ledger row is over the cap (${n} > ${GATE_ROW_MAX} bytes) — a long value has to be moved out to a sidecar: 유료 호출"
+    fi
+    sp_out=$(gate_append_spend "$sp_usd" "$sp_src" "$sp_rec" "$body") \
+      || die "could not write the ledger row — an act with no record is not performed: ${series}"
+    # The writer ran in a subshell, so a warmed zone's memo is closed here.
+    GATE_ROWS_MEMO_LEDGER=""
+    sp_out=${sp_out#* }
+    GATE_SPEND_ANCHOR="A-${sp_out:0:8}"
+    return 0
   fi
 
   # An UNGUARDED append is `run_chained_append`, the tail the driver's writer
@@ -23646,8 +23690,8 @@ gate_snapshot() {
   printf '  "apply_target_stopped": %s,\n' "$__gs_v"
   printf '  "ledger_damage": %s,\n' "$(gate_ledger_damage)"
   printf '  "chain_intact": %s,\n' "$(gate_chain_verify >/dev/null 2>&1 && printf 'true' || printf 'false')"
-  # The run's last `유료 호출` row — its total and anchor — or null when there
-  # is none. Kept out of `H` and out of the default `--fields`; a shift settles
+  # The run's last `유료 호출` row — its total, its anchor and how many calls up
+  # to it had no measured amount — or null when there is none. Kept out of `H` and out of the default `--fields`; a shift settles
   # a spending-total clause by citing this anchor.
   gate_snapshot_spend_json_into __gs_v
   printf '  "spend": %s,\n' "$__gs_v"
@@ -23687,20 +23731,23 @@ gate_snapshot_fields() {
 }
 
 gate_snapshot_spend_json_into() {
-  # gate_snapshot_spend_json_into <out-var> — `{"누적 usd":"<total>","행":"A-<8 hex>"}`
-  # for the last `유료 호출` row, `null` when the ledger has none, assigned to
-  # <out-var>. Read with builtins from the snapshot's warmed series, so the
+  # gate_snapshot_spend_json_into <out-var> —
+  # `{"누적 usd":"<total>","행":"A-<8 hex>","금액 미상":<n>}` for the last
+  # `유료 호출` row, `null` when the ledger has none, assigned to <out-var>.
+  # `금액 미상` is that row's `미상 건수`, 0 when the row has none. Read with builtins from the snapshot's warmed series, so the
   # field adds no process to a snapshot; outside a warmed zone the rows cost
   # the one `grep` of `gate_rows_into`.
-  local __gss_rows __gss_r __gss_t __gss_p __gss_e1 __gss_e2
+  local __gss_rows __gss_r __gss_t __gss_p __gss_u='' __gss_e1 __gss_e2
   gate_rows_into __gss_rows '유료 호출'
   if [ -z "$__gss_rows" ]; then printf -v "$1" '%s' 'null'; return 0; fi
   __gss_r="${__gss_rows##*$'\n'}"
   gate_row_field_into __gss_t "$__gss_r" '누적 usd' || true
   gate_row_field_into __gss_p "$__gss_r" 'prev' || true
+  gate_row_field_into __gss_u "$__gss_r" '미상 건수' || true
+  case "$__gss_u" in ''|*[!0-9]*) __gss_u=0 ;; esac
   gate_json_escape_into __gss_e1 "$__gss_t"
   gate_json_escape_into __gss_e2 "A-${__gss_p:0:8}"
-  printf -v "$1" '{"누적 usd":"%s","행":"%s"}' "$__gss_e1" "$__gss_e2"
+  printf -v "$1" '{"누적 usd":"%s","행":"%s","금액 미상":%s}' "$__gss_e1" "$__gss_e2" "$__gss_u"
 }
 
 gate_snapshot_design_required_json() {
@@ -50644,15 +50691,39 @@ gate_notify_slot_key_alive() {
   return 1
 }
 
+gate_spend_words_ok() {
+  # gate_spend_words_ok <usd> <source> — whether the two words have the shapes a
+  # `유료 호출` row takes. One definition for the `spend` act's argv and for the
+  # `유료 비용` of a halt answer.
+  case "$1$2" in *$'\n'*) return 1 ;; esac
+  LC_ALL=C grep -Eqx '[0-9]{1,6}(\.[0-9]{1,6})?' <<< "$1" \
+    && LC_ALL=C grep -Eqx '[A-Za-z0-9._-]{1,64}' <<< "$2"
+}
+
+gate_item_paid_mark() {
+  # gate_item_paid_mark <doc> <R<n>> — whether the item's `실행 주의` marks a
+  # paid call or an external change: `유료`, `유료 아님`, or `읽을 수 없음` when
+  # the document cannot be read or holds no such item.
+  local body='' caution=''
+  if [ -n "$1" ] && [ -f "$1" ] && [ -r "$1" ]; then
+    body=$(residual_item_lines "$1" "$2" 2>/dev/null) || body=''
+  fi
+  case "$body" in
+    *[![:space:]]*) ;;
+    *) printf '읽을 수 없음'; return 0 ;;
+  esac
+  caution=$(residual_item_value "$1" "$2" '실행 주의' 2>/dev/null) || caution=''
+  case "$caution" in
+    *'유료/외부 변이'*) printf '유료' ;;
+    *) printf '유료 아님' ;;
+  esac
+}
+
 gate_spend_argv_check() {
   # gate_spend_argv_check <word>... — 0 when the words are exactly `<usd>
   # <source>` in the two shapes a `유료 호출` row takes; a refusal line and
   # GATE_EXIT_VOCAB otherwise.
-  local multi=0
-  case "${1:-}${2:-}" in *$'\n'*) multi=1 ;; esac
-  if [ $# -ne 2 ] || [ "$multi" = 1 ] \
-     || ! LC_ALL=C grep -Eqx '[0-9]{1,6}(\.[0-9]{1,6})?' <<< "$1" \
-     || ! LC_ALL=C grep -Eqx '[A-Za-z0-9._-]{1,64}' <<< "$2"; then
+  if [ $# -ne 2 ] || ! gate_spend_words_ok "$1" "$2"; then
     warn "act --kind spend 의 argv 는 「<usd> <출처>」 두 낱말입니다 — usd 는 ^[0-9]{1,6}(\\.[0-9]{1,6})?\$, 출처는 ^[A-Za-z0-9._-]{1,64}\$ (받은 낱말 $#개)"
     return "$GATE_EXIT_VOCAB"
   fi
@@ -53616,20 +53687,54 @@ EOF
         hshift=1
       fi
       local hf hk hrec hopt hwhy hw=300 hlen hskill hdig hlane hat hatt hattdig hstep hpre='' hcls hrow hadopt='' hby hkinds=''
-      local hdraft='' hdm=''
+      local hdraft='' hdm='' hspn=0 hspv='' hspusd='' hspsrc=''
       for hf in "$@"; do
         hk="${hf%%=*}"
+        # Counted here because `gate_field_of` answers an empty value and an
+        # absent key alike.
+        case "$hk" in 유료\ 비용) hspn=$((hspn + 1)); hspv="${hf#*=}"; continue ;; esac
         case "$hk" in 중단\ 기록|선택지|근거|첨부|답한\ 주체|초안\ 그대로|고칠\ 곳|판정\ 근거|측정\ 등급) continue ;; esac
         case "$hk" in
           판정\ 주체|판정\ 신호)
             warn "\`${hk}\` is the gate's on a \`중단 답\` row — the seat names \`고칠 곳\` and \`판정 근거\`, and the gate stamps who judged and on what"
             return "$GATE_EXIT_RULE" ;;
         esac
-        warn "a \`중단 답\` row takes \`중단 기록\`, \`선택지\`, \`근거\`, an optional \`답한 주체\`, an optional \`첨부\` and an optional \`초안 그대로\` from argv, and \`고칠 곳\`, \`판정 근거\` and \`측정 등급\` on a seat's \`좌석 실행\` answer, and nothing else: ${hk} — the rest is the gate's"
+        warn "a \`중단 답\` row takes \`중단 기록\`, \`선택지\`, \`근거\`, an optional \`답한 주체\`, an optional \`첨부\`, an optional \`초안 그대로\` and an optional \`유료 비용\` from argv, and \`고칠 곳\`, \`판정 근거\` and \`측정 등급\` on a seat's \`좌석 실행\` answer, and nothing else: ${hk} — the rest is the gate's"
         return "$GATE_EXIT_VOCAB"
       done
       hrec=$(gate_field_of '중단 기록' "$@")
       hopt=$(gate_field_of '선택지' "$@")
+      # WHAT THE SEAT SPENT FOR THIS ANSWER rides on the answer as `유료 비용`:
+      # the sum of the paid calls the seat made for it that no earlier answer to
+      # the same record carried, or `미상` when one of them could not be
+      # measured. It is written as a `유료 호출` row with the answer row, and the
+      # seat has no other way to write one, so one cost cannot be recorded twice.
+      # A shift and a draft answer run nothing, and a seat-apply answer commits
+      # bytes the stage wrote, so none of them carries a cost.
+      if [ "$hspn" -gt 0 ]; then
+        case "$hspv" in
+          *' '*) hspusd="${hspv%% *}"; hspsrc="${hspv#* }" ;;
+        esac
+        if [ "$hspn" -gt 1 ] \
+           || { [ "$hspusd" = "미상" ] && ! gate_spend_words_ok 0 "$hspsrc"; } \
+           || { [ "$hspusd" != "미상" ] && ! gate_spend_words_ok "$hspusd" "$hspsrc"; }; then
+          warn "\`유료 비용\` 은 한 번만, 「유료 비용=<usd> <출처>」 또는 「유료 비용=미상 <출처>」 꼴로 싣습니다 — 두 낱말 사이는 공백 하나, usd 는 ^[0-9]{1,6}(\\.[0-9]{1,6})?\$, 출처는 ^[A-Za-z0-9._-]{1,64}\$ (받은 횟수 ${hspn}, 값 「${hspv}」)"
+          return "$GATE_EXIT_VOCAB"
+        fi
+        if [ -n "$hshift" ]; then
+          warn "교대의 답은 \`유료 비용\` 을 싣지 않습니다 — 교대가 낸 유료 호출은 \`act --kind spend\` 로 남깁니다"
+          return "$GATE_EXIT_RULE"
+        fi
+        if [ "$(gate_field_of '초안 그대로' "$@")" = "예" ]; then
+          warn "\`초안 그대로=예\` 답은 \`유료 비용\` 을 싣지 않습니다 — 기록의 초안을 그대로 쓰는 답이라 좌석이 돌린 것이 없습니다"
+          return "$GATE_EXIT_RULE"
+        fi
+        case "$hopt" in
+          '좌석 적용'|'사람 몫으로 넘김')
+            warn "\`선택지=$hopt\` 답은 \`유료 비용\` 을 싣지 않습니다 — 좌석 적용 기록의 답에는 좌석이 돌린 유료 호출이 없습니다"
+            return "$GATE_EXIT_RULE" ;;
+        esac
+      fi
       hwhy=$(gate_field_of '근거' "$@")
       hby=$(gate_field_of '답한 주체' "$@")
       hdraft=$(gate_field_of '초안 그대로' "$@")
@@ -53685,9 +53790,11 @@ EOF
       # row says `좌석`, whatever the switch below says, and its `근거 종류` says
       # what was done rather than what a recommendation rested on. Only those
       # two halts, with that option line, take this branch.
-      local hseatrun='' hrstep
+      local hseatrun='' hrstep='' hrns=''
+      if [ "$hopt" = "좌석 실행" ]; then
+        hrstep=$(sed -n 's/^\*\*스텝\*\*: //p' "$hrec" 2>/dev/null | sed -n '1p' || true)
+      fi
       if [ "$hby" = "좌석" ] && [ "$hopt" = "좌석 실행" ]; then
-        hrstep=$(sed -n 's/^\*\*스텝\*\*: //p' "$hrec" 2>/dev/null | sed -n '1p')
         case "$hrstep" in
           'Step 3 잔여 검증 좌석 실행'*|'Step 3 게이트 도달 좌석 실행'*) ;;
           *) warn "\`선택지=좌석 실행\` answers only a \`Step 3 잔여 검증 좌석 실행\` or \`Step 3 게이트 도달 좌석 실행\` halt — this record's step is \`${hrstep:-(none)}\`: $hrec"
@@ -53756,11 +53863,15 @@ EOF
       # `좌석 실행` measuring the same item there would only find the same
       # drift. A person's answer to that record, or a `한도 해제` row after the
       # park, releases it. A re-dispatch of the implement stage is not refused.
-      if [ -n "$hseatrun" ]; then
-        local hrn hrns hprev
+      if [ "$hopt" = "좌석 실행" ]; then
+        # The items the answer covers: the ones it grades and the ones the
+        # record lists.
         hrns=$( { printf '%s\n' "$hgr" | tr ',' '\n' | sed 's/:.*//'
                   sed -n 's/^\*\*좌석 실행 항목\*\*: //p' "$hrec" 2>/dev/null | tr ',' '\n'; } \
                 | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep -E '^R[0-9]+$' | sort -u || true)
+      fi
+      if [ -n "$hseatrun" ]; then
+        local hrn hprev
         for hrn in $hrns; do
           hprev=$(bash "$GATE_DIR/run-stops.sh" --predicate remeasure-refused "$LEDGER" "$seg" "$hrn" 2>/dev/null || true)
           if [ -n "$hprev" ]; then
@@ -53768,6 +53879,31 @@ EOF
             return "$GATE_EXIT_RULE"
           fi
         done
+      fi
+      # A PAID ITEM IS NOT ANSWERED WITHOUT ITS COST. The document marks the item
+      # `실행 주의: 유료/외부 변이`, so a seat run of it that names no cost would
+      # leave the run's paid total short with nothing saying so. An item whose
+      # mark cannot be read counts as paid: reading it as unpaid would let the
+      # omission pass in silence, and a run that cost nothing says `0`. Who the
+      # answer names does not matter — a recipe past the seat's own bound is run
+      # by the seat on a person's consent and answered as `사람`.
+      if [ "$hspn" = 0 ] && [ "$hopt" = "좌석 실행" ]; then
+        case "$hrstep" in
+          'Step 3 잔여 검증 좌석 실행'*)
+            local hpn hpm hpwhy=''
+            for hpn in $hrns; do
+              hpm=$(gate_item_paid_mark "${DOC:-}" "$hpn")
+              case "$hpm" in
+                유료) hpwhy="$hpwhy${hpwhy:+, }$hpn(실행 주의: 유료/외부 변이)" ;;
+                '읽을 수 없음') hpwhy="$hpwhy${hpwhy:+, }$hpn(설계 문서에서 유료 표시를 읽을 수 없음)" ;;
+              esac
+            done
+            [ -n "$hrns" ] || hpwhy='좌석 실행 항목 목록이 비어 있어 유료 표시를 읽을 수 없음'
+            if [ -n "$hpwhy" ]; then
+              warn "이 답에는 \`유료 비용\` 이 필요합니다 — ${hpwhy}. 좌석이 돌린 유료 호출의 합을 \`유료 비용=<usd> <출처>\` 로, 금액을 잴 수 없으면 \`유료 비용=미상 <출처>\` 로 싣고 다시 답하세요. 돈이 들지 않았으면 금액에 0 을 적습니다: $hrec"
+              return "$GATE_EXIT_VOCAB"
+            fi ;;
+        esac
       fi
       # A SEAT APPLY IS ITS OWN BRANCH. The stage wrote the bytes of every
       # enforcement-surface edit into the record; `좌석 적용` has the gate commit
@@ -54525,7 +54661,11 @@ EOF
               warn "\`강제 표면 승인\` 행을 다 쓰지 못했습니다 — \`중단 답\` 을 쓰지 않으므로 기록은 미답으로 남습니다: $hrec"
               return "$GATE_EXIT_RULE"; }
           fi
-          gate_append '중단 답' "세그먼트=$seg" "중단 기록=$hrec" "스킬=${hskill:-미상}" \
+          # The cost of the seat's paid calls goes out as a `유료 호출` row in
+          # the same append, right before this row.
+          local -a hspa=()
+          [ "$hspn" = 0 ] || hspa=(--with-spend "$hspusd" "$hspsrc" "${hrec#"$RUN_DIR"/}")
+          gate_append '중단 답' ${hspa[@]+"${hspa[@]}"} "세그먼트=$seg" "중단 기록=$hrec" "스킬=${hskill:-미상}" \
             "선택지=$hopt" "답한 주체=$hby" "근거=$hwhy" ${hpc:+"귀결 절=$hpc"} ${hsv:+"화면 판정=$hsv"} ${hkinds:+"근거 종류=$hkinds"} \
             ${hdcitems:+"확정 항목=$hdcitems"} ${hdcitems:+"확정 문서=$hdcdoc"} \
             ${hsafr:+"승인 프레임=$hsafr"} \
@@ -54536,6 +54676,7 @@ EOF
             "기록 다이제스트=$hdig" \
             ${hatt:+"첨부=$hatt"} ${hatt:+"첨부 다이제스트=$hattdig"} \
             "레인=$hlane" "기록 시각=$hat"
+          [ "$hspn" = 0 ] || printf '[spend] 행 %s\n' "$GATE_SPEND_ANCHOR" >&2
           # A PERSON'S `선언 밖 수정 허용` WIDENS THE SEGMENT'S DECLARATION by the
           # record's cause file before the session it re-attaches pushes the fix.
           if [ "$hby" = "사람" ] && [ "$hopt" = '선언 밖 수정 허용' ] && gate_halt_record_is_ci_outside "$hrec"; then
@@ -58340,7 +58481,7 @@ gate_plan_unchecked_axes() {
       [ "$kind" != "external-write" ] \
         || warn "  - the in-act 사전 인가 probe and the comment body file — act refuses with 3 when no row names the write whole, or when the body file it writes does not hash to the argv's 본문 sha256" ;;
     spend)
-      warn "  - the running total — act reads the last 유료 호출 row inside the ledger lock, so the total it prints can differ from one read now" ;;
+      warn "  - the running total — act reads the last 유료 호출 row inside the ledger lock, so the total it prints can differ from one read now: another stage, a shift or a seat's halt-answer with \`유료 비용\` writes such a row too" ;;
   esac
 }
 
@@ -64264,7 +64405,7 @@ gate_clause_external_evidence_check() {
   # Grounds reading `유료 호출 행 없음` are refused: no row does not tell no
   # spending from a spending nobody recorded. Prints `예` when an anchor was
   # cited and every check passed. Exit 3 on any failure.
-  local id="$1" ev="$2" d ca wa sa a r rn f fsha cited=0 last lastp
+  local id="$1" ev="$2" d ca wa sa a r rn f fsha cited=0 last lastp unk
   d=$(gate_clause_disposition "$id")
   case "$ev" in
     *'유료 호출 행 없음'*)
@@ -64313,6 +64454,14 @@ gate_clause_external_evidence_check() {
       [ "$a" = "$lastp" ] || {
         warn "clause $id: the cited spending $a is not the ledger's last 유료 호출 row ($lastp) — a total is read from the last row"; return "$GATE_EXIT_RULE"; }
     done
+    # A TOTAL WITH AN UNMEASURED CALL IN IT IS PARTIAL, so it settles nothing
+    # whatever it reads: the rest of the spending is known to nobody here.
+    unk=$(gate_row_field "$last" '미상 건수')
+    case "$unk" in ''|*[!0-9]*) unk=0 ;; esac
+    if [ "$unk" -gt 0 ]; then
+      warn "clause $id: 금액을 모르는 유료 호출이 ${unk}건 있어 누적 $(gate_row_field "$last" '누적 usd') usd 는 일부만 더한 값입니다 — 이 누적으로는 정산하지 않고 사람의 답(\`중단 답 줄 <n>\`)이 필요합니다"
+      return "$GATE_EXIT_RULE"
+    fi
     cited=1
   fi
   case "$d" in
@@ -66658,7 +66807,7 @@ gate_kind_is_bookkeeping() {
   # segment brought in unsettled from an earlier run: one `segment` row, no
   # probe, no tree, and its authorization is the person's answer row.
   # `spend` records a paid call a stage or a shift already made: one
-  # `유료 호출` row, no tree.
+  # `유료 호출` row, no tree. The seat's calls come in on `halt-answer`.
   case "$1" in
     segment|cycle|problem|blocked|clause|judgment|obligation|handoff|spend) return 0 ;;
     obligation-done|obligation-drop|limit-cleared|reentry|seat-limit-recall|halt-answer|review-dismiss|review-carry) return 0 ;;
@@ -68977,7 +69126,7 @@ gate_verb_act() {
     gate_spend_argv_check "$@" || exit $?
     cutpoint="커밋"
     if ! cc_caller_is_stage && [ -z "$(gate_shift_self_ordinal)" ] && [ -z "${CC_PIPELINE_SHIFT_ID:-}" ]; then
-      warn "\`spend\` 는 라우터 교대와 무인 스테이지만 냅니다 — 좌석의 유료 호출은 이 행으로 남기지 않습니다"
+      warn "\`spend\` 는 라우터 교대와 무인 스테이지만 냅니다 — 좌석이 돌린 유료 호출의 비용은 정지 기록에 답하는 \`halt-answer\` 의 \`유료 비용=<usd> <출처>\` 로 싣습니다"
       exit "$GATE_EXIT_RULE"
     fi
   fi
