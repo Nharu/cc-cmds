@@ -234,7 +234,7 @@ piece 재진입.md review-unattended 재진입 1 2
 piece 재진입-2.md review-unattended 재진입 2 2
 piece 합성.md review-unattended 합성 1 2
 piece 합성-2.md review-unattended 합성 2 2
-for t in P0재현 재확인 복구 리드수정 정지기록 무응답 델타 비PR P1항목 집계밖 저장 정리; do
+for t in P0재현 재확인 복구 리드수정 정지기록 무응답 재파견 델타 비PR P1항목 집계밖 저장 정리; do
   piece "트리거-$t.md" review-unattended "트리거:$t" 1 1
 done
 piece 구성원공용.md review-unattended 구성원공용 1 1
@@ -252,6 +252,13 @@ check "S8 파견전 줄이 part 순서다" "$(printf '%s\n' "$lead_part" | grep 
   "파견전: $bundle/파견전.md, $bundle/파견전-2.md, $bundle/파견전-3.md, $bundle/파견전-4.md"
 check "S8 구성원공용 줄이 있다" "$(printf '%s\n' "$lead_part" | grep -E '^구성원공용: ')" \
   "구성원공용: $bundle/구성원공용.md"
+# The phases a compacted lead goes back to or enters next.
+check "S8 재진입 줄이 part 순서다" "$(printf '%s\n' "$lead_part" | grep -E '^재진입: ')" \
+  "재진입: $bundle/재진입.md, $bundle/재진입-2.md"
+check "S8 라운드2+ 줄이 있다" "$(printf '%s\n' "$lead_part" | grep -E '^라운드2\+: ')" \
+  "라운드2+: $bundle/라운드2+.md"
+check "S8 트리거:재파견 줄이 있다" "$(printf '%s\n' "$lead_part" | grep -E '^트리거:재파견: ')" \
+  "트리거:재파견: $bundle/트리거-재파견.md"
 ranges=$(printf '%s\n' "$lead_part" | grep -E '^SKILL.md 섹션 줄 범위: ' | sed 's/^SKILL.md 섹션 줄 범위: //')
 bad_range=""; nheads=0
 while IFS= read -r hl; do

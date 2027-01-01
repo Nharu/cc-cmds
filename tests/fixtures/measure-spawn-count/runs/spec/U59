@@ -1,16 +1,8 @@
-# Both screens of a session with a live run, their facts computed again.
+# Both screens of a session with a live run, their facts computed again together.
 include	spec-part/session
 fixture	copy	session .
 fixture	chain	state/cc-cmds/run/W1/ledger.md W1
 fixture	chain	state/cc-cmds/run/Q1/ledger.md Q1
 fixture	chain	state/cc-cmds/run/E1/ledger.md E1
 fixture	live	state/cc-cmds/run/W1/S1
-argv	sl	@ROOT@/screens/facts.sh
-argv	sl	CC_SL_FACTS_OUT
-argv	sl	@ORCH@/statusline.sh
-argv	pane	@ROOT@/screens/facts.sh
-argv	pane	CC_PANE_FACTS_OUT
-argv	pane	@ORCH@/run-pane.sh
-argv	pane	SID1
-stop	expect	sl cc-sl-facts 1
-stop	expect	pane cc-pane-facts 1
+include	spec-part/session-facts

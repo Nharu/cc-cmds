@@ -1,0 +1,8 @@
+argv	both	@ROOT@/screens/facts.sh
+argv	both	@ROOT@/screens/pane-rows
+argv	both	@ORCH@/statusline.sh
+argv	both	@ORCH@/run-pane.sh
+argv	both	SID1
+stop	expect	both cc-sl-facts 1
+stop	expect	both cc-pane-facts 1
+stop	file-has	screens/pane-rows cc-sl-expires

@@ -1142,9 +1142,12 @@ first piece in name order, and the other lead's pieces are left out:
   dispatches that spawn no review team (`--lead-fix`, `--recover`) follows
   after one space, verbatim, so they do not wait for a round 1 that never
   comes and read the `파견전` pieces again. The review lead's sentence names
-  the pieces by what the lead is doing: `재진입` while witnesses are coming in,
-  `라운드2+` when it judges them, sends a later round or judges convergence,
-  `합성` in synthesis, `트리거:정리` once the report is saved.
+  the pieces by the phase the lead is about to act in, the one it is in, one it
+  goes back to or the next one, and has it Read each phase's pieces once per
+  compaction: `재진입` while witnesses are coming in, `라운드2+` when it judges
+  them, sends a later round or judges convergence, `트리거:재파견` right before
+  it dispatches or resumes a reviewer once round 1 is out, `합성` from
+  synthesis until `report-check` ends, `트리거:정리` at clean-up.
 
 A broken or unreadable header, a SKILL.md the hook cannot read, or a bundle
 with no piece of either lead (the solo or audit lead's) adds nothing, so the output
