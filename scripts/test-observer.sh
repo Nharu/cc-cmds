@@ -752,6 +752,8 @@ class Fx:
         self.f("W.waiting", "계통=x\n갱신=%d\n보유자=%d\n" % (self.waited or t, self.pid("holder")), t)
         for n in observer.SESSION_SKIP:
             self.f(n, "%s %d\n" % (n, t), t)
+        for n in ("watch", "checks"):
+            self.f(n + ".pid", "%d" % self.pid(n), t)
         self.f("poll.log", "%d\n" % t, t)
         for n in ("watch.stall", "checks.observed", "started-at"):
             if os.path.exists(self.path(n)):
@@ -849,6 +851,10 @@ cases = [
     ("*.pid 내용", W("A.pid", "1\n")),
     ("*.pid 의 시각만", lambda x: os.utime(x.path("A.pid"), (P + 1, P + 1))),
     ("새 *.pid", W("Z.pid", "1\n")),
+    ("watch.pid 내용", W("watch.pid", "1")),
+    ("watch.pid 가 사라짐", RM("watch.pid")),
+    ("checks.pid 내용", W("checks.pid", "1")),
+    ("checks.pid 가 사라짐", RM("checks.pid")),
     ("*.waiting 내용", lambda x: x.f("W.waiting", "계통=y\n갱신=%d\n보유자=%d\n" % (P, os.getpid()), P + 1)),
     ("*.waiting 이 사라짐", RM("W.waiting")),
     ("shift-alive", W("shift-alive", "y\n")),
@@ -900,7 +906,8 @@ for role, label in (("relay", "릴레이 주인"), ("sup", "감독자"), ("pid",
                     ("clause-exec/C.sup", "종료 절 감독자"),
                     ("clause-exec/C.sup.self", "종료 절 감독자 자신"),
                     ("shift1", "교대"), ("shift3", "교대의 자식"), ("holder", "대기의 보유자"),
-                    ("stall", "멈춤 한도를 쓴 감시"), ("busy", "페이스 표지의 보유자")):
+                    ("stall", "멈춤 한도를 쓴 감시"), ("watch", "감시 루프"),
+                    ("checks", "폴러"), ("busy", "페이스 표지의 보유자")):
     check("18 %s 프로세스가 죽으면 두 바퀴 안에 다시 계산한다" % label,
           Fx(role=role).after(lambda x: kill(x.proc)), 1)
 
@@ -988,6 +995,20 @@ check("20 갱신은 watch.heartbeat 의 내용도 시각도 바꾸지 않는다"
       (open(hb, "rb").read(), os.stat(hb).st_mtime_ns), hb0)
 check("20 갱신은 계산을 시작하지 않는다", n, 0)
 
+# The expiry a renewal writes stops where the heartbeat it carries turns stale.
+for age, want in ((75, P + 46), (120, P + 1), (200, P + 60)):
+    x = Fx(hb_at=P - age)
+    x.step(T); x.quiet(P)
+    check("20 하트비트가 %d초 묵었을 때 갱신한 만료" % age,
+          (x.step(P), x.key("expires"), x.key("expires", "pane"), x.key("hb")),
+          (0, str(want), str(want), str(P - age)))
+x = Fx(hb_at=P - 75)
+x.step(T); x.quiet(P); x.step(P)
+x.hb_at = P + 40
+x.quiet(P + 40)
+check("20 하트비트에 걸린 만료는 새 하트비트가 오면 계산 없이 옮겨진다",
+      (x.step(P + 44), x.key("hb"), x.key("expires")), (0, str(P + 40), str(P + 104)))
+
 # The expiry a renewal writes stops at `next`, and the pass past it computes.
 x = Fx(nxt=lambda now: P + 30 if now < P + 30 else FAR)
 x.step(T); x.quiet(P); x.step(P)
@@ -1060,6 +1081,23 @@ for t in range(T, T + 1200, 2):
 check("21 쉬는 런은 20분 동안 300초에 한 번 이하로 다시 계산한다",
       (len(at) <= 4, min(b - a for a, b in zip(at, at[1:])) >= 300), (True, True))
 check("21 쉬는 런의 계산 하나가 두 블록을 함께 낸다", {c[2] for c in x.calls}, {True})
+
+# A heartbeat every 90 seconds: no pass leaves a valid block whose `hb` would
+# draw the living watcher as gone.
+x = Fx()
+x.nxt = grown(x)
+at, gone = [], []
+for t in range(T, T + 1200, 2):
+    if (t - T) % 10 == 0:
+        x.hb_at = t - (t - T) % 90
+        x.quiet(t)
+    if x.step(t):
+        at.append(t)
+    elif x.key("hb") != "1" and t < int(x.key("expires")) \
+            and t - int(x.key("hb")) > observer.HEARTBEAT_STALE_S:   # "1" is the stand-in's
+        gone.append(t - T)
+check("21 하트비트를 90초마다 쓰는 쉬는 런의 갱신된 블록은 워처를 사라진 것으로 그리지 않는다",
+      (gone, len(at) <= 4), ([], True))
 
 # A row at every ten minutes; the watcher sees the growth on its next pass.
 x = Fx(grew=T - 30)

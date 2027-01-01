@@ -119,6 +119,9 @@ SMALL_FILE = 4096
 SESSION_SKIP = ("watch.mode", "watch.next", "watch.failover-clock", "watch.state",
                 "host-load.jsonl", "checks.snapshot", "feed.heartbeat", "feed.cursor",
                 "feed.state")
+# The pid files of the watcher and the poller, signed by content and by whether
+# the process lives.
+LOOP_PIDS = ("watch.pid", "checks.pid")
 # The ages at which the shared predicates in liveness.sh and the status line stop
 # reading a refreshed input as fresh, and the wait after a limit reset.
 HEARTBEAT_STALE_S = 120
@@ -1585,8 +1588,10 @@ class Daemon:
         elif rel.endswith((".pid", ".sup", ".sup.self")):
             out.append(line_alive(ln[0]))
         # The scripts read these files' own times, so a rewrite of the same
-        # bytes moves what they show.
-        if rel == "done" or rel.endswith((".pid", ".launch")) or ".pid.settling" in rel:
+        # bytes moves what they show. The two loops' pid files are apart: a loop
+        # writes its own again every cycle, and no script reads when.
+        if rel not in LOOP_PIDS and (rel == "done" or rel.endswith((".pid", ".launch"))
+                                     or ".pid.settling" in rel):
             out.append(int(st.st_mtime))
         return tuple(out)
 
@@ -1692,10 +1697,15 @@ class Daemon:
                 or not rid or "/" in rid or rid in (".", ".."):
             return False
         exp = min(int(now) + FACTS_RENEW_S, nxt)
+        hb = mtime_of(os.path.join(run_root(), rid, "watch.heartbeat"))
+        # The status line calls the watcher gone by the block's `hb`, so the block
+        # ends when that heartbeat would pass the age, as a computed one does. A
+        # heartbeat already past it sets no end: it would be in the past.
+        if hb is not None and int(now) - int(hb) <= HEARTBEAT_STALE_S:
+            exp = min(exp, int(hb) + HEARTBEAT_STALE_S + 1)
         if exp <= (block_epoch(text, "expires") or 0):
             return True
         vals = {"computed": int(now), "expires": exp}
-        hb = mtime_of(os.path.join(run_root(), rid, "watch.heartbeat"))
         if hb is not None:
             vals["hb"] = int(hb)
         text = block_with(text, vals)
