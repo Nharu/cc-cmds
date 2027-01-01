@@ -19,9 +19,10 @@
 # LEAD_READ_PIECE_BYTES. FAIL-30 (call output over its ceiling) is built in
 # this script, like FAIL-26, because it needs a source file of 16 KB, and so
 # is FAIL-34 (the solo lead's body over its ceiling), because it needs a body
-# as long as the fixture's ceiling. FAIL-35 to FAIL-39 are built here as well,
-# each a passing tree with one sentence swapped or one row added, and so are
-# OK-40 and FAIL-41, the member spans at their ceiling and one byte over it.
+# as long as the fixture's ceiling. FAIL-35 to FAIL-39 and FAIL-42 are built
+# here as well, each a passing tree with one sentence swapped or one row added,
+# and so are OK-40 and FAIL-41, the member spans at their ceiling and one byte
+# over it.
 
 set -euo pipefail
 
@@ -217,9 +218,11 @@ fi
 
 # Each lead carries its own compaction pointer sentence: the discuss lead the
 # one that recovers from the `[cc-lead-read]` block, the audit and solo leads
-# the one that re-Reads the table. Both refusals are built here by swapping
-# the sentence in a passing tree: the discuss lead of the base tree given the
-# table sentence, and the solo lead of the OK-11 tree given the block one.
+# the one that re-Reads the table, and the review lead its own. The refusals are
+# built here by swapping the sentence in a passing tree: the discuss lead of the
+# base tree given the table sentence, the solo lead of the OK-11 tree given the
+# block one, and the review lead of the OK-12 tree given the table one. The
+# review lead's sentence is taken from that tree.
 IFS= read -r -d '' PTR_TABLE <<'EOF' || true
 After any compaction, re-Read `## Lead read set`, then its `재진입` rows, then the rows of the phase you are in.
 EOF
@@ -228,6 +231,7 @@ IFS= read -r -d '' PTR_BLOCK <<'EOF' || true
 After any compaction, Read in one response every piece of the phase you are in as the last `[cc-lead-read]` block lists them, together with this file's section for the step you are in, read by the line range that block gives for that step's heading, and the `재진입` pieces as well while a member you spawned has not returned its witness; when there is no `[cc-lead-read]` block or it is the `생략` line, re-Read `## Lead read set`, then its `재진입` rows, then the rows of the phase you are in.
 EOF
 PTR_BLOCK="${PTR_BLOCK%$'\n'}"
+PTR_REVIEW=$(grep '^After any compaction, ' "$fixtures/OK-12-review-lead/plugins/cc-cmds/skills/review-unattended/SKILL.md")
 # Replace the first occurrence of $2 with $3 in file $1; fail when it is absent.
 swap_sentence() {
   SW_FROM="$2" SW_TO="$3" LC_ALL=C awk '
@@ -239,7 +243,8 @@ swap_sentence() {
 }
 for spec in \
   "FAIL-35-discuss-table-pointer|design-discuss-unattended|PTR_BLOCK|PTR_TABLE|" \
-  "FAIL-36-solo-block-pointer|design-solo-unattended|PTR_TABLE|PTR_BLOCK|OK-11-solo-call-output"; do
+  "FAIL-36-solo-block-pointer|design-solo-unattended|PTR_TABLE|PTR_BLOCK|OK-11-solo-call-output" \
+  "FAIL-42-review-table-pointer|review-unattended|PTR_REVIEW|PTR_TABLE|OK-12-review-lead"; do
   IFS='|' read -r pname plead pfrom pto pover <<< "$spec"
   pt="$scratch/$pname"
   mkdir -p "$pt"
@@ -545,6 +550,141 @@ else
     fail_case "$name — the piece is not its headers and spans verbatim"
   else
     pass_case "$name ($got rows)"
+  fi
+fi
+
+# (가-1a) On the real tree the review lead's `트리거:재파견` phase is one piece
+# that carries, verbatim, every text a compacted lead needs to dispatch or
+# resume a reviewer. The expected texts are cut from their source files here,
+# not by the table's rows, so a wrong row shows as a missing text: the
+# task-assignment header section, the section of every parameter Step 4 of the
+# review SKILL.md turns on, the write-discipline, draft-token and nonce items,
+# and the seat class table. A parameter turned on later is checked as well.
+redispatch_proto=_common/agent-team-protocol.md
+# The section of heading $2 in file $1, up to the next heading of the same or a
+# higher level outside a code fence.
+md_section() {
+  MS_HEAD="$2" LC_ALL=C awk '
+    function level(s) { match(s, /^#+/); return RLENGTH }
+    /^(```|~~~)/ { fence = !fence }
+    on && !fence && /^#+ / && level($0) <= lv { exit }
+    !on && !fence && $0 == ENVIRON["MS_HEAD"] { on = 1; lv = level($0) }
+    on { print }' "$1"
+}
+# The top-level list item of file $1 that starts with $2, up to the next bold
+# list item.
+md_item() {
+  MI_HEAD="$2" LC_ALL=C awk '
+    on && /^- \*\*/ { exit }
+    !on && index($0, ENVIRON["MI_HEAD"]) == 1 { on = 1 }
+    on { print }' "$1"
+}
+# The labels, one per line, of the re-dispatch texts of skills root $1 that the
+# stream $2 does not carry; nothing when it carries them all.
+redispatch_missing() {
+  local sr="$1" stream names pname text
+  stream=$(cat "$2")
+  need() { [[ -n "$2" && "$stream" == *"$2"* ]] || echo "$1"; }
+  need header "$(md_section "$sr/$redispatch_proto" '## Task-assignment header (embed verbatim)')"
+  names=$(awk '/^### Step 4: / { p = 1; print; next } p && /^##(#)? / { exit } p' "$sr/review-unattended/SKILL.md" \
+    | grep -o -E '\*\*Parameter — [^*]+\*\*' | sed -e 's/^\*\*Parameter — //' -e 's/\*\*$//' | sort -u || true)
+  [[ -n "$names" ]] || echo "parameter: no name found in Step 4"
+  while IFS= read -r pname; do
+    [[ -n "$pname" ]] || continue
+    need "parameter: $pname" "$(md_section "$sr/$redispatch_proto" "### Parameter — $pname (opt-in)")"
+  done <<< "$names"
+  for text in 'Write discipline' 'Draft token' 'Nonce issue'; do
+    need "item: $text" "$(md_item "$sr/$redispatch_proto" "- **$text")"
+  done
+  need tier "$(awk '/^## Record syntax — review report$/ { exit } { print }' "$sr/_common/team-model-tier.md")"
+}
+# Bundle skills root $1 in run directory $2 and leave the phase's stream at
+# $2/stream. Prints the piece count; fails with the reason on standard output.
+redispatch_stream() {
+  run_helper "$2" review "$1" bundle --lead review-unattended --dispatch 드라이버 > "$2/stdout" 2> "$2/stderr" \
+    || { echo "the helper failed: $(cat "$2/stderr")"; return 1; }
+  read_pieces "$2/lead-read/review" '트리거-재파견' "$piece_limit" "$2/stream" 2>&1
+}
+name="bundle-redispatch-piece-complete (review-unattended)"
+rd=$(mktemp -d "$scratch/redispatch.XXXXXX")
+if ! npieces=$(redispatch_stream "$real_skills" "$rd"); then
+  fail_case "$name — $npieces"
+elif [[ "$npieces" != 1 ]]; then
+  fail_case "$name — $npieces pieces, want 1"
+elif ! rebuild_phase "$rd/stream" "$real_skills" "$rd/rebuilt" > /dev/null || ! cmp -s "$rd/stream" "$rd/rebuilt"; then
+  fail_case "$name — the piece is not its headers and spans verbatim"
+else
+  missing=$(redispatch_missing "$real_skills" "$rd/stream")
+  if [[ -z "$missing" ]]; then
+    pass_case "$name"
+  else
+    fail_case "$name — missing: $(tr '\n' ';' <<< "$missing")"
+  fi
+fi
+
+# Each of the phase's rows is needed: a copy of the tree without one of them
+# still bundles, and the check above then names a text that row carried. The
+# copies are independent, so they run at the same time.
+redispatch_labels=('item: Write discipline' 'header' 'parameter: ' 'tier')
+nrows=$(grep -c '^| 트리거:재파견 |' "$real_skills/review-unattended/SKILL.md" || true)
+if [[ "$nrows" != "${#redispatch_labels[@]}" ]]; then
+  fail_case "bundle-redispatch-row-removed — the table has $nrows 트리거:재파견 row(s), want ${#redispatch_labels[@]}"
+else
+  rdm=$(mktemp -d "$scratch/redispatch-cut.XXXXXX")
+  for k in 1 2 3 4; do
+    (
+      mkdir -p "$rdm/$k/run"
+      cp -R "$real_skills" "$rdm/$k/skills"
+      awk -v k="$k" '/^\| 트리거:재파견 \|/ && ++n == k { next } { print }' \
+        "$real_skills/review-unattended/SKILL.md" > "$rdm/$k/skills/review-unattended/SKILL.md"
+      if out=$(redispatch_stream "$rdm/$k/skills" "$rdm/$k/run"); then
+        redispatch_missing "$rdm/$k/skills" "$rdm/$k/run/stream" > "$rdm/$k/missing"
+      else
+        printf '%s\n' "$out" > "$rdm/$k/error"
+      fi
+    ) &
+  done
+  wait
+  for k in 1 2 3 4; do
+    name="bundle-redispatch-row-removed (row $k)"
+    label="${redispatch_labels[$((k - 1))]}"
+    if [[ ! -f "$rdm/$k/missing" ]]; then
+      fail_case "$name — the copy did not bundle: $(cat "$rdm/$k/error" 2>/dev/null || true)"
+    elif [[ $'\n'"$(cat "$rdm/$k/missing")" == *$'\n'"$label"* ]]; then
+      pass_case "$name"
+    else
+      fail_case "$name — the check did not miss '$label' (missed: $(tr '\n' ';' < "$rdm/$k/missing"))"
+    fi
+  done
+fi
+
+# (가-1b) The review lead's compaction sentence and its table name the same
+# phases: every phase with rows, apart from the triggers and the members'
+# piece, is named in the sentence before `Read with them`, and every phase or
+# trigger named there has a row.
+name="review-pointer-phases-match-table"
+review_skill="$real_skills/review-unattended/SKILL.md"
+sentence=$(grep '^After any compaction, ' "$review_skill" || true)
+named=""
+if [[ "$sentence" == *' Read with them '* ]]; then
+  named=$(grep -o '`[^`]*`' <<< "${sentence%% Read with them *}" | tr -d '`' | grep -v -x -F -e '[cc-lead-read]' -e 'report-check' | sort -u || true)
+fi
+tabled=$(awk -F ' [|] ' '/^## / { on = ($0 == "## Lead read set") } on && /^\| / && $2 ~ /^(드라이버|시트|공통)$/ { sub(/^\| /, "", $1); print $1 }' "$review_skill" | sort -u)
+phases=$(grep -v -e '^트리거:' -e '^구성원공용$' <<< "$tabled" || true)
+if [[ -z "$named" || -z "$phases" ]]; then
+  fail_case "$name — no phase read from the sentence or from the table"
+else
+  unpaired=""
+  while IFS= read -r p; do
+    [[ $'\n'"$named"$'\n' == *$'\n'"$p"$'\n'* ]] || unpaired="$unpaired [$p: not in the sentence]"
+  done <<< "$phases"
+  while IFS= read -r p; do
+    [[ $'\n'"$tabled"$'\n' == *$'\n'"$p"$'\n'* ]] || unpaired="$unpaired [$p: no row]"
+  done <<< "$named"
+  if [[ -z "$unpaired" ]]; then
+    pass_case "$name ($(tr '\n' ' ' <<< "$named"))"
+  else
+    fail_case "$name —$unpaired"
   fi
 fi
 
