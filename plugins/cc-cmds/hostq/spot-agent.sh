@@ -11,7 +11,9 @@
 # It reads inbox/<prefix>/{request,agent.conf,objects.pack} and writes, under
 # outbox/<prefix>/:
 #   out.<12-digit offset>   pieces of the output while the commands run
-#   artifact/<path>, output, and `result` last, when the test command ended
+#   artifact/<path>, output, collect.tar.gz when the request asks for the files
+#                           the test command made and it ended with 0, and
+#                           `result` last, when the test command ended
 #   abort                   last, when there is no result: v=1,
 #                           사유=도구없음|시간초과, end=v1
 # Exit 0 when `result` or `abort` went up, else not 0.
@@ -26,8 +28,9 @@
 # A command that opens /dev/stderr opens its own output again and truncates it
 # when that is a file; a FIFO loses nothing.
 #
-# Test stand-in: HOSTQ_TEST_SPOT_KILL_SECS (30), the seconds between TERM and
-# KILL when a time limit is reached.
+# Test stand-ins: HOSTQ_TEST_SPOT_KILL_SECS (30), the seconds between TERM and
+# KILL when a time limit is reached, and HOSTQ_TEST_SPOT_COLLECT_MAX
+# (524288000), the largest collect.tar.gz in bytes.
 
 umask 077
 
@@ -41,6 +44,7 @@ SA_ORIGIN=$SA_HOME/origin.git
 SA_ENV=("HOME=$SA_HOME" "USER=$SA_USER" "LOGNAME=$SA_USER"
   PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8)
 SA_KILL=${HOSTQ_TEST_SPOT_KILL_SECS:-30}
+SA_COLLECT_MAX=${HOSTQ_TEST_SPOT_COLLECT_MAX:-524288000}
 # What is left before the power goes off, for sending the result.
 SA_MARGIN=240
 # Seconds for the FIFO to open, and for its reader to end once it is closed.
@@ -186,14 +190,17 @@ sa_abort() {
 # --- the test user -----------------------------------------------------------------
 
 # Runs argv as cc-spot in directory $1 with the fixed environment.
-sa_as_user() {
+sa_as_user() { sa_as_user_fed "$@" < /dev/null; }
+
+# The same with the caller's standard input.
+sa_as_user_fed() {
   local dir=$1
   shift
   (
     umask 022
     cd "$dir" || exit 1
     exec runuser -u "$SA_USER" -- env -i "${SA_ENV[@]}" "$@"
-  ) < /dev/null
+  )
 }
 
 # Ends every process of cc-spot.
@@ -287,7 +294,7 @@ sa_dec() {
 sa_read_request() {
   local line key val last=""
   R_ID="" R_COMMIT="" R_BASE=없음 R_BRANCH=없음 R_IMAGE="" R_PREPARE=없음
-  R_ENV=() R_ARGS=() R_ARTIFACTS=()
+  R_ENV=() R_ARGS=() R_ARTIFACTS=() R_KIND="" R_COLLECT=()
   while IFS= read -r line || [ -n "$line" ]; do
     last=$line
     key=${line%%=*}
@@ -309,6 +316,8 @@ sa_read_request() {
         ;;
       arg) sa_dec "$val" || return 1; R_ARGS+=("$SA_DEC") ;;
       artifact) R_ARTIFACTS+=("$val") ;;
+      collect_kind) R_KIND=$val ;;
+      collect) R_COLLECT+=("$val") ;;
     esac
   done < request
   [ "$last" = end=v1 ] && [ -n "$R_ID" ] && [ -n "$R_IMAGE" ] && [ "${#R_ARGS[@]}" -gt 0 ] || return 1
@@ -424,11 +433,115 @@ limit=$((SPOT_DEADLINE - $(date +%s) - SA_MARGIN))
 [ "$limit" -le "$SA_LIMIT" ] || limit=$SA_LIMIT
 [ "$limit" -gt 0 ] || sa_abort 시간초과 "테스트 명령에 쓸 시간이 없다"
 sa_push_start || sa_abort 도구없음 "출력을 받을 FIFO 를 열지 못했다"
+# What the test command makes is newer than this file.
+[ "${#R_COLLECT[@]}" = 0 ] || : > collect.mark || sa_abort 도구없음 "시각 표지를 만들지 못했다"
 started=$(date +%s)
 sa_run_limited "$limit" "${R_ARGS[@]}"
 sa_ran "$?" "테스트 명령"
 ended=$(date +%s)
 sa_close || sa_abort 도구없음 "남은 프로세스를 끝내지 못했거나 출력을 끝까지 받지 못했다"
+
+# --- the files the test command made --------------------------------------------------------------
+
+# Path components whose files are not worth bringing back.
+SA_SKIP='(^|/)([.][gG][iI][tT]|node_modules|[.]gradle|[.]cxx|[.]cache|[.]turbo|__pycache__|[.]venv|venv|coverage|[.]next/cache)(/|$)'
+
+# Runs argv as cc-spot in the clone with the caller's standard input. 124 or 137
+# when it was ended for the time the result needs.
+sa_timed() {
+  local left=$((SPOT_DEADLINE - $(date +%s) - SA_MARGIN))
+  [ "$left" -gt 0 ] || return 124
+  sa_as_user_fed "$SA_WORK" timeout -k 5 "$left" "$@"
+}
+
+# SA_WHY: why the files cannot be sent, $2 unless status $1 says the time ran out.
+sa_why() {
+  case "$1" in 124|137) SA_WHY="시간 안에 모으지 못했다" ;; *) SA_WHY=$2 ;; esac
+}
+
+# Prints the first entry of the NUL-ended list $1 in printable ASCII.
+sa_first() { head -z -n 1 "$1" | tr -d '\0' | LC_ALL=C tr -c '\040-\176' '?'; }
+
+# Each of these two writes `<type letter> <path>`, ended by NUL, of what is to be
+# sent into collect.typed; 1 with SA_WHY when it cannot.
+
+# The files git does not track that are newer than the mark.
+sa_pick_new() {
+  sa_timed git ls-files -o -z < /dev/null > collect.all || { sa_why "$?" "추적하지 않는 파일의 목록을 만들지 못했다"; return 1; }
+  LC_ALL=C grep -zavE "$SA_SKIP" collect.all > collect.kept
+  if [ "$R_KIND" = gradle-debug ]; then
+    mv collect.kept collect.all
+    LC_ALL=C grep -zaE '(^|/)build/outputs/' collect.all > collect.kept
+  fi
+  sa_timed find -files0-from - -maxdepth 0 -newermt "@$(stat -c %.9Y collect.mark)" -printf '%y %p\0' \
+    < collect.kept > collect.typed || { sa_why "$?" "만든 파일을 고르지 못했다"; return 1; }
+}
+
+# Everything below the paths the request names.
+sa_pick_paths() {
+  local p rest comp at
+  : > collect.all
+  for p in "${R_COLLECT[@]}"; do
+    case "/$p/" in //*|*/../*|*/.[gG][iI][tT]/*) SA_WHY="회수할 경로를 쓸 수 없다 — $p"; return 1 ;; esac
+    rest=$p
+    at=.
+    while [ -n "$rest" ]; do
+      comp=${rest%%/*}
+      if [ "$comp" = "$rest" ]; then rest=""; else rest=${rest#*/}; fi
+      case "$comp" in ''|.) continue ;; esac
+      at="$at/$comp"
+      if [ -L "$SA_WORK/$at" ]; then SA_WHY="회수할 경로에 심볼릭 링크가 있다 — $p"; return 1; fi
+    done
+    if [ ! -e "$SA_WORK/$at" ]; then SA_WHY="회수할 경로가 없다 — $p"; return 1; fi
+    sa_timed find "$at" -iname .git -prune -o -printf '%y %p\0' < /dev/null >> collect.all \
+      || { sa_why "$?" "회수할 경로를 읽지 못했다 — $p"; return 1; }
+  done
+  LC_ALL=C sed -z 's,^\(.\) \./,\1 ,' collect.all > collect.typed
+}
+
+# Packs the files the request asks for into SA_TAR. SA_COLLECT is the value of
+# the result's `collect` line; 1 with SA_WHY when they cannot be sent.
+sa_pack() {
+  local n size
+  local -a st
+  if [ "${R_COLLECT[0]}" = '*' ]; then sa_pick_new || return 1; else sa_pick_paths || return 1; fi
+  if [ "$(tr -d '\0' < collect.typed | wc -c)" != "$(LC_ALL=C tr -d '\0-\037\177' < collect.typed | wc -c)" ]; then
+    SA_WHY="파일 이름에 제어 문자가 있다"
+    return 1
+  fi
+  LC_ALL=C grep -za '^l ' collect.typed > collect.links
+  if [ -s collect.links ]; then SA_WHY="심볼릭 링크가 있다 — $(sa_first collect.links | cut -c 3-)"; return 1; fi
+  LC_ALL=C grep -za '^f ' collect.typed | LC_ALL=C sed -z 's/^f //' | LC_ALL=C sort -zu > collect.files
+  n=$(tr -cd '\0' < collect.files | wc -c)
+  if [ "$R_KIND" = gradle-debug ] && [ "$n" = 0 ]; then SA_WHY="build/outputs 아래에 새로 만든 파일이 없다"; return 1; fi
+  if [ "$R_KIND" = build ]; then
+    # shellcheck disable=SC2016
+    sa_timed xargs -0 -r perl -e 'for (@ARGV) {
+      open my $f, "<:raw", $_ or exit 1;
+      defined read $f, my $b, 4 or exit 1;
+      if ($b eq "\x7fELF") { print "$_\0"; exit 0 }
+    }' -- < collect.files > collect.elf || { sa_why "$?" "읽을 수 없는 파일이 있다"; return 1; }
+    if [ -s collect.elf ]; then SA_WHY="맥에서 쓸 수 없는 ELF 파일이 있다 — $(sa_first collect.elf)"; return 1; fi
+  fi
+  # On the disk: /run is a small tmpfs.
+  SA_TAR=$(mktemp /var/tmp/spot-collect.XXXXXX) || { SA_WHY="묶음 파일을 만들지 못했다"; return 1; }
+  sa_timed tar --create --gzip --null --no-recursion --hard-dereference --owner=0 --group=0 --numeric-owner \
+    --files-from=- < collect.files | head -c "$((SA_COLLECT_MAX + 1))" > "$SA_TAR"
+  st=("${PIPESTATUS[@]}")
+  size=$(stat -c %s "$SA_TAR")
+  if [ "$size" -gt "$SA_COLLECT_MAX" ]; then SA_WHY="압축한 크기가 ${SA_COLLECT_MAX}바이트를 넘는다"; return 1; fi
+  if [ "${st[0]}" != 0 ] || [ "${st[1]}" != 0 ]; then sa_why "${st[0]}" "파일을 묶지 못했다"; return 1; fi
+  SA_COLLECT="ok $(sha256sum "$SA_TAR" | cut -d ' ' -f 1) $size $n"
+}
+
+SA_COLLECT=""
+if [ "${#R_COLLECT[@]}" -gt 0 ] && [ "$SA_RC" = 0 ]; then
+  if ! sa_pack; then
+    sa_msg "결과를 모으지 못했다 — $SA_WHY"
+    SA_COLLECT="fail $SA_WHY"
+  fi
+  sa_reap || sa_abort 도구없음 "결과를 모은 뒤 남은 프로세스를 끝내지 못했다"
+fi
 
 # --- 12 and 13. files and the result ------------------------------------------------------------
 
@@ -463,6 +576,8 @@ for p in ${R_ARTIFACTS[@]+"${R_ARTIFACTS[@]}"}; do
   sa_put "$SA_WORK/$p" "artifact/$p" || exit 1
   printf 'artifact=%s %s\n' "$p" "$(sha256sum "$SA_WORK/$p" | cut -d ' ' -f 1)" >> result
 done
+case "$SA_COLLECT" in ok\ *) sa_put "$SA_TAR" collect.tar.gz || exit 1 ;; esac
+[ -z "$SA_COLLECT" ] || printf 'collect=%s\n' "$SA_COLLECT" >> result
 printf 'end=v1\n' >> result
 sa_put result result || exit 1
 sa_msg "결과를 올렸다 — exit $SA_RC"

@@ -9,7 +9,8 @@
 #       never calls AWS.
 #   spot-exec.sh run --request <dir> --result <dir> --verdict <file>
 #       Reads <dir>/request, runs it on an instance and writes result/result,
-#       result/output and result/artifact/<path>. Standard output is the remote
+#       result/output, result/artifact/<path> and, when the instance sent the
+#       files a build made, result/collect.tar.gz. Standard output is the remote
 #       output, printed as it arrives. The verdict file (seven lines, the form
 #       spot.sh documents) is written last, after the instance was asked to
 #       terminate. Exit status: the remote exit status for 돌았음, 75 for
@@ -37,7 +38,8 @@
 # Instance side: the boot script of the launch template waits for
 # inbox/<role id>:<instance id>/request, so `request` goes up last; then it runs
 # spot-agent.sh from the same prefix as root. The agent answers under outbox/
-# with out.<offset> pieces while it runs, and at the end `result` or `abort`.
+# with out.<offset> pieces while it runs, and at the end `output`,
+# artifact/<path>, collect.tar.gz and then `result`, or `abort`.
 #
 # Test stand-ins: HOSTQ_TEST_SPOT_POLL (15), HOSTQ_TEST_SPOT_LOCK_SECS (30),
 # HOSTQ_TEST_SPOT_RETRY_SECS (5), and HOSTQ_TEST_SPOT_NOW, a file whose integer
@@ -1019,7 +1021,7 @@ sx_path_ok() {
 
 # Collects the listed result and ends the run.
 sx_collect() {
-  local f="$SX_DIR/result" line key val last="" image="" exit="" started="" arts="" p tmp
+  local f="$SX_DIR/result" line key val last="" image="" exit="" started="" arts="" p tmp collect="" ncollect=0 re
   sx_fetch result "$f" 3 || sx_end 결과없음 유실 cost
   while IFS= read -r line || [ -n "$line" ]; do
     last=$line
@@ -1030,9 +1032,11 @@ sx_collect() {
       exit) exit=$val ;;
       started) started=$val ;;
       artifact) arts="$arts${val% *}$NL" ;;
+      collect) collect=$val; ncollect=$((ncollect + 1)) ;;
     esac
   done < "$f"
   SX_WHY=""
+  re='^(ok [0-9a-f]{64} [0-9]{1,12} [0-9]{1,9}|fail .*[^ ].*)$'
   if [ "$last" != end=v1 ]; then
     SX_WHY="마지막 줄이 end=v1 이 아니다"
   elif [ "$image" != "$R_IMAGE $SX_AMI" ]; then
@@ -1041,6 +1045,10 @@ sx_collect() {
     SX_WHY="exit 의 꼴이 틀렸다"
   elif ! [[ "$started" =~ ^[0-9]+$ ]]; then
     SX_WHY="started 의 꼴이 틀렸다"
+  elif [ "$ncollect" -gt 1 ]; then
+    SX_WHY="collect 가 두 번 나온다"
+  elif [ "$ncollect" = 1 ] && ! [[ "$collect" =~ $re ]]; then
+    SX_WHY="collect 의 꼴이 틀렸다"
   fi
   if [ -n "$arts" ]; then
     while IFS= read -r p; do
@@ -1059,6 +1067,9 @@ EOF
     tmp="$SX_RESULT/artifact/$p"
     if ! mkdir -p "${tmp%/*}" 2>/dev/null || ! sx_fetch "artifact/$p" "$tmp" 3; then sx_end 결과없음 유실 cost; fi
   done
+  case "$collect" in
+    ok\ *) sx_fetch collect.tar.gz "$SX_RESULT/collect.tar.gz" 3 || sx_end 결과없음 유실 cost ;;
+  esac
   sx_fetch output "$SX_RESULT/output" 3 || sx_end 결과없음 유실 cost
   tail -c "+$((SX_PRINTED + 1))" "$SX_RESULT/output"
   if ! tmp=$(mktemp "$SX_RESULT/.spot-exec.XXXXXX") || ! cp "$f" "$tmp" || ! mv -f "$tmp" "$SX_RESULT/result"; then
