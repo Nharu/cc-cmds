@@ -32488,14 +32488,15 @@ ao2_refuse "31ao-2: find -exec 는 거절된다" "$AO2_DIRTXT" find "$AO2_D" -na
 # `xargs` and `env -S` never reach the guard through `exec`: the grade table
 # refuses both with exit 2 first. The guard is asked directly, so that a table
 # that learns to read them does not open the directory with it.
-ao2_guard() {  # ao2_guard <argv…> — `<종료 코드>|<디렉터리 거절 문면 줄 수>` of the guard alone
+ao2_guard() {  # ao2_guard <argv…> — `<종료 코드>|<디렉터리 거절 문면: 있음·없음>` of the guard alone
   ( cd "$AO2_T" && bash -c 'CC_GATE_SOURCE_ONLY=1 . "$1" </dev/null; MANIFEST="$2"; GATE_ACT_CWD="$PWD"; t="$3"; shift 3
       r=0; e=$(gate_manifest_write_guard 워크트리쓰기 "$@" 2>&1) || r=$?
-      printf "%s|%s" "$r" "$(printf "%s\n" "$e" | grep -cF "$t")"' _ "$GATE" "$CAP_NM" "$AO2_DIRTXT" "$@" 2>/dev/null )
+      case "$e" in *"$t"*) m=있음 ;; *) m=없음 ;; esac
+      printf "%s|%s" "$r" "$m"' _ "$GATE" "$CAP_NM" "$AO2_DIRTXT" "$@" 2>/dev/null )
 }
-check "31ao-2: 가드만 물으면 스크립트 파일 실행은 통과한다" "$(ao2_guard bash "$AO2_T/$AO2_V/a.sh")" "0|0"
-check "31ao-2: xargs 는 가드가 거절한다" "$(ao2_guard xargs bash "$AO2_T/$AO2_V/a.sh")" "3|1"
-check "31ao-2: env -S 는 가드가 거절한다" "$(ao2_guard env -S "bash $AO2_T/$AO2_V/a.sh")" "3|1"
+check "31ao-2: 가드만 물으면 스크립트 파일 실행은 통과한다" "$(ao2_guard bash "$AO2_T/$AO2_V/a.sh")" "0|없음"
+check "31ao-2: xargs 는 가드가 거절한다" "$(ao2_guard xargs bash "$AO2_T/$AO2_V/a.sh")" "3|있음"
+check "31ao-2: env -S 는 가드가 거절한다" "$(ao2_guard env -S "bash $AO2_T/$AO2_V/a.sh")" "3|있음"
 ao2_refuse "31ao-2: timeout 을 앞세운 스크립트 실행은 거절된다" "$AO2_DIRTXT" timeout 5 bash "$AO2_T/$AO2_V/a.sh"
 ao2_refuse "31ao-2: 대입을 실은 env 의 스크립트 실행은 거절된다" "$AO2_DIRTXT" \
   env BASH_ENV=/dev/null bash "$AO2_T/$AO2_V/a.sh"
