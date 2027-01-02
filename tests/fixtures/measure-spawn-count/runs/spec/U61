@@ -1,10 +1,9 @@
-# Both screens of a session whose run has been quiet for two hours, drawn.
+# Both screens of a session whose run has been quiet for two hours, their facts
+# computed again together.
 include	spec-part/session
 fixture	copy	session-state/index/I1 state/cc-cmds/session
 fixture	copy	session-state/run/I1 state/cc-cmds/run/I1
 fixture	chain	state/cc-cmds/run/I1/ledger.md I1
 mtime	state/cc-cmds/run/I1/ledger.md	-7200
 mtime	state/cc-cmds/run/I1/watch.heartbeat	-7200
-argv	sl	@ORCH@/statusline.sh
-argv	pane	@ORCH@/run-pane.sh
-argv	pane	SID1
+include	spec-part/session-facts

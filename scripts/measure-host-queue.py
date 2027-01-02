@@ -2,7 +2,8 @@
 """Report how long runs waited in the host queue, from its start records.
 
     measure-host-queue.py --queue-dir DIR --since ISO [--until ISO]
-                          [--repo OWNER/NAME]
+                          [--repo OWNER/NAME] [--spot-usage-dir DIR]
+                          [--stamp-dir DIR]
 
 This is NOT a gate. Nothing here passes or fails a change; the output is a
 Markdown report a person pastes into an issue. `make test` runs this script
@@ -17,6 +18,11 @@ Arguments:
   --until       the moment the period ends before (default now)
   --repo        the repository counted by itself beside the whole (default
                 Nharu/cc-cmds)
+  --spot-usage-dir
+                the directory of the spot usage records, `<yyyymm>.tsv`. Without
+                it the spot cost is `없음`; no location is guessed.
+  --stamp-dir   the directory of the check-push stamps, `cc-cmds-check-push` in
+                the common git directory. Without it the stamp count is `없음`.
 
 What it reads: every `starts/<yyyymm>.tsv` from the month of `--since` on. An
 event is never earlier than its request, so an earlier file holds no request of
@@ -46,12 +52,33 @@ file read has the same request time, key, kind and repository; the last line
 says how the request ended. Only a 포기 is left out, never a 시작, and never a
 line whose key is `-`, which says nothing of the run.
 
+Runs kept on the Mac by the monthly cap: the heavy 시작 lines whose reason is
+exactly `맥-스팟불가:상한` (known before sending) or `맥-복귀:상한` (met while
+reserving), shown by themselves as well as in the heavy table. The reason `상한`
+is also left when the usage record could not be read or written, not only when the
+cap was reached, and a start record cannot tell the two apart. A 포기 line has no
+reason, so none is in this ratio, not even one after more than 600 seconds.
+
+Spot cost: the one usage file of the UTC month `--until` is in. The first moment
+of a month is in the new month; for the cost of a past month give an `--until`
+inside it. The last line of a run id counts, with its final cost, or its reserved
+cost while the final one is `-`. The spot runner refuses a record with any
+malformed line, so one such line (an unfinished last line too) gives `읽지 못함`
+and their number instead of a sum. No file for the month is 0 runs.
+
+Spot stamps: the files named by a tree hash that hold the line `장소=스팟` and an
+`at=` time in `[since, until)`. This is how many are there now, not how many were
+ever made: checking a tree again removes or replaces its stamp. A spot stamp whose
+`at=` is missing or unreadable is counted apart.
+
 Statistics: the median of an even count is the mean of the middle two; p90 is
 the ceil(0.9 n)-th sorted value; percentages and seconds are rounded half up.
 
-Exit codes: 0 when the report was printed, 2 for a usage error or a missing
-`--queue-dir`. A queue directory without records gives a report of `없음`. It
-writes the report to stdout only and creates no file.
+Exit codes: 0 when the report was printed, 2 for a usage error, a missing
+`--queue-dir`, or a given `--spot-usage-dir` or `--stamp-dir` that is not a
+directory. A queue directory without records gives a report of `없음`, and a
+malformed usage record still exits 0. It writes the report to stdout only and
+creates no file.
 """
 import sys
 
@@ -60,6 +87,7 @@ sys.dont_write_bytecode = True
 import argparse  # noqa: E402
 import collections  # noqa: E402
 import datetime  # noqa: E402
+import decimal  # noqa: E402
 import math  # noqa: E402
 import os  # noqa: E402
 import re  # noqa: E402
@@ -74,10 +102,24 @@ FILE_RE = re.compile(r"^(\d{6})\.tsv$", re.ASCII)
 EPOCH_RE = re.compile(r"^\d{1,12}$", re.ASCII)
 HEAVY, CI, LIGHT = "무거운 실행", "CI 잡", "가벼운 실행"
 NONE = "없음"
+CAP_REASONS = ("맥-스팟불가:상한", "맥-복귀:상한")
+
+# One line of a spot usage record, its newline included: v1, run id, repository,
+# instance id, type, launch time, end time, USD per hour, reserved USD, final USD,
+# state. The forms are those the spot runner accepts.
+MONEY = r"[0-9]+(?:\.[0-9]{1,4})?"
+USAGE_RE = re.compile(
+    r"v1\t([0-9a-f]{32})\t[^\t\n]+\t(?:-|i-[0-9a-f]+)\t[^\t\n]+\t[0-9]+\t(?:-|[0-9]+)"
+    r"\t" + MONEY + r"\t(" + MONEY + r")\t(-|" + MONEY + r")"
+    r"\t(?:예약|실행중|완료|중단|시간초과|기동실패|유실)\n")
+STAMP_RE = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+SPOT_STAMP = "장소=스팟"
 
 ISO_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(Z|[+-]\d{2}:?\d{2})?$")
 
 Row = collections.namedtuple("Row", "event wait place group repo reason")
+Cost = collections.namedtuple("Cost", "total runs reserved malformed")
+Stamps = collections.namedtuple("Stamps", "count unreadable")
 
 
 def parse_iso(text):
@@ -178,6 +220,50 @@ def read_records(starts, since, until):
     return rows, unknown, malformed
 
 
+def read_spot_cost(usage_dir, until):
+    """Return the Cost of the UTC month `until` is in."""
+    last, malformed = {}, 0
+    try:
+        with open(os.path.join(usage_dir, until.strftime("%Y%m") + ".tsv"),
+                  encoding="utf-8", errors="replace", newline="\n") as f:
+            for line in f:
+                m = USAGE_RE.fullmatch(line)
+                if m:
+                    last[m.group(1)] = m.group(2, 3)
+                else:
+                    malformed += 1
+    except FileNotFoundError:
+        pass
+    total = sum((decimal.Decimal(held if final == "-" else final) for held, final in last.values()),
+                decimal.Decimal(0))
+    return Cost(total, len(last), sum(final == "-" for _, final in last.values()), malformed)
+
+
+def read_spot_stamps(stamp_dir, since, until):
+    """Return the Stamps of spot runs that are there now."""
+    count = unreadable = 0
+    for name in os.listdir(stamp_dir):
+        path = os.path.join(stamp_dir, name)
+        if not STAMP_RE.fullmatch(name) or not os.path.isfile(path):
+            continue
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                lines = f.read().split("\n")
+        except FileNotFoundError:  # a running check-push removed it
+            continue
+        if SPOT_STAMP not in lines:
+            continue
+        try:
+            at = parse_iso(next((line[3:] for line in lines if line.startswith("at=")), ""))
+        except ValueError:
+            at = None
+        if at is None:
+            unreadable += 1
+        elif since <= at < until:
+            count += 1
+    return Stamps(count, unreadable)
+
+
 # ---- report -----------------------------------------------------------------
 
 def wait_cells(rows):
@@ -189,7 +275,20 @@ def wait_cells(rows):
                                        fmt_med_p90([r.wait for r in counted]), len(late), len(early))
 
 
-def render(rows, unknown, malformed, args, since, until, now):
+def cap_cells(rows):
+    waits = [r.wait for r in rows if r.group == HEAVY and r.event == START and r.reason in CAP_REASONS]
+    return "%d | %s | %s" % (len(waits), fmt_ratio(sum(w <= LIMIT for w in waits), len(waits)), fmt_med_p90(waits))
+
+
+def fmt_cost(cost):
+    if cost is None:
+        return NONE
+    if cost.malformed:
+        return "읽지 못함 (맞지 않는 줄 %d개)" % cost.malformed
+    return "%s USD (실행 %d개 · 예약값으로 센 것 %d개)" % (format(cost.total, ".4f"), cost.runs, cost.reserved)
+
+
+def render(rows, unknown, malformed, cost, stamps, args, since, until, now):
     scopes = [("전체", rows), (args.repo, [r for r in rows if r.repo == args.repo])]
     head = "요청 수 | 10분 안 시작 | 대기 중앙값 / 상위 10% | 10분 넘겨 포기 | 10분 안 포기(비율에서 뺌) |"
     out = ["## 호스트 큐 대기 (%s)" % fmt_iso(now), "",
@@ -219,7 +318,19 @@ def render(rows, unknown, malformed, args, since, until, now):
 
     out += ["### 세지 않은 것",
             "- 모르는 버전 %d줄 · 형식이 맞지 않는 줄 %d줄" % (unknown, malformed),
-            "- 아직 기다리는 요청은 줄이 없어 세지 않음"]
+            "- 아직 기다리는 요청은 줄이 없어 세지 않음", ""]
+
+    out += ["### 월 상한 때문에 맥에서 돈 무거운 실행",
+            "| 범위 | 시작 수 | 10분 안 시작 | 대기 중앙값 / 상위 10% |", "|---|---|---|---|"]
+    for scope, part in scopes:
+        out.append("| %s | %s |" % (scope, cap_cells(part)))
+    out += ["- 포기한 요청은 기록에 사유가 없어 넣지 않음", ""]
+
+    out += ["### 스팟 비용과 도장", "| 항목 | 값 |", "|---|---|",
+            "| 스팟 비용 (UTC %s) | %s |" % (until.strftime("%Y-%m"), fmt_cost(cost)),
+            "| 기간 안 스팟 도장 수 | %s |" % (NONE if stamps is None else stamps.count),
+            "- 비용은 그 달 전체의 사용 기록 합계이고, 확정 비용이 없는 실행은 예약값으로 셈",
+            "- 도장은 지금 남아 있는 것만 셈 · 시각을 읽지 못한 스팟 도장 %d개" % (stamps.unreadable if stamps else 0)]
     return "\n".join(out) + "\n"
 
 
@@ -239,6 +350,8 @@ def main(argv=None):
     p.add_argument("--since", required=True)
     p.add_argument("--until")
     p.add_argument("--repo", default=DEFAULT_REPO)
+    p.add_argument("--spot-usage-dir")
+    p.add_argument("--stamp-dir")
     args = p.parse_args(argv)
     now = datetime.datetime.now(UTC)
     try:
@@ -248,11 +361,16 @@ def main(argv=None):
             raise ValueError("--since 가 --until 보다 이르지 않음")
         if not os.path.isdir(args.queue_dir):
             raise ValueError("--queue-dir 가 디렉터리가 아님 — %s" % args.queue_dir)
+        for name, path in (("--spot-usage-dir", args.spot_usage_dir), ("--stamp-dir", args.stamp_dir)):
+            if path is not None and not os.path.isdir(path):
+                raise ValueError("%s 가 디렉터리가 아님 — %s" % (name, path))
         rows, unknown, malformed = read_records(os.path.join(args.queue_dir, "starts"), since, until)
+        cost = None if args.spot_usage_dir is None else read_spot_cost(args.spot_usage_dir, until)
+        stamps = None if args.stamp_dir is None else read_spot_stamps(args.stamp_dir, since, until)
     except (ValueError, OSError) as e:
         sys.stderr.write("measure-host-queue: %s\n" % e)
         return 2
-    sys.stdout.write(render(rows, unknown, malformed, args, since, until, now))
+    sys.stdout.write(render(rows, unknown, malformed, cost, stamps, args, since, until, now))
     return 0
 
 
