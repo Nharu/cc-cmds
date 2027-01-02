@@ -19,6 +19,7 @@ env	XDG_STATE_HOME	@ROOT@/state
 env	XDG_CONFIG_HOME	@ROOT@/config
 env	GH_CONFIG_DIR	@ROOT@/gh-offline
 env	GH_HOST	invalid.invalid
+env	CC_REMOTE_GH	@ROOT@/relay/gh.sh
 env	GH_TOKEN
 env	GITHUB_TOKEN
 env	TMUX	@UNSET@
@@ -37,6 +38,7 @@ fixture	copy	gate/u8/top u8
 fixture	mkdir	gh-offline
 fixture	copy	relay relay
 fixture	chmod	relay/members.sh
+fixture	chmod	relay/gh.sh
 fixture	manifest	u8/plan.md
 fixture	cwd	u8/wt
 fixture	snapshot	u8/plan.md

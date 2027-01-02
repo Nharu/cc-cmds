@@ -50,6 +50,18 @@ run.confirm.no-fifo.fleet.red-base	1.980	-
 run.confirm.fifo.seat	1.200	5
 run.confirm.fifo.fleet	1.560	5
 run.confirm.fifo.fleet.red-base	1.620	-
+run.merge.no-fifo.seat	1.650	5
+run.merge.no-fifo.fleet	2.010	5
+run.merge.no-fifo.fleet.red-base	2.070	-
+run.merge.fifo.seat	1.450	5
+run.merge.fifo.fleet	1.810	5
+run.merge.fifo.fleet.red-base	1.870	-
+run.hold.no-fifo.seat	1.660	5
+run.hold.no-fifo.fleet	2.020	5
+run.hold.no-fifo.fleet.red-base	2.080	-
+run.hold.fifo.seat	0.980	5
+run.hold.fifo.fleet	1.340	5
+run.hold.fifo.fleet.red-base	1.400	-
 run.queue.no-fifo.seat	2.275	5
 run.queue.no-fifo.fleet	2.635	5
 run.queue.no-fifo.fleet.red-base	2.695	-
@@ -63,3 +75,4 @@ run.stage-growing.fifo.seat	1.140	-
 run.queue-two.no-fifo.seat	3.805	-
 run.queue-two.fifo.seat	3.285	-
 run.approval.no-fifo.fleet.two-pairs	1.080	-
+run.queue.no-fifo.fleet.daemon	2.275	-

@@ -6,7 +6,7 @@
 # `measure-gate-cost.sh` gives: a count is a function of the input, so a slice's
 # effect is an integer rather than a percentage with an error bar. This tool
 # widens that apparatus from the gate's read paths to the units of resident
-# work, one spec each (U1 … U62): one full watch pass, a minute of the quiet
+# work, one spec each (U1 … U69): one full watch pass, a minute of the quiet
 # watcher with its two companions, one checks pass, four feed cycles, one
 # status-line draw, one run-pane draw, one PreToolUse hook call that ends on
 # allow, one gate `exec` from a stage, the status line's and the pane's fast
@@ -24,8 +24,12 @@
 # check by runs, check runs, colour and pairs (U28–U32), a quiet turn of the
 # relay's wait on each kind of member without and with the observer's FIFO
 # (U33–U47), a turn that derives its wait set again (U48–U55), one that samples
-# the load (U56) and one that runs a confirmation command (U57), and the two
-# screens of a session in each of its states (U58–U62).
+# the load (U56) and one that runs a confirmation command (U57), the two
+# screens of a session in each of its states (U58–U62), the relay's quiet turns
+# without and with the FIFO and its deriving turn on a merge turn another run
+# holds (U63–U65) and on a push held for the account's job budget (U66–U68), and
+# one count of that account's jobs, the remote read and the new count given out
+# once more (U69).
 #
 # HOW A PROCESS IS COUNTED. Two recorders write one log:
 #
@@ -136,7 +140,7 @@
 #   builtins: ulimit umask unalias unset wait
 #
 # UNITS ARE DRIVEN BY SPEC FILES, `tests/fixtures/measure-spawn-count/runs/spec/U1`
-# … `U62`, three tab-separated columns `kind key value`:
+# … `U69`, three tab-separated columns `kind key value`:
 #
 #   env      NAME VALUE      exported for the unit; `@UNSET@` unsets it. Every
 #                            inherited variable but PATH, HOME, TMPDIR, USER,
@@ -322,12 +326,15 @@
 #   relay      a quiet turn each poll, or each longest FIFO wait, and the wait set
 #              derived again each GATE_RELAY_DERIVE_MAX_SECONDS; a push check held
 #              for the load adds its samples, a confirmation its command and
-#              three derivations each poll in place of the timed one
+#              three derivations each poll in place of the timed one, and a push
+#              held for the job budget its counts; a wait for a merge turn polls
+#              with the FIFO too, since the run that holds it does not wake it
 #   queue      one load reading each poll, the minute's line, and the keepalive
 #              hook of the stage that waits
 #   supervisor 0.18 a second for a live stage
 #   fleet      one base-branch check each FLEET_MASTER_INTERVAL_SECONDS and the
-#              observer child's own turns
+#              observer child's own turns; neither for a run the observer
+#              daemon has taken over, printed as `fleet.daemon`
 #
 # A session's are the two screens drawn each refresh and the observer's facts
 # computed again. Intervals are read from the scripts that hold them, and one
@@ -364,7 +371,7 @@ BASELINE="$FIXD/baseline.tsv"
 ATTRIBUTION="$FIXD/attribution.tsv"
 ORCH="$REPO/plugins/cc-cmds/orchestrator"
 HOOKS="$REPO/plugins/cc-cmds/hooks"
-UNITS="U1 U2 U3 U4 U5 U6 U7 U8 U9 U10 U11 U12 U13 U14 U15 U16 U17 U18 U19 U20 U21 U22 U23 U24 U25 U26 U27 U28 U29 U30 U31 U32 U33 U34 U35 U36 U37 U38 U39 U40 U41 U42 U43 U44 U45 U46 U47 U48 U49 U50 U51 U52 U53 U54 U55 U56 U57 U58 U59 U60 U61 U62"
+UNITS="U1 U2 U3 U4 U5 U6 U7 U8 U9 U10 U11 U12 U13 U14 U15 U16 U17 U18 U19 U20 U21 U22 U23 U24 U25 U26 U27 U28 U29 U30 U31 U32 U33 U34 U35 U36 U37 U38 U39 U40 U41 U42 U43 U44 U45 U46 U47 U48 U49 U50 U51 U52 U53 U54 U55 U56 U57 U58 U59 U60 U61 U62 U63 U64 U65 U66 U67 U68 U69"
 # Specs measured only when `--unit` names them: no bound, no baseline row and
 # no part of the `spec` condition. `U21-fifo` is one turn of `gate.sh wait` on
 # the observer's wake FIFO, the branch U21 leaves out; it waits the FIFO's
@@ -1941,7 +1948,8 @@ state() {
 
 # relay <member> <fifo|no-fifo> [growing] — the relay's part on that member.
 # Q, F and D are the counts of its quiet turn without and with the FIFO and of a
-# turn that derives, which is measured with the FIFO.
+# turn that derives, which is measured with the FIFO. A wait for a merge turn
+# pauses no longer with the FIFO than without it.
 relay() {
   local q f d turn quiet derive
   case "$1" in
@@ -1953,9 +1961,12 @@ relay() {
     base)     q=$U41 f=$U42 d=$U52 ;;
     recheck)  q=$U43 f=$U44 d=$U53 ;;
     confirm)  q=$U45 f=$U46 d=$U54 ;;
+    merge)    q=$U63 f=$U64 d=$U65 ;;
+    hold)     q=$U66 f=$U67 d=$U68 ;;
   esac
   if [ "$2" = fifo ]; then turn=$I_WAKE quiet=$f derive=$d
   else turn=$I_WAIT quiet=$q derive=$((d - f + q)); fi
+  [ "$1" != merge ] || turn=$I_WAIT
   [ "$derive" -ge "$quiet" ] || derive=$quiet
   if [ "$I_DERIVE" = 0 ] || [ "${3:-}" = growing ]; then
     part "$derive" "$turn"
@@ -1966,6 +1977,7 @@ relay() {
   case "$1" in
     recheck) part "$((U56 > U43 ? U56 - U43 : 0))" "$I_SAMPLE" ;;
     confirm) part "$((U57 > U45 ? U57 - U45 : 0))" "$I_CONFIRM" ;;
+    hold) part "$U69" "$I_COUNT" ;;
   esac
 }
 
@@ -2019,7 +2031,7 @@ session_parts() { # session_parts <state>
 increment() {
   local u v s w by over
   local I_DRAW I_WATCH I_CHECKS I_FEED I_WAIT I_WAKE I_CONFIRM I_SAMPLE I_CHECK I_TICK I_QUEUE I_MINUTE
-  local I_KEEPALIVE I_DERIVE I_FACTS SUM INC_OVER=0
+  local I_KEEPALIVE I_COUNT I_DERIVE I_FACTS SUM INC_OVER=0
   local orch=plugins/cc-cmds/orchestrator hq=plugins/cc-cmds/hostq/hostq.sh
   [ -z "$INC_SOURCES" ] || printf 'increment-sources=%s\n' "$INC_SOURCES"
   INC_SOURCES=${INC_SOURCES:-$REPO}
@@ -2034,6 +2046,7 @@ increment() {
   constant I_WAKE $orch/gate.sh GATE_WAKE_MAX_SECONDS
   constant I_CONFIRM $orch/gate.sh GATE_CONFIRM_POLL_SECONDS
   constant I_SAMPLE $orch/gate.sh GATE_LOAD_WAIT_SAMPLE_SECONDS
+  constant I_COUNT $orch/ci-budget.sh CC_CI_BUDGET_CACHE_SECONDS
   constant I_CHECK $orch/fleet.sh FLEET_MASTER_INTERVAL_SECONDS
   source_number I_QUEUE $hq '/^hq_poll()/,/^}/s/.*) v=\([0-9][0-9]*\) ;;.*/\1/p'
   source_number I_MINUTE $hq '/^hq_wait()/,/^}/s/.*now - last)) -ge \([0-9][0-9]*\) .*/\1/p'
@@ -2069,7 +2082,7 @@ increment() {
     session_parts "$s"; state "session.$s" "$INC_SESSION_CAP"
   done
   session_parts live.observer-off; state session.live.observer-off -
-  for s in approval stage ci reset account base recheck confirm queue; do
+  for s in approval stage ci reset account base recheck confirm merge hold queue; do
     for w in no-fifo fifo; do
       for by in seat fleet; do
         run_parts "$s" "$w" "$by"; state "run.$s.$w.$by" "$INC_RUN_CAP"
@@ -2083,6 +2096,9 @@ increment() {
     done
   done
   run_parts approval no-fifo fleet "$U32"; state run.approval.no-fifo.fleet.two-pairs -
+  # The fleet's run nearest its cap, once the observer daemon checks the base
+  # branch in the fleet's place: the seat's sum.
+  run_parts queue no-fifo seat; state run.queue.no-fifo.fleet.daemon -
   return "$INC_OVER"
 }
 

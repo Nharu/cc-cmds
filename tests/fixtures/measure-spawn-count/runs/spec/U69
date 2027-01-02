@@ -1,0 +1,8 @@
+# Two turns of the relay's poll on a held push: the account's jobs counted from the remote, then the new count given out once more.
+include	spec-part/relay
+env	CC_CMDS_AUTOPILOT_AUTO_RESOLVE	0
+argv	main	hold
+argv	main	count
+argv	main	sleep
+stop	pause-cycles	3 arg 5 limit 600
+minus	pause-cycles	1 arg 5 limit 600
