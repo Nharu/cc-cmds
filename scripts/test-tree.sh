@@ -3600,16 +3600,103 @@ EOF
   # A pool with a load record: it samples as it starts, says 자리부족 while
   # another pool holds the only slot and it runs nothing, and writes the failed
   # goal with the time its job started.
+  #
+  # The make double of the recording pools. Its goal names the pool's load
+  # record, $T/<goal>, because TT_LOAD_LOG is unset inside a job. It logs
+  # `S <goal> <epoch>` and fails with 7 once the record holds a sample taken
+  # after the last 자리부족 one, so that sample always lies between the job's
+  # start and its end. Goal load52-joblate logs its S line after that sample too.
+  sed "s|@T@|$T|g; s|@S@|$(dirname "$self")|g" > "$T/bin/loadmake" <<'EOF'
+#!/usr/bin/env bash
+g="${2:-}"
+. "@S@/wait-fixture.sh"
+sampled() { awk -F '\t' '$1 == "샘플" { if ($6 == "자리부족") { w = 1; f = 0 } else if (w) f = 1 } END { exit !f }' "@T@/$g"; }
+[ "$g" != load52-joblate ] || wait_until sampled
+printf 'S %s %s\n' "$g" "$(date +%s)" >> "@T@/slot.log"
+wait_until sampled
+exit 7
+EOF
+  chmod +x "$T/bin/loadmake"
+  # Each failure line of load record $1 as `<attempt> <item> <verdict> <permille>
+  # <state> <phase>`. The verdict places the start time between two times the
+  # same pool read: the last 자리부족 sample (equal passes) and the first sample
+  # after it (equal does not, a `sleep 1` lies between). The job's own clock
+  # reading is no bound, since the two processes read theirs in either order.
+  start52() {
+    awk -F '\t' '
+      $1 == "샘플" && $6 == "자리부족" { lo = $3; hi = ""; next }
+      $1 == "샘플" && lo != "" && hi == "" { hi = $3 }
+      $1 == "실패" {
+        if ($5 !~ /^[0-9]+$/) v = "숫자아님"
+        else if (lo == "" || hi == "") v = "경계없음"
+        else if ($5 + 0 < lo + 0) v = "이르다"
+        else if ($5 + 0 >= hi + 0) v = "늦다"
+        else v = "안"
+        print $2, $4, v, $6, $7, $8
+      }' "$1"
+  }
+  # How the S time of goal $1 stands to the start time in its record.
+  skew52() {
+    local s t
+    s=$(logat S "$1")
+    t=$(awk -F '\t' '$1 == "실패" { print $5 }' "$T/$1")
+    if [ -z "$s" ] || [ -z "$t" ]; then printf 'S 나 t0 없음'
+    elif [ "$s" -gt "$t" ]; then printf 'S > t0'
+    elif [ "$s" -lt "$t" ]; then printf 'S < t0'
+    else printf 'S = t0'; fi
+  }
+  # `check` for load record $2, which a failure shows whole.
+  check52() {
+    if [ "$3" = "$4" ]; then ok "$1"; else bad "$1" "got「$3」 want「$4」 기록: $(cat "$2")"; fi
+  }
   rm -rf "$T/slots" "$T/load52"
   : > "$T/slot.log"
   sp A a1 CC_TEST_SLOTS=1 CC_TEST_SLOTS_DIR="$T/slots" SLOW_SECS=5 &
   v=$!
   logwait "^S a1 "
-  sp B rc7 CC_TEST_SLOTS=1 CC_TEST_SLOTS_DIR="$T/slots" SPPS=1 TT_LOAD_LOG="$T/load52" TT_LOAD_ATTEMPT=7-7 CC_CHECK_PUSH_LOAD_SAMPLE="4 8" &
+  sp B load52 CC_TEST_SLOTS=1 CC_TEST_SLOTS_DIR="$T/slots" CC_TEST_TREE_MAKE="$T/bin/loadmake" SPPS=1 TT_LOAD_LOG="$T/load52" TT_LOAD_ATTEMPT=7-7 CC_CHECK_PUSH_LOAD_SAMPLE="4 8" &
   wait "$v" $!
   check "F52 풀은 시작할 때와 자리를 기다리는 동안 잰다" "$(awk -F '\t' '$1 == "샘플" { print $2, $4, $5, $6, $7 }' "$T/load52" | uniq | sed -n '1,2p')" "7-7 진행 500 비포화 본실행
 7-7 진행 500 자리부족 본실행"
-  check "F52 실패 줄은 항목과 잡의 시작 시각을 싣는다" "$(awk -F '\t' '$1 == "실패" { print $2, $4, $5, $6, $7, $8 }' "$T/load52")" "7-7 rc7 $(logat S rc7) 500 비포화 본실행"
+  check52 "F52 실패 줄은 항목과 잡의 시작 시각을 싣는다" "$T/load52" "$(start52 "$T/load52")" "7-7 load52 안 500 비포화 본실행"
+
+  # The same verdict while the two clocks are read apart in either direction,
+  # and with a wrong start time. Each pool sources a file that redefines one
+  # function of this script with one place changed by sed; a sed that no longer
+  # matches leaves the function as it is, and that pool's check fails.
+  mut52() {  # <name> <function> <sed program>
+    printf '. "%s"\n. "%s/wait-fixture.sh"\neval "$(declare -f %s | sed '\''%s'\'')"\n' "$self" "$(dirname "$self")" "$2" "$3" > "$T/pool52-$1"
+  }
+  mut52 joblate tt_pool_start ''
+  mut52 poollate tt_pool_start "s#TT_PJ_T0\[\$i\]=#wait_until grep -q \"^S load52-poollate \" \"$T/slot.log\"; sleep 1; &#"
+  mut52 start tt_pool_start 's#TT_PJ_T0\[$i\]=$(date +%s)#TT_PJ_T0[$i]=$t0#'
+  mut52 finish tt_pool_finish 's#TT_PJ_DONE\[$i\]=1#&; TT_PJ_T0[$i]=$(date +%s)#'
+  mut52 empty tt_pool_start 's#TT_PJ_T0\[$i\]=$(date +%s)#TT_PJ_T0[$i]=#'
+  mut52 word tt_pool_start 's#TT_PJ_T0\[$i\]=$(date +%s)#TT_PJ_T0[$i]=x#'
+  waited52() { grep -q '자리부족' "$T/load52-$1" 2>/dev/null; }
+  # This shell holds the only slot of each pool until that pool has recorded
+  # its wait.
+  v=""
+  for out in joblate poollate start finish empty word; do
+    mkdir -p "$T/slots-$out/slot-1"
+    printf 'pool %s %s\n' "$$" "$(ts_fp "$$")" > "$T/slots-$out/slot-1/owner"
+    ( self="$T/pool52-$out"
+      sp "$out" "load52-$out" CC_TEST_SLOTS=1 CC_TEST_SLOTS_DIR="$T/slots-$out" CC_TEST_TREE_MAKE="$T/bin/loadmake" SPPS=1 TT_LOAD_LOG="$T/load52-$out" TT_LOAD_ATTEMPT=7-7 CC_CHECK_PUSH_LOAD_SAMPLE="4 8" ) &
+    v="$v $!"
+  done
+  for out in joblate poollate start finish empty word; do
+    wait_until waited52 "$out"
+    rm -rf "$T/slots-$out/slot-1"
+  done
+  wait $v
+  check52 "F52 잡이 시각을 더 늦게 읽어도 시작 시각은 두 샘플 사이다" "$T/load52-joblate" "$(start52 "$T/load52-joblate")|$(skew52 load52-joblate)" "7-7 load52-joblate 안 500 비포화 본실행|S > t0"
+  check52 "F52 풀이 시각을 더 늦게 읽어도 시작 시각은 두 샘플 사이다" "$T/load52-poollate" "$(start52 "$T/load52-poollate")|$(skew52 load52-poollate)" "7-7 load52-poollate 안 500 비포화 본실행|S < t0"
+  check52 "F52 풀이 시작한 시각을 적으면 이르다" "$T/load52-start" "$(start52 "$T/load52-start")" "7-7 load52-start 이르다 500 비포화 본실행"
+  check52 "F52 잡이 끝난 뒤의 시각을 적으면 늦다" "$T/load52-finish" "$(start52 "$T/load52-finish")" "7-7 load52-finish 늦다 500 비포화 본실행"
+  check52 "F52 시작 시각이 비면 숫자가 아니다" "$T/load52-empty" "$(start52 "$T/load52-empty")" "7-7 load52-empty 숫자아님 500 비포화 본실행"
+  check52 "F52 시작 시각이 낱말이면 숫자가 아니다" "$T/load52-word" "$(start52 "$T/load52-word")" "7-7 load52-word 숫자아님 500 비포화 본실행"
+  rm -rf "$T/bin/loadmake" "$T/pool52-"* "$T/load52-"* "$T/slots-"*
+
   ls52() {  # <load double> <threshold> <tt_load_sample arguments…> → state, what was written
     local d="$1" t="$2"
     shift 2
