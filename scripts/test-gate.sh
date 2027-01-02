@@ -32408,6 +32408,151 @@ case "$msg" in
   *) ok "매니페스트와 무관한 경로를 쓰는 행위에는 가드가 발화하지 않는다" ;;
 esac
 
+# --- 31ao-2. 스크립트 파일 실행 — 매니페스트 디렉터리는 쓰기 대상이 아니다 ------
+# --- section: 31ao-2 | group: cone | covers: exec, gate_preauth_argv, gate_preauth_act_argv, gate_script_file_argv, gate_manifest_write_guard, gate_manifest_write_refuse, gate_sibling_record_write_guard | anchors: 31ao-2: 절대 경로 확인 스크립트 실행이 통과한다, 31ao-2: bash -c 본문의 매니페스트 디렉터리는 거절된다, 31ao-2: 스크립트 인자의 다른 런 기록은 거절된다, 31ao-2: 절대 경로 확인 스크립트가 상대 경로 사전 인가 행에 맞는다 ---
+#
+# THE MANIFEST SITS IN A DIRECTORY THAT ALSO HOLDS THE KICKOFF'S VERIFICATION
+# SCRIPTS, so a run of such a script spells the directory and writes nothing to
+# the manifest. Every form that hides program text keeps being refused on the
+# directory, and a script file run keeps being refused on the name, the stem,
+# the variable and another run's record. The manifest of this fixture is moved
+# into the directory a real run keeps it in; the shared fixture's is not there.
+cap_fx_new RAOB
+AO2_T=$(sed -n 's/^- `target` | 별칭=infra | 메인 워크트리=\([^|]*\) |.*/\1/p' "$CAP_NM" | sed -n 1p)
+AO2_T=${AO2_T%/}
+AO2_D="$AO2_T/docs/pipeline-run"
+AO2_V=docs/pipeline-run/RAOB.verify
+AO2_S="$WORK/ao2-store"
+mkdir -p "$AO2_T/$AO2_V" "$AO2_S"
+printf '%s\n' ": > '$AO2_S/a'" > "$AO2_T/$AO2_V/a.sh"
+printf '%s\n' ": > '$AO2_S/b'" > "$AO2_T/$AO2_V/b.sh"
+printf '%s\n' ": > '$AO2_S/tool'" > "$AO2_T/ao2-tool.sh"
+cx_target_fields "실행 복사=$AO2_V/a.sh,$AO2_V/b.sh"
+for ao2_f in a b; do
+  cx_auth_row "- \`확인 스크립트\` | 대상=infra | 경로=$AO2_V/$ao2_f.sh | sha256=$(shasum -a 256 < "$AO2_T/$AO2_V/$ao2_f.sh" | cut -d' ' -f1)"
+  cx_auth_row "- \`사전 인가\` | 형태=bash $AO2_V/$ao2_f.sh | 사유=확인 스크립트"
+done
+mv "$CAP_NM" "$AO2_D/RAOB.plan.md"; CAP_NM="$AO2_D/RAOB.plan.md"
+# b.sh moves after the kickoff hashed it, so its row no longer covers its bytes.
+printf '%s\n' ': changed' >> "$AO2_T/$AO2_V/b.sh"
+
+ao2_gate() {  # ao2_gate <argv…> — one run-local write act of infra; leaves `rc` and `msg`
+  local h
+  h=$(cd "$WT" && XDG_STATE_HOME="$STATE_CONE" gate_inproc snapshot --manifest "$CAP_NM" 2>/dev/null | jq -r .H)
+  gateN exec --manifest "$CAP_NM" --target infra --segment SD --cutpoint 커밋 \
+        --surface 워크트리쓰기 --reach 런로컬 --snapshot-digest "$h" --rationale x -- "$@"
+}
+ao2_pass() {  # ao2_pass <단언 이름> <표지> <argv…> — the act passes and its script ran
+  local name="$1" mark="$2"; shift 2
+  rm -f "$AO2_S/$mark"
+  ao2_gate "$@"
+  check "$name" "$rc|$([ -e "$AO2_S/$mark" ] && printf 돌았다 || printf 안돌았다)" "0|돌았다"
+  [ "$rc" = "0" ] || printf '  31ao-2: %s\n' "$msg"
+}
+ao2_refuse() {  # ao2_refuse <단언 이름> <거절 문면 조각> <argv…> — exit 3 with that text, no script ran
+  local name="$1" want="$2"; shift 2
+  rm -f "$AO2_S/a" "$AO2_S/b" "$AO2_S/tool"
+  ao2_gate "$@"
+  case "$rc|$(ls "$AO2_S")|$msg" in
+    "3||"*"$want"*) ok "$name" ;;
+    *) bad "$name" "rc=$rc 표지=$(ls "$AO2_S" | tr '\n' ' ') $msg" ;;
+  esac
+}
+AO2_DIRTXT='the gate cannot tell whether this is a write to the manifest'
+AO2_FILETXT='this is a write to the manifest — only kickoff writes this file'
+AO2_SIBTXT="this is a write to another run's kickoff-frozen record"
+
+ao2_pass "31ao-2: 절대 경로 확인 스크립트 실행이 통과한다" a bash "$AO2_T/$AO2_V/a.sh"
+ao2_pass "31ao-2: env -u 를 앞세운 확인 스크립트 실행이 통과한다" a \
+  env -u CC_PIPELINE_RUN_ID bash "$AO2_T/$AO2_V/a.sh"
+ao2_pass "31ao-2: 상대 경로 확인 스크립트 실행이 통과한다" a bash "$AO2_V/a.sh"
+ao2_pass "31ao-2: 해시가 어긋난 확인 스크립트도 매니페스트 가드는 통과한다" b bash "$AO2_T/$AO2_V/b.sh"
+ao2_pass "31ao-2: 디렉터리를 인자로 받는 절대 경로 스크립트가 통과한다" tool \
+  bash "$AO2_T/ao2-tool.sh" --ledger-dir "cc-cmds=$AO2_D"
+ao2_pass "31ao-2: 디렉터리를 인자로 받는 상대 경로 스크립트가 통과한다" tool \
+  bash ao2-tool.sh --ledger-dir "cc-cmds=$AO2_D"
+
+ao2_refuse "31ao-2: bash -c 본문의 매니페스트 디렉터리는 거절된다" "$AO2_DIRTXT" bash -c "touch $AO2_D/x"
+# The directory refusal says what matched and how to call the command, and does
+# not call the act an extension of authorization: it may have been a read.
+case "$msg" in
+  *'자동 채택'*) bad "31ao-2: 디렉터리 거절 문면은 맞은 문자열과 호출법을 적고 인가 확장을 말하지 않는다" "$msg" ;;
+  *"what matched: the manifest's directory \`$AO2_D"*'how to call it: run a script as `bash <existing file> <arguments>`'*)
+    ok "31ao-2: 디렉터리 거절 문면은 맞은 문자열과 호출법을 적고 인가 확장을 말하지 않는다" ;;
+  *) bad "31ao-2: 디렉터리 거절 문면은 맞은 문자열과 호출법을 적고 인가 확장을 말하지 않는다" "$msg" ;;
+esac
+ao2_refuse "31ao-2: env -u 뒤 bash -c 도 거절된다" "$AO2_DIRTXT" env -u A bash -c "touch $AO2_D/x"
+ao2_refuse "31ao-2: + 플래그를 앞세운 bash -c 도 거절된다" "$AO2_DIRTXT" bash +e -c "touch $AO2_D/x"
+ao2_refuse "31ao-2: 표준 입력을 읽는 bash -s 는 거절된다" "$AO2_DIRTXT" bash -s "$AO2_D"
+ao2_refuse "31ao-2: find -exec 는 거절된다" "$AO2_DIRTXT" find "$AO2_D" -name nothing -exec sh -c 'touch x' \;
+# `xargs` and `env -S` never reach the guard through `exec`: the grade table
+# refuses both with exit 2 first. The guard is asked directly, so that a table
+# that learns to read them does not open the directory with it.
+ao2_guard() {  # ao2_guard <argv…> — `<종료 코드>|<디렉터리 거절 문면: 있음·없음>` of the guard alone
+  ( cd "$AO2_T" && bash -c 'CC_GATE_SOURCE_ONLY=1 . "$1" </dev/null; MANIFEST="$2"; GATE_ACT_CWD="$PWD"; t="$3"; shift 3
+      r=0; e=$(gate_manifest_write_guard 워크트리쓰기 "$@" 2>&1) || r=$?
+      case "$e" in *"$t"*) m=있음 ;; *) m=없음 ;; esac
+      printf "%s|%s" "$r" "$m"' _ "$GATE" "$CAP_NM" "$AO2_DIRTXT" "$@" 2>/dev/null )
+}
+check "31ao-2: 가드만 물으면 스크립트 파일 실행은 통과한다" "$(ao2_guard bash "$AO2_T/$AO2_V/a.sh")" "0|없음"
+check "31ao-2: xargs 는 가드가 거절한다" "$(ao2_guard xargs bash "$AO2_T/$AO2_V/a.sh")" "3|있음"
+check "31ao-2: env -S 는 가드가 거절한다" "$(ao2_guard env -S "bash $AO2_T/$AO2_V/a.sh")" "3|있음"
+ao2_refuse "31ao-2: timeout 을 앞세운 스크립트 실행은 거절된다" "$AO2_DIRTXT" timeout 5 bash "$AO2_T/$AO2_V/a.sh"
+ao2_refuse "31ao-2: 대입을 실은 env 의 스크립트 실행은 거절된다" "$AO2_DIRTXT" \
+  env BASH_ENV=/dev/null bash "$AO2_T/$AO2_V/a.sh"
+ao2_refuse "31ao-2: 없는 파일을 부르는 실행은 스크립트 실행으로 읽히지 않는다" "$AO2_DIRTXT" \
+  bash "$AO2_T/$AO2_V/none.sh"
+
+ao2_refuse "31ao-2: 스크립트 인자의 매니페스트 이름은 거절된다" "$AO2_FILETXT" \
+  bash "$AO2_T/ao2-tool.sh" "$CAP_NM"
+case "$msg" in
+  *'`자동 채택` rows under `## 인가`'*"what matched: the manifest's name, \`RAOB.plan.md\`"*)
+    ok "31ao-2: 이름 거절 문면은 원래 두 줄에 맞은 문자열을 더한다" ;;
+  *) bad "31ao-2: 이름 거절 문면은 원래 두 줄에 맞은 문자열을 더한다" "$msg" ;;
+esac
+ao2_refuse "31ao-2: 스크립트 인자의 매니페스트 어간 글로브는 거절된다" "$AO2_FILETXT" \
+  bash "$AO2_T/ao2-tool.sh" "$AO2_D/RAOB.plan.m?"
+ao2_refuse "31ao-2: 스크립트 인자의 매니페스트 변수 이름은 거절된다" "$AO2_FILETXT" \
+  bash "$AO2_T/ao2-tool.sh" CC_PIPELINE_MANIFEST
+ao2_refuse "31ao-2: 스크립트 인자의 다른 런 기록은 거절된다" "$AO2_SIBTXT" \
+  bash "$AO2_T/ao2-tool.sh" "$AO2_D/R8.plan.md"
+ao2_refuse "31ao-2: 스크립트 인자의 다른 런 기록 글로브는 거절된다" "$AO2_SIBTXT" \
+  bash "$AO2_T/ao2-tool.sh" "$AO2_D/R8.plan.m?"
+
+# THE PREAUTHORIZATION ROW NAMES THE RELATIVE PATH. The three spellings of one
+# script are one answer: its bytes are the row's, or they are not. The probe is
+# asked with the string the reach disposition passes it.
+ao2_p() {
+  pa_fields "$(cd "$AO2_T" && bash -c 'CC_GATE_SOURCE_ONLY=1 . "$1" </dev/null; MANIFEST="$2"; r="$3"; shift 3
+      GATE_PREAUTH_PROBE=1 GATE_MARK= GATE_MARK_TRIGGER= GATE_ARGV="$(gate_preauth_act_argv infra "$@")" \
+        GATE_MANIFEST="$MANIFEST" /bin/sh "$r"' _ "$GATE" "$CAP_NM" \
+      "$repo_root/plugins/cc-cmds/orchestrator/rules/사전-인가-대조.sh" "$@" 2>/dev/null)" P 형태
+}
+check "31ao-2: 절대 경로 확인 스크립트가 상대 경로 사전 인가 행에 맞는다" \
+  "$(ao2_p bash "$AO2_T/$AO2_V/a.sh")" "P=1 형태=완전"
+check "31ao-2: env -u 를 앞세운 확인 스크립트가 같은 행에 맞는다" \
+  "$(ao2_p env -u CC_PIPELINE_RUN_ID bash "$AO2_T/$AO2_V/a.sh")" "P=1 형태=완전"
+check "31ao-2: 상대 경로 확인 스크립트가 같은 행에 맞는다" "$(ao2_p bash "$AO2_V/a.sh")" "P=1 형태=완전"
+check "31ao-2: 해시가 어긋난 확인 스크립트는 세 철자 모두 행에 맞지 않는다" \
+  "$(pa_field P "$(ao2_p bash "$AO2_T/$AO2_V/b.sh")")|$(pa_field P "$(ao2_p env -u CC_PIPELINE_RUN_ID bash "$AO2_T/$AO2_V/b.sh")")|$(pa_field P "$(ao2_p bash "$AO2_V/b.sh")")" \
+  "0|0|0"
+# The disposition itself asks with that string: a machine-global declaration of
+# the absolute spelling opens on the row, and a script whose bytes moved parks.
+ao2_screen() {
+  ( cd "$WT" && XDG_STATE_HOME="$STATE_CONE" CC_CMDS_AUTOPILOT_AUTO_RESOLVE=1 \
+      bash "$GATE" reach-screen --manifest "$CAP_NM" --target infra --surface 트리밖쓰기 --reach 기기전역 \
+      -- "$@" 2>/dev/null | sed -n 1p | cut -f1 )
+}
+check "31ao-2: 도달 처분이 절대 경로 확인 스크립트를 행으로 열고 해시가 어긋나면 세운다" \
+  "$(ao2_screen bash "$AO2_T/$AO2_V/a.sh")|$(ao2_screen bash "$AO2_T/$AO2_V/b.sh")" "통과|park"
+check "31ao-2: 종료 절 실행이 부르는 재작성은 절대 경로를 쓴 그대로 둔다" \
+  "$(cd "$AO2_T" && bash -c 'CC_GATE_SOURCE_ONLY=1 . "$1" </dev/null; MANIFEST="$2"; shift 2
+      gate_preauth_argv infra "$@"' _ "$GATE" "$CAP_NM" bash "$AO2_T/$AO2_V/a.sh" 2>/dev/null)" \
+  "bash $AO2_T/$AO2_V/a.sh"
+
+rm -rf "$AO2_T/$AO2_V"
+rm -f "$AO2_T/ao2-tool.sh" "$CAP_NM"
+
 # --- 31ar. A read grade does not carry a delegating command past the guard ---
 # --- section: 31ar | group: cone | covers: exec | anchors: 매니페스트에 쓰려는 위임자가 거절된다 ---
 #
