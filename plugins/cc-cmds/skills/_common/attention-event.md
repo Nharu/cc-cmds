@@ -259,8 +259,9 @@ target for display only: it is never answerable and its `accepts` is `[]`.
   turn end and the return close every permission event of a session with the
   prefix marker `cc-cmds-permission-<session_id>@`. The session id is used as
   is; the seat writes nothing for an id outside the `safe_sid` alphabet, so the
-  two are the same. There is no local banner; the slot is the name a handled
-  marker matches.
+  two are the same. Only the `read_all_comments` dialog has a local banner, one
+  in a group of its own that raises no event; the slot here is the name a
+  handled marker matches.
 - Session tokens use one slot per session whatever the item key, so one marker
   on that slot closes every open event of the session.
 - An `auq` or `question-form` event has one of two slots. Raised by

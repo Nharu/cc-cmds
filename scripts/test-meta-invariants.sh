@@ -1116,20 +1116,45 @@ for lit in \
     bad "visual-publish-unattended 문면의 다른 문서 승인 줄" "「${lit}」가 없다"
   fi
 done
-# The unattended publish stage can read only the canvas comments a person sent to
-# Claude, so the session that takes the answer reads the rest and carries them in
-# the answer's attachment. The person is told so by one note, the same bytes in
-# the question helper and in the stage's skill, and a canvas whose unsent
-# comments the stage could not see is never recorded as having none.
+# The comments a person sends to Claude are read with no permission window, so
+# every reader takes those first and reads the rest only for a screen that has no
+# request. The person is told so by one note, the same bytes in the question
+# helper, the stage's skill and the seat's procedure; the attended skill says
+# 대화 where the others say 메모, because it asks for no memo. A canvas whose
+# unsent comments the stage could not see is never recorded as having none.
 vp_note=$(awk -F"'" '/^HQ_COMMENT_NOTE=/ { print $2; exit }' "$PLUGIN_ROOT/orchestrator/halt-question.sh")
-if [ -n "$vp_note" ] && grep -qF -- "「${vp_note}」" "$VP_SKILL"; then
-  ok "visual-publish-unattended 문면과 질문 도우미의 코멘트 고정 문장이 같은 바이트다"
+VP_SEAT="$PLUGIN_ROOT/skills/autopilot/references/act2-seat.md"
+VP_ATTENDED="$PLUGIN_ROOT/skills/visual/SKILL.md"
+for f in "$VP_SKILL" "$VP_SEAT"; do
+  if [ -n "$vp_note" ] && grep -qF -- "「${vp_note}」" "$f"; then
+    ok "${f#"$PLUGIN_ROOT"/} 와 질문 도우미의 코멘트 고정 문장이 같은 바이트다"
+  else
+    bad "${f#"$PLUGIN_ROOT"/} 의 코멘트 고정 문장" "질문 도우미의 「${vp_note}」가 없다"
+  fi
+done
+vp_note_talk="${vp_note/메모에 적어도/대화로 적어도}"
+if [ -n "$vp_note" ] && [ "$vp_note_talk" != "$vp_note" ] && grep -qF -- "「${vp_note_talk}」" "$VP_ATTENDED"; then
+  ok "대화형 visual 의 코멘트 안내가 고정 문장과 메모 자리만 다르다"
 else
-  bad "visual-publish-unattended 문면의 코멘트 고정 문장" "질문 도우미의 「${vp_note}」가 스킬에 없다"
+  bad "대화형 visual 의 코멘트 안내" "「${vp_note_talk}」가 없다"
 fi
 for lit in \
-  'Of `ArtifactComments` this stage calls `read_comments` alone' \
-  '`read_all_comments`, which the attended phases call first, needs a person'"'"'s permission, so this stage never calls it.' \
+  'Of `ArtifactComments` this stage reads with `read_comments` alone' \
+  'its only writes are the replies and resolves of the comment wrap-up (Step 4).' \
+  'needs a person'"'"'s permission, so this stage never calls it.' \
+  '「Claude에게 보내지 않은 코멘트는 빠졌을 수 있습니다. 빠진 코멘트는 Claude에게 보내거나 메모에 적고 다시 `수정 요청` 으로 답합니다」' \
+  'After the new version is published, the published bytes are read back and confirmed, and the pull-back is done — and before the next halt record, or the owed-record file in its place, is written.' \
+  'Only a thread that was sent to Claude, is open on the canvas'"'"'s current URL, and whose every request item reads `반영`' \
+  'Never write on an 「옛 캔버스」, which is read-only.' \
+  '**Close only a thread whose reply succeeded.**' \
+  'reads the line'"'"'s URL with `read_comments` before any write.' \
+  '`코멘트 마무리 남음=<n>건 <파일 경로>`' \
+  '캔버스에서 직접 닫아 주십시오: 「<문면 앞부분>」, …」' \
+  'the comment wrap-up lists under `${CC_PIPELINE_RUN_DIR}/visual-reply/` (Step 4), the scan output files' \
+  'the owed-record file of Step 4 and the comment wrap-up lists under `${CC_PIPELINE_RUN_DIR}/visual-reply/` (Step 4) are the only files' \
+  'the comment wrap-up lists `${CC_PIPELINE_RUN_DIR}/visual-reply/<stage key>.tsv` (Step 4)' \
+  '**Comment wrap-up lines left by an earlier invocation come first.**' \
+  '「옛 캔버스 <URL> 에서 Claude에게 보내지 않은 코멘트는 읽지 않았습니다. 남은 것이 있으면 고칠 내용을 메모에 적습니다」' \
   '**A canvas counts as read whole only when its scope line reads `모든 스레드`.**' \
   '`읽은 코멘트 · <화면 id> · 모든 스레드 <n>건`' \
   '`읽은 코멘트 · <화면 id> · 일부 <n>건`' \
@@ -1140,11 +1165,10 @@ for lit in \
   'nor a scope line (`코멘트 읽기 · …`), which says what was read and asks for nothing.' \
   '**A comment read that fails does not stop the branch**' \
   '「입력(코멘트·첨부·직접 편집값)이 없어 바뀌지 않았다」' \
-  '옛 캔버스의 코멘트는 이동 뒤 `수정 요청` 으로 답하면 답을 받은 세션이 읽습니다. 그 세션의 계정으로 옛 캔버스를 볼 수 없으면 고칠 내용을 메모에 적습니다」' \
   '[ · 코멘트 <n>건|보낸 것 없음|못 읽음 · 직접 편집' \
-  '「옛 캔버스 <URL> 의 코멘트 <n>건을 옮겼습니다. 나머지가 있으면 `수정 요청` 으로 답할 때 답을 받은 세션이 읽습니다」' \
-  '「옛 캔버스 <URL> 에서 옮긴 코멘트가 없습니다. 남긴 코멘트가 있으면 `수정 요청` 으로 답할 때 답을 받은 세션이 읽습니다. 메모에 적어도 됩니다」' \
-  '「옛 캔버스 <URL> 의 코멘트를 읽지 못했습니다. 답을 받을 세션의 계정에 이 캔버스를 공유하고 `수정 요청` 으로 답하거나, 고칠 내용을 메모에 적습니다」' \
+  '「옛 캔버스 <URL> 의 코멘트 <n>건을 옮겼습니다. 옮기지 못한 코멘트가 있으면 고칠 내용을 메모에 적습니다」' \
+  '「옛 캔버스 <URL> 에서 옮긴 코멘트가 없습니다. 옮기지 못한 코멘트가 있으면 고칠 내용을 메모에 적습니다」' \
+  '「옛 캔버스 <URL> 의 코멘트를 읽지 못했습니다. 고칠 내용을 메모에 적습니다. 메모와 보낸 코멘트가 모두 없을 때만 답을 받은 세션이 이 캔버스를 다시 읽습니다」' \
   'whether its line reads `코멘트 보낸 것 없음` or `코멘트 못 읽음`, every `시각-판정` record that asks about that screen carries' \
   'the attachment has a scope line of the marker'"'"'s `이전` URL that reads `모든 스레드`**' \
   '**At least one request item, for any screen** (`contract.md` §8 item 1 — the memo, a comment the attachment carries, a comment this stage read, a comment copy) → do not stop: revise with those items.' \
@@ -1161,19 +1185,27 @@ for lit in \
   fi
 done
 for lit in \
-  'call `read_all_comments` first, the person deciding the permission it asks for; when it is refused, call `read_comments`' \
+  'call `read_comments` first, which returns the threads sent to Claude and opens no permission window. Call `read_all_comments` only for a screen that has neither a sent comment nor a request of this invocation' \
+  'Every comment read of this file is made this way, with one exception: the earlier canvas of an account move' \
+  '「Claude에게 보내지 않은 코멘트는 빠졌을 수 있습니다」' \
+  '**A canvas comment that arrives while this session watches is not a request yet**: do not edit the canvas, reply or close a thread until the person chooses `수정 반영` or asks for a change in the conversation' \
+  'check that a watch stands on each pinned screen URL and start one where it does not' \
+  'Turn the watches off when the phase ends with no screen left waiting for 구현 승인, when the person chooses `중단`, or when the person says they are done.' \
+  '**Reply to what was carried out and close it**' \
+  '캔버스에서 직접 닫아 주십시오: 「<문면 앞부분>」, …」' \
   'the line'"'"'s piece is `· 코멘트 없음`, with no marker; only this phase writes that value.' \
   '(share the earlier canvas from the earlier account with this login, or allow the read that was refused, then this read is tried again)' \
   '(share the earlier canvas from the earlier account with this login, or allow the read that was refused; the progress file' \
   'a screen whose comments read `못 읽음` or `보낸 것 없음` → do not run `moved`'; do
   if grep -qF -- "$lit" "$PLUGIN_ROOT/skills/visual/SKILL.md"; then
-    ok "visual 문면이 모든 코멘트를 먼저 읽고 읽은 범위를 가린다 — 「${lit}」"
+    ok "visual 문면이 보낸 코멘트를 먼저 읽고 읽은 범위를 가린다 — 「${lit}」"
   else
     bad "visual 문면의 코멘트 읽는 범위" "「${lit}」가 없다"
   fi
 done
 for lit in \
-  '나머지는 사람의 답을 받은 좌석이 읽어 답의 첨부에 싣는다.' \
+  '사람의 답을 받은 좌석도 보낸 스레드를 먼저 읽고, 요청이 없는 화면에서만 모든 스레드를 읽어 답의 첨부에 싣는다.' \
+  '반영한 스레드에는 답글을 달고 닫으며, 대상과 순서는 각 스킬 본문이 정한다.' \
   '고칠 내용 없이 코멘트를 가리키기만 하는 첨부(「캔버스 코멘트」 등)는 항목이 아니다.' \
   '첨부의 `코멘트 읽기 · ` 로 시작하는 줄은 읽은 범위를 적은 범위 줄이고 항목이 아니므로 나누기 전에 뺀다.' \
   '같은 스레드를 둘 이상의 출처에서 읽었으면 스레드 id 로 합쳐 항목 하나로 하고' \
@@ -1185,16 +1217,30 @@ for lit in \
   fi
 done
 # The seat reads the comments before it writes the answer down, in a fixed tool
-# order and line form, and a canvas it could not read whole is asked about.
+# order and line form, and a canvas it could not read whole is asked about only
+# when its screen has no request. While the record waits it watches the canvases
+# and writes nothing on them but the wrap-up lines the publish stage left.
 for lit in \
   '**Before a revision answer is written, the seat reads the canvas comments.**' \
-  'then read the canvas comments the answer asks for by the next paragraph' \
+  'then read the canvas comments the answer asks for by the paragraph below that begins **Before a revision answer is written, the seat reads the canvas comments.**' \
+  '**While a canvas record waits for its answer and until the canvas is settled, the seat watches the canvas.**' \
+  'Never watch the URL of a 「옛 캔버스 <URL>」 line.' \
+  '**A comment that arrives is not the person'"'"'s answer.** Do not edit, reply, close a thread or publish again, even when the arrival suggests a reply.' \
+  'Turn off a canvas'"'"'s watch when its verdict closes with `승인` or `거부`' \
+  '**This is the one case in which the seat writes on a canvas.**' \
+  'Reading never replies on a canvas, closes a thread or sends a comment to Claude; the wrap-up paragraph above is the only exception.' \
+  '「Claude에게 보내지 않은 코멘트는 빠졌을 수 있습니다」' \
+  '「보낸 코멘트와 메모가 없어 모든 코멘트를 읽습니다. 허락 창이 뜨면 허용합니다」' \
+  'ends with ` (claude.ai 가 먼저 고침)`' \
+  'offering `캔버스의 지금 내용을 가져온다`' \
   '`ToolSearch("select:ArtifactComments,mcp__claude-artifacts__read_all_comments")`' \
-  'For each URL call `read_comments`, then call `read_all_comments` unless that reply says it returned every thread.' \
+  'For each URL call `read_comments`. It returns the threads sent to Claude and opens no permission window' \
+  '**Read no further for a screen that has a request.**' \
+  '**Only for a screen that has no request**, call `read_all_comments`' \
   '코멘트 읽기 · <화면 id|디자인 시스템> · <캔버스 URL> · 모든 스레드 <n>건' \
   '- 코멘트 <스레드 id> — 「<위치>」 <문면>' \
   '`화면 <id>: 코멘트 <스레드 id> — <문면>`, one line each, before `## 첨부 결정`' \
-  'any scope line reads `일부` or `못 읽음`** — do not call `halt-answer`.' \
+  '**When, after step 4, a screen still has no request and a canvas of that screen was not read whole** — its scope line reads `일부` or `못 읽음` — do not call `halt-answer`.' \
   '- **A current canvas** — the account the record'"'"'s migration notice gives the new canvas' \
   '- **An earlier canvas, the URL of a 「옛 캔버스 <URL>」 line** — never the account above, which owns the new canvas.' \
   'only when `visual-config.sh expect <설계 문서> --move` prints `대기 <계정> <이전 주소>`, the record'"'"'s migration notice has that URL on the left of an `이전 URL → 새 URL` line, and the local part of `<계정>` is that of the account the notice gives the new canvas' \
@@ -1209,14 +1255,24 @@ for lit in \
     bad "좌석 절차의 코멘트 읽기" "「${lit}」가 없다"
   fi
 done
-# No text of the plugin tells a person to send a comment to Claude: sending one
-# starts a Claude on claude.ai editing the canvas before the answer.
-for old in 'Claude 에게 보내거나' 'Claude 에게 보내고' 'Claude 에게 보낸 뒤' 'Claude 에게 보냅니다' 'send the comments to move to Claude'; do
+# The seat's own skill holds the same ban, next to the rule on turns that route.
+for lit in \
+  '**A canvas comment that arrives is neither a turn to route in nor an answer.**' \
+  '**Before the person answers a record the seat writes nothing on a canvas**'; do
+  if grep -qF -- "$lit" "$PLUGIN_ROOT/skills/autopilot/SKILL.md"; then
+    ok "autopilot 문면이 도착한 코멘트에 캔버스를 쓰지 않는다 — 「${lit}」"
+  else
+    bad "autopilot 문면의 도착한 코멘트" "「${lit}」가 없다"
+  fi
+done
+# Only a comment sent to Claude is read without a permission window, so no text
+# says that leaving a comment is enough, or that it must not be sent.
+for old in '남겨 두기만 하면 됩니다' 'Never tell the person to send comments to Claude'; do
   vp_hits=$(grep -rlF -- "$old" "$PLUGIN_ROOT")
   if [ -z "$vp_hits" ]; then
-    ok "플러그인에 코멘트를 보내라는 문구 「${old}」가 없다"
+    ok "플러그인에 코멘트를 보내지 않아도 된다는 문구 「${old}」가 없다"
   else
-    bad "코멘트를 보내라는 문구" "「${old}」가 남았다: $vp_hits"
+    bad "코멘트를 보내지 않아도 된다는 문구" "「${old}」가 남았다: $vp_hits"
   fi
 done
 if grep -qF -- '그 런이 기대하는 줄(진입 때 읽은 줄 — 디자인 시스템 국면의 `발행-실패` 에 대한 `다시 발행` 이면 실패 기록의 `기대 확인=` 조각, 그 조각이 없거나 `없음` 이면 다른 문서 키의 `사람 승인` 은 모두 다른 줄 — 또는 그 런이 스스로 고쳐 쓴 줄)과 다르고 다른 문서 키의 `사람 승인` 이면 줄을 지우지도 쓰지도 않고 멈춘다' "$VP_SIDECAR"; then

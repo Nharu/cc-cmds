@@ -64,8 +64,9 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/cc-perm-seat.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 
 # Three PATH roots. The full one holds jq and a notifier stub that logs every
-# call, so "no new local banner" is a count of zero rather than an absence of
-# evidence. The no-jq root is the WHOLE PATH (a jq in /usr/bin would otherwise
+# call, so "no local banner for a dialog other than the comment read" is a count
+# of zero rather than an absence of evidence; the comment read's own banner is
+# section 12. The no-jq root is the WHOLE PATH (a jq in /usr/bin would otherwise
 # still be found). The slow root puts a `mktemp` in front that blocks until the
 # test drops the release file (or the work directory is gone): only the
 # detached half of `request` calls it, so a `request` that waited for that half
@@ -698,7 +699,8 @@ hook_run notification "$PATH_FULL"
 check "보조 신호 — 다른 알림 종류는 무시한다" "$(n_events)" "0"
 
 # ---------------------------------------------------------------------------
-# 9. Every path is quiet, with and without jq; no local banner.
+# 9. Every path is quiet, with and without jq; no local banner for the dialogs
+#    above, none of which asks to read every canvas comment.
 # ---------------------------------------------------------------------------
 reset
 for role in request notification settle agent-start agent-stop stop prompt bogus ""; do
@@ -707,7 +709,7 @@ for role in request notification settle agent-start agent-stop stop prompt bogus
 done
 check "jq 없는 PATH — 상태도 사건도 없다" "$(find "$BASE" "$SPOOL" -type f 2>/dev/null | wc -l | tr -d ' ')" "0"
 check "모든 실행이 종료 0, stdout·stderr 비어 있음" "${noisy:-없음}" "없음"
-check "알림 도구가 한 번도 불리지 않았다" "$(grep -c . "$NOTIFY_LOG" 2>/dev/null || true)" "0"
+check "코멘트 읽기가 아닌 허락 창에서는 알림 도구가 한 번도 불리지 않았다" "$(grep -c . "$NOTIFY_LOG" 2>/dev/null || true)" "0"
 
 # ---------------------------------------------------------------------------
 # 10. The nine hooks.json entries.
@@ -813,5 +815,124 @@ post sess-auq-settle PostToolUse AskUserQuestion "$AUQ_IN"
 hook_run settle "$PATH_FULL"
 check "AskUserQuestion — 결과 신호는 처리 표지를 쓰지 않는다" "$(n_handled)" "0"
 check "AskUserQuestion 절 — 모든 실행이 종료 0, stdout·stderr 비어 있음" "${noisy:-없음}" "없음"
+
+# ---------------------------------------------------------------------------
+# 12. The one local banner: the dialog that asks to read every canvas comment.
+# ---------------------------------------------------------------------------
+# It raises banners, so it has a notifier log of its own, like section 11. A
+# raise is waited for by the hook itself; a removal is launched detached, so a
+# count of removals is read after `wait_until` saw the one expected last, and a
+# case that expects none is followed by a removal that must be the first.
+CR_LOG="$WORK/notifier-comment.log"
+CR_ENV="CC_TEST_NOTIFY_LOG=$CR_LOG CC_CMDS_NOTIFY_HOST_OS=Darwin"
+CR_TOOL=mcp__claude-artifacts__read_all_comments
+CR_A='{"url":"https://example.test/a"}'
+CR_B='{"url":"https://example.test/b"}'
+noisy=""
+creset()    { reset; : > "$CR_LOG"; }
+n_raised()  { grep -c -- '^-title ' "$CR_LOG" || true; }
+n_removed() { grep -c -- '^-remove ' "$CR_LOG" || true; }
+n_marks()   { find "$BASE" -name 'banner.*' -type f 2>/dev/null | wc -l | tr -d ' '; }
+removed_once()  { [ "$(n_removed)" -ge 1 ]; }
+removed_twice() { [ "$(n_removed)" -ge 2 ]; }
+
+mkdir -p "$STATE/cc-cmds/session-title-now"
+printf 'cc-session-title-now v1\n화면 검토\n' > "$STATE/cc-cmds/session-title-now/sess-cr-title"
+creset
+perm sess-cr-title "$CR_TOOL" "$CR_A"
+hook_run request "$PATH_FULL" $CR_ENV
+check "코멘트 읽기 — 배너의 제목·본문·그룹·소리" "$(sed 's/ -execute .*$//' "$CR_LOG")" \
+  "-title cc-cmds · 화면 검토 · 코멘트 읽기를 허용하세요 -message 캔버스 코멘트를 모두 읽으려고 허락을 기다립니다 -group cc-cmds-session-sess-cr-title-comment-read -sound default"
+check "코멘트 읽기 — 원격 사건도 그대로 하나" "$(n_events)" "1"
+
+banner_case() { # banner_case <label> <want> <tool> <input> [extra] [env...]
+  local label="$1" want="$2" tool="$3" in="$4" x="${5:-}"
+  if [ "$#" -ge 5 ]; then shift 5; else shift 4; fi
+  creset
+  perm sess-cr "$tool" "$in" "$x"
+  hook_run request "$PATH_FULL" $CR_ENV "$@"
+  check "배너 $want — $label" "$(n_raised)" "$want"
+  check "배너 표시 $want — $label" "$(n_marks)" "$want"
+}
+banner_case "read_all_comments" 1 read_all_comments "$CR_A"
+banner_case "MCP 접두가 붙은 read_all_comments" 1 "$CR_TOOL" "$CR_A"
+banner_case "ArtifactComments 의 read_all_comments" 1 ArtifactComments '{"action":"read_all_comments","url":"u"}'
+banner_case "ArtifactComments 의 read_comments" 0 ArtifactComments '{"action":"read_comments","url":"u"}'
+banner_case "ArtifactComments 의 답글 — 안쪽 값은 보지 않는다" 0 ArtifactComments '{"action":"reply","body":{"text":"read_all_comments"}}'
+banner_case "MCP 접두가 붙은 read_comments" 0 mcp__claude-artifacts__read_comments "$CR_A"
+banner_case "이름이 이어지는 다른 도구" 0 xread_all_comments "$CR_A"
+banner_case "Bash" 0 Bash '{"command":"read_all_comments"}'
+banner_case "서브에이전트" 0 "$CR_TOOL" "$CR_A" '{"agent_id":"sub1"}'
+banner_case "세션 배너를 끈 세션" 0 "$CR_TOOL" "$CR_A" '{}' CC_CMDS_SESSION_NOTIFY=0
+
+cr_close() { # cr_close <role> <event>
+  creset
+  perm sess-cr "$CR_TOOL" "$CR_A"
+  hook_run request "$PATH_FULL" $CR_ENV
+  if [ "$1" = settle ]; then post sess-cr "$2" "$CR_TOOL" "$CR_A"; else plain sess-cr "$2"; fi
+  hook_run "$1" "$PATH_FULL" $CR_ENV
+  wait_until removed_once
+  check "$2 — 배너를 제 그룹으로 내린다" "$(tail -n 1 "$CR_LOG")" "-remove cc-cmds-session-sess-cr-comment-read"
+  check "$2 — 배너 표시가 남지 않는다" "$(n_marks)" "0"
+  check "$2 — 처리 표지는 하나뿐" "$(n_handled)" "1"
+}
+cr_close settle PostToolUse
+cr_close settle PostToolUseFailure
+cr_close settle PermissionDenied
+cr_close stop Stop
+cr_close prompt UserPromptSubmit
+check "settle 이 아닌 닫기의 표지 원인" "$(handled_json | jq -r '.[0].cause')" "return"
+
+# Two dialogs share the banner: the first to close leaves it up.
+creset
+perm sess-cr "$CR_TOOL" "$CR_A"; hook_run request "$PATH_FULL" $CR_ENV
+perm sess-cr "$CR_TOOL" "$CR_B"; hook_run request "$PATH_FULL" $CR_ENV
+post sess-cr PostToolUse "$CR_TOOL" "$CR_A"; hook_run settle "$PATH_FULL" $CR_ENV
+check "창 둘 — 하나가 닫히면 표시 하나가 남는다" "$(n_marks)" "1"
+check "창 둘 — 하나가 닫혀도 배너를 내리지 않는다" "$(n_removed)" "0"
+post sess-cr PostToolUse "$CR_TOOL" "$CR_B"; hook_run settle "$PATH_FULL" $CR_ENV
+wait_until removed_once
+check "창 둘 — 둘째가 닫힐 때 한 번만 내린다" "$(n_removed)" "1"
+
+# A dialog that raised no banner closes without reaching the notifier, even
+# while a comment read's banner is up.
+creset
+perm sess-cr "$CR_TOOL" "$CR_A"; hook_run request "$PATH_FULL" $CR_ENV
+perm sess-cr Bash '{"command":"ls"}'; hook_run request "$PATH_FULL" $CR_ENV
+post sess-cr PostToolUse Bash '{"command":"ls"}'; hook_run settle "$PATH_FULL" $CR_ENV
+check "배너 없는 창이 닫히면 알림 도구를 부르지 않는다" "$(n_removed)" "0"
+check "배너 없는 창이 닫혀도 코멘트 읽기의 표시는 남는다" "$(n_marks)" "1"
+post sess-cr PostToolUse "$CR_TOOL" "$CR_A"; hook_run settle "$PATH_FULL" $CR_ENV
+wait_until removed_once
+check "코멘트 읽기가 닫힐 때 처음으로 내린다" "$(n_removed)" "1"
+
+# The dialog closes while its banner is still going up: this notifier settles
+# the dialog, waits for that removal, and only then records the raise. The
+# raising side looks again and takes the late banner down.
+BIN_RACE="$WORK/bin-race"
+mkdir -p "$BIN_RACE"
+cat > "$BIN_RACE/terminal-notifier" <<'STUB'
+#!/usr/bin/env bash
+if [ "$1" = -title ]; then
+  . "$CC_TEST_WAIT_FIXTURE"
+  bash "$CC_TEST_HOOK" settle < "$CC_TEST_SETTLE_PAYLOAD"
+  wait_until grep -q -- '^-remove ' "$CC_TEST_NOTIFY_LOG"
+fi
+printf '%s\n' "$*" >> "$CC_TEST_NOTIFY_LOG"
+STUB
+chmod +x "$BIN_RACE/terminal-notifier"
+creset
+post sess-cr PostToolUse "$CR_TOOL" "$CR_A"
+cp "$P" "$WORK/settle.json"
+perm sess-cr "$CR_TOOL" "$CR_A"
+hook_run request "$BIN_RACE:$PATH_FULL" $CR_ENV CC_TEST_HOOK="$HOOK" \
+  CC_TEST_SETTLE_PAYLOAD="$WORK/settle.json" CC_TEST_WAIT_FIXTURE="$repo_root/scripts/wait-fixture.sh"
+wait_until removed_twice
+check "엇갈림 — 배너가 뜬 뒤 마지막 호출은 내리기" \
+  "$(cut -d ' ' -f 1 "$CR_LOG" | tr '\n' ' ')" "-remove -title -remove "
+check "엇갈림 — 배너·열림 표시가 남지 않는다" \
+  "$(find "$BASE/sess-cr" -name 'banner.*' -o -name 'open.*' -o -name 'pending.*' | wc -l | tr -d ' ')" "0"
+check "엇갈림 — 처리 표지는 하나뿐" "$(n_handled)" "1"
+check "코멘트 읽기 절 — 모든 실행이 종료 0, stdout·stderr 비어 있음" "${noisy:-없음}" "없음"
 
 finish
