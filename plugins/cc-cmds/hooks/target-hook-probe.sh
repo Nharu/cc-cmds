@@ -50,6 +50,20 @@ thp_key_norm() {
   printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '-'
 }
 
+thp_key_norm_into() {
+  # thp_key_norm_into <var> <key> — `thp_key_norm`'s answer in <var>. A key made
+  # of the characters a stage or shift id uses is done with builtins; the
+  # letters are spelled out because a range such as `a-z` takes in accented
+  # letters under some locales. Any other key goes through `thp_key_norm`.
+  local __tkn_v="$2"
+  case "$__tkn_v" in
+    *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:#-]*)
+      __tkn_v=$(thp_key_norm "$2") ;;
+    *) __tkn_v=${__tkn_v//[:#]/-} ;;
+  esac
+  printf -v "$1" '%s' "$__tkn_v"
+}
+
 thp_caller_key() {
   # thp_caller_key — the stage id when there is one, else the shift id, else
   # nothing. A stage a shift dispatched carries both variables, so the other
@@ -61,12 +75,38 @@ thp_caller_key() {
   fi
 }
 
+thp_caller_key_into() {
+  # thp_caller_key_into <var> — `thp_caller_key`'s answer in <var>.
+  printf -v "$1" '%s' "${CC_PIPELINE_STAGE_ID:-${CC_PIPELINE_SHIFT_ID:-}}"
+}
+
 # ---------------------------------------------------------------------------
 # Roots and settings.
 # ---------------------------------------------------------------------------
 thp_phys() {
   # thp_phys <dir> — the physical path of a directory, empty when it is none.
   ( cd "$1" 2>/dev/null && pwd -P ) || true
+}
+
+thp_phys_into() {
+  # thp_phys_into <var> <dir> — `thp_phys`'s answer in <var>, with no process.
+  #
+  # The current shell enters <dir> and comes back. `cd` takes the spelling the
+  # way `thp_phys` does and `cd -P .` then resolves the links, so a `..` after a
+  # link means the same directory in both. It leaves only when the way back is
+  # known to work — $PWD still names the current directory and can be entered —
+  # and otherwise the answer comes from `thp_phys`.
+  local __tpi_pwd="${PWD:-}" __tpi_old="${OLDPWD:-}" __tpi_v=""
+  if [ -n "$__tpi_pwd" ] && [ "$__tpi_pwd" -ef . ] && cd "$__tpi_pwd" >/dev/null 2>&1; then
+    if cd "$2" >/dev/null 2>&1; then
+      if cd -P . >/dev/null 2>&1; then __tpi_v=$PWD; fi
+      cd "$__tpi_pwd" >/dev/null 2>&1 || :
+    fi
+    OLDPWD=$__tpi_old
+  else
+    __tpi_v=$(thp_phys "$2")
+  fi
+  printf -v "$1" '%s' "$__tpi_v"
 }
 
 thp_common_dir() {
@@ -87,21 +127,42 @@ thp_settings_files() {
   # `.claude/settings.json` and `.claude/settings.local.json`, and — when the
   # root is a linked worktree — the main checkout's `settings.local.json`, which
   # the harness loads there too although a new worktree has no copy of its own.
-  local root top gd cd main f
-  root=$(thp_phys "$1"); [ -n "$root" ] || return 0
-  for f in "$root/.claude/settings.json" "$root/.claude/settings.local.json"; do
-    [ -f "$f" ] && printf '%s\n' "$f"
+  local files
+  thp_settings_files_into files "$1"
+  printf '%s' "$files"
+}
+
+thp_settings_files_into() {
+  # thp_settings_files_into <var> <root> — the list `thp_settings_files` prints,
+  # in <var>, each path followed by a newline.
+  local __tsf_root __tsf_f __tsf_g __tsf_gd __tsf_cd __tsf_top="" __tsf_main __tsf_l=""
+  local __tsf_nl=$'\n'
+  printf -v "$1" '%s' ""
+  thp_phys_into __tsf_root "$2"; [ -n "$__tsf_root" ] || return 0
+  for __tsf_f in "$__tsf_root/.claude/settings.json" "$__tsf_root/.claude/settings.local.json"; do
+    [ -f "$__tsf_f" ] && __tsf_l="$__tsf_l$__tsf_f$__tsf_nl"
   done
-  gd=$( cd "$root" && git rev-parse --git-dir 2>/dev/null ) || return 0
-  case "$gd" in /*) ;; *) gd="$root/$gd" ;; esac
-  gd=$(thp_phys "$gd")
-  cd=$(thp_common_dir "$root")
-  [ -n "$gd" ] && [ -n "$cd" ] && [ "$gd" != "$cd" ] || return 0
-  case "$cd" in */.git) main="${cd%/.git}" ;; *) return 0 ;; esac
-  top=$( cd "$root" && git rev-parse --show-toplevel 2>/dev/null ) || top=""
-  [ -n "$top" ] && [ "$(thp_phys "$top")" = "$main" ] && return 0
-  f="$main/.claude/settings.local.json"
-  [ -f "$f" ] && printf '%s\n' "$f"
+  printf -v "$1" '%s' "$__tsf_l"
+  # One `git` answers all three, a line each and in this order. A repository
+  # with no working tree answers the first two and then fails, so the lines are
+  # judged rather than the status, and a missing third is an empty top level.
+  __tsf_g=$( cd "$__tsf_root" && exec git rev-parse --git-dir --git-common-dir --show-toplevel 2>/dev/null ) || :
+  case "$__tsf_g" in *"$__tsf_nl"*) ;; *) return 0 ;; esac
+  __tsf_gd=${__tsf_g%%"$__tsf_nl"*}; __tsf_g=${__tsf_g#*"$__tsf_nl"}
+  __tsf_cd=${__tsf_g%%"$__tsf_nl"*}
+  case "$__tsf_g" in *"$__tsf_nl"*) __tsf_top=${__tsf_g#*"$__tsf_nl"} ;; esac
+  case "$__tsf_gd" in /*) ;; *) __tsf_gd="$__tsf_root/$__tsf_gd" ;; esac
+  case "$__tsf_cd" in /*) ;; *) __tsf_cd="$__tsf_root/$__tsf_cd" ;; esac
+  thp_phys_into __tsf_gd "$__tsf_gd"
+  thp_phys_into __tsf_cd "$__tsf_cd"
+  [ -n "$__tsf_gd" ] && [ -n "$__tsf_cd" ] && [ "$__tsf_gd" != "$__tsf_cd" ] || return 0
+  case "$__tsf_cd" in */.git) __tsf_main="${__tsf_cd%/.git}" ;; *) return 0 ;; esac
+  if [ -n "$__tsf_top" ]; then
+    thp_phys_into __tsf_top "$__tsf_top"
+    [ "$__tsf_top" = "$__tsf_main" ] && return 0
+  fi
+  __tsf_f="$__tsf_main/.claude/settings.local.json"
+  [ -f "$__tsf_f" ] && printf -v "$1" '%s' "$__tsf_l$__tsf_f$__tsf_nl"
   return 0
 }
 
@@ -113,6 +174,15 @@ THP_JQ_BLOCKS='
     | ($m == "" or $m == "*" or ("Bash" | test("^(?:" + $m + ")$")));
   [ (.hooks.PreToolUse // [])[] | select(type == "object") | select(bashy) ]'
 
+# The jq program that turns those blocks into the lines of
+# `thp_bash_hook_entries`; an entry it cannot read is an error.
+THP_JQ_ENTRIES="$THP_JQ_BLOCKS"'
+      | .[] | (.hooks // error("no hooks")) | if type == "array" then . else error("hooks") end
+      | .[] | if (.type // "command") != "command" then error("type")
+              elif ((.command // "") | type) != "string" or (.command // "") == "" then error("command")
+              else (if .onFailure == "block" then "block" else "-" end)
+                   + "\t" + (.command | gsub("[\r\n]"; " ")) end'
+
 thp_bash_hook_entries() {
   # thp_bash_hook_entries <root> — the hook entries that judge a Bash call of a
   # session started at <root>, one per line as `<failure>\t<command>`:
@@ -121,29 +191,58 @@ thp_bash_hook_entries() {
   # every settings file was read, 2 when one could not be — not JSON, a block
   # that is not a list, or a hook entry with no command string — and the caller
   # then says `판정 불가`, never "no hooks".
-  local root f out rc=0
-  root=$(thp_phys "$1"); [ -n "$root" ] || return 0
-  while IFS= read -r f; do
-    [ -n "$f" ] || continue
-    out=$(jq -r "$THP_JQ_BLOCKS"'
-      | .[] | (.hooks // error("no hooks")) | if type == "array" then . else error("hooks") end
-      | .[] | if (.type // "command") != "command" then error("type")
-              elif ((.command // "") | type) != "string" or (.command // "") == "" then error("command")
-              else (if .onFailure == "block" then "block" else "-" end)
-                   + "\t" + (.command | gsub("[\r\n]"; " ")) end' "$f" 2>/dev/null) || { rc=2; continue; }
-    [ -n "$out" ] && printf '%s\n' "$out"
-  done <<EOF
-$(thp_settings_files "$root")
-EOF
+  local entries rc=0
+  thp_bash_hook_entries_into entries "$1" || rc=$?
+  printf '%s' "$entries"
   return "$rc"
+}
+
+thp_bash_hook_entries_into() {
+  # thp_bash_hook_entries_into <var> <root> — the lines `thp_bash_hook_entries`
+  # prints, in <var>, each followed by a newline, with its status.
+  #
+  # Several settings files are read by one `jq`, each as a value of its own so
+  # that a file cut short is not completed by the next one. When that read
+  # fails, every file is read by itself: the entries of the files that can be
+  # read are then still answered, beside status 2.
+  local __tbe_f __tbe_l="" __tbe_out __tbe_rc=0 __tbe_files __tbe_nl=$'\n'
+  local -a __tbe_a
+  printf -v "$1" '%s' ""
+  thp_settings_files_into __tbe_files "$2"
+  [ -n "$__tbe_files" ] || return 0
+  __tbe_a=()
+  while IFS= read -r __tbe_f; do
+    [ -n "$__tbe_f" ] && __tbe_a[${#__tbe_a[@]}]="$__tbe_f"
+  done <<<"$__tbe_files"
+  if [ "${#__tbe_a[@]}" -eq 2 ]; then
+    if __tbe_out=$(exec jq -rn --slurpfile a "${__tbe_a[0]}" --slurpfile b "${__tbe_a[1]}" \
+        '($a + $b)[] | '"$THP_JQ_ENTRIES" 2>/dev/null); then
+      [ -n "$__tbe_out" ] && printf -v "$1" '%s' "$__tbe_out$__tbe_nl"
+      return 0
+    fi
+  elif [ "${#__tbe_a[@]}" -eq 3 ]; then
+    if __tbe_out=$(exec jq -rn --slurpfile a "${__tbe_a[0]}" --slurpfile b "${__tbe_a[1]}" \
+        --slurpfile c "${__tbe_a[2]}" '($a + $b + $c)[] | '"$THP_JQ_ENTRIES" 2>/dev/null); then
+      [ -n "$__tbe_out" ] && printf -v "$1" '%s' "$__tbe_out$__tbe_nl"
+      return 0
+    fi
+  fi
+  for __tbe_f in "${__tbe_a[@]}"; do
+    __tbe_out=$(exec jq -r "$THP_JQ_ENTRIES" "$__tbe_f" 2>/dev/null) || { __tbe_rc=2; continue; }
+    [ -n "$__tbe_out" ] && __tbe_l="$__tbe_l$__tbe_out$__tbe_nl"
+  done
+  printf -v "$1" '%s' "$__tbe_l"
+  return "$__tbe_rc"
 }
 
 thp_bash_hooks() {
   # thp_bash_hooks <root> — the commands of `thp_bash_hook_entries`, one per
   # line, with its status.
-  local out rc=0
-  out=$(thp_bash_hook_entries "$1") || rc=$?
-  [ -n "$out" ] && printf '%s\n' "$out" | cut -f2-
+  local entries l rc=0 tab=$'\t'
+  thp_bash_hook_entries_into entries "$1" || rc=$?
+  while IFS= read -r l; do
+    [ -n "$l" ] && printf '%s\n' "${l#*"$tab"}"
+  done <<<"$entries"
   return "$rc"
 }
 
@@ -153,19 +252,21 @@ thp_hook_files() {
   # `${CLAUDE_PROJECT_DIR}` read as the root, a relative word read against it;
   # a word that lands on a regular file under the root is one. What the guard
   # sources or imports is not followed.
-  local root="$1" w p
-  root=$(thp_phys "$root"); [ -n "$root" ] || return 0
+  local root="$1" w p d
+  thp_phys_into root "$root"; [ -n "$root" ] || return 0
   set -f
   # shellcheck disable=SC2086
   for w in $2; do
-    w=$(printf '%s' "$w" | tr -d "\"'")
+    w=${w//[\"\']/}
     case "$w" in
       '$CLAUDE_PROJECT_DIR'*) w="$root${w#\$CLAUDE_PROJECT_DIR}" ;;
       '${CLAUDE_PROJECT_DIR}'*) w="$root${w#\$\{CLAUDE_PROJECT_DIR\}}" ;;
     esac
     case "$w" in ''|-*) continue ;; /*) p="$w" ;; *) p="$root/$w" ;; esac
     [ -f "$p" ] && [ ! -L "$p" ] || continue
-    p="$(thp_phys "$(dirname "$p")")/$(basename "$p")"
+    # A regular file's absolute path: a slash stands before its name.
+    d=${p%/*}; thp_phys_into d "${d:-/}"
+    p="$d/${p##*/}"
     case "$p" in "$root"/*) printf '%s\n' "$p" ;; esac
   done
   set +f
@@ -213,7 +314,7 @@ thp_hook_digest() {
   # `thp_hook_files` named that file and nothing reached stderr; bash 3.2 moved
   # it. A function body is not re-read as the substitution's text.
   local root cmds n rc
-  root=$(thp_phys "$1")
+  thp_phys_into root "$1"
   [ -n "$root" ] || { printf -- '- 0\n'; return 0; }
   # `|| rc=$?`, not `; rc=$?`: the gate sources this file under `set -e`.
   rc=0; cmds=$(thp_bash_hooks "$root") || rc=$?
@@ -309,11 +410,11 @@ thp_probe() {
   # hooks merge as the harness merges them, a refusal over a defer, and either
   # over a timeout or a non-blocking failure; an unreadable settings file is
   # `판정 불가` unless some hook that could run already refuses or defers.
-  local root cmds rc pf fl hc out v t r best="통과" btxt="" brank=0 undec=0 tab
-  tab=$(printf '\t')
-  root=$(thp_phys "$1")
+  local root cmds rc pf fl hc out v t r best="통과" btxt="" brank=0 undec=0 tab nl
+  tab=$'\t'; nl=$'\n'
+  thp_phys_into root "$1"
   [ -n "$root" ] || { printf '판정 불가\n발행 루트가 디렉터리가 아니다\n'; return 0; }
-  rc=0; cmds=$(thp_bash_hook_entries "$root") || rc=$?
+  rc=0; thp_bash_hook_entries_into cmds "$root" || rc=$?
   [ "$rc" -eq 0 ] || undec=1
   if [ -z "$cmds" ]; then
     if [ "$undec" -eq 1 ]; then printf '판정 불가\n설정 파일을 읽지 못했다\n'; else printf '통과\n\n'; fi
@@ -324,7 +425,9 @@ thp_probe() {
   while IFS="$tab" read -r fl hc; do
     [ -n "$hc" ] || continue
     out=$(thp_run_hook "$root" "$hc" "$pf" "$fl")
-    v=$(printf '%s\n' "$out" | sed -n '1p'); t=$(printf '%s\n' "$out" | sed -n '2p')
+    # The verdict is the first line, the guard's text the second.
+    v=${out%%"$nl"*}; t=""
+    case "$out" in *"$nl"*) t=${out#*"$nl"}; t=${t%%"$nl"*} ;; esac
     case "$v" in
       거절) r=4 ;;
       종단) r=3 ;;

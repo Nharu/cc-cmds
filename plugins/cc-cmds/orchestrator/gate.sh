@@ -665,6 +665,54 @@ case "$GATE_DIR" in
   *) GATE_DIR=$(cd "$GATE_DIR" && pwd) ;;
 esac
 
+# load-set: begin
+# The pinned copy's load set. `load-set.sh` cut this file and the files it
+# sources into one core file and one file per function when the copy was taken,
+# and compared the two before it kept the set. A gate that runs from a pinned
+# copy loads the core when the set's `id` equals the `load-set` value of that
+# copy's own record — `plugin-pin` for the first generation, the `generation`
+# file beside a later one. No record, no value, another value or no set: the
+# sources below are read whole, as they are everywhere else.
+#
+# Builtins only: this runs on every entry. The value is compared, never run.
+GATE_LOAD_SET_REC="" GATE_LOAD_SET_ID="" GATE_LOAD_SET_WANT=""
+case "$GATE_DIR" in
+  */plugin/cc-cmds/orchestrator) GATE_LOAD_SET_REC=${GATE_DIR%/plugin/cc-cmds/orchestrator}/plugin-pin ;;
+  */plugin.g[0-9]*/cc-cmds/orchestrator) GATE_LOAD_SET_REC=${GATE_DIR%/cc-cmds/orchestrator}/generation ;;
+esac
+if [ -n "$GATE_LOAD_SET_REC" ] && [ -r "$GATE_LOAD_SET_REC" ] \
+   && [ -r "$GATE_DIR/load-set.d/id" ] && [ -r "$GATE_DIR/load-set.d/core" ]; then
+  IFS= read -r GATE_LOAD_SET_ID < "$GATE_DIR/load-set.d/id" || :
+  while IFS= read -r GATE_LOAD_SET_LINE; do
+    case "$GATE_LOAD_SET_LINE" in
+      'load-set'$'\t'*) GATE_LOAD_SET_WANT=${GATE_LOAD_SET_LINE#*$'\t'}; break ;;
+    esac
+  done < "$GATE_LOAD_SET_REC"
+fi
+case "$GATE_LOAD_SET_ID" in ''|*[!0-9a-f]*) GATE_LOAD_SET_ID="" ;; esac
+if [ -n "$GATE_LOAD_SET_ID" ] && [ "$GATE_LOAD_SET_ID" = "$GATE_LOAD_SET_WANT" ]; then
+  # `GATE_LOAD_SET_SRC` is where the cut files would have found themselves, and
+  # `GATE_LOAD_SET_DIR` where the core's stand-ins read a function from.
+  GATE_LOAD_SET_SRC=$GATE_DIR
+  GATE_LOAD_SET_DIR=$GATE_DIR/load-set.d
+  CC_ORCH_SOURCE_ONLY=1
+  export CC_ORCH_SOURCE_ONLY
+  # `ORCH_DIR` names the set for this one line; the core gives it the value the
+  # driver's own first lines do. What the core assigns at top level is what the
+  # sources below assign, so a reader that compares names reads it from them.
+  ORCH_DIR=$GATE_LOAD_SET_DIR
+  # shellcheck source=/dev/null
+  . "$ORCH_DIR/core"
+  # The end of this file, repeated: the seam, the call, the `exit`.
+  if [ "${CC_GATE_SOURCE_ONLY:-0}" = "1" ]; then
+    return 0 2>/dev/null || exit 0
+  fi
+  gate_main "$@"
+  exit
+fi
+unset GATE_LOAD_SET_REC GATE_LOAD_SET_ID GATE_LOAD_SET_WANT GATE_LOAD_SET_LINE GATE_LOAD_SET_SRC GATE_LOAD_SET_DIR
+# load-set: end
+
 # Source the driver for its definitions only. This must happen before `set -e`
 # considerations below: run.sh sets `-euo pipefail` itself and we keep it.
 CC_ORCH_SOURCE_ONLY=1
@@ -12325,6 +12373,34 @@ gate_count_into() {
   printf -v "$1" '%s' "$__gci_n"
 }
 
+gate_tail_lines_into() {
+  # gate_tail_lines_into <out-var> <n> <text> — the last <n> lines of <text>, as
+  # `$(printf '%s\n' "<text>" | tail -<n>)` gives them, with builtins.
+  local __gtl_l __gtl_i=0 __gtl_s=0 __gtl_acc=''
+  local -a __gtl_a=()
+  while IFS= read -r __gtl_l; do
+    __gtl_a[$__gtl_i]="$__gtl_l"
+    __gtl_i=$((__gtl_i + 1))
+  done <<< "$3"
+  [ "$__gtl_i" -le "$2" ] || __gtl_s=$((__gtl_i - $2))
+  while [ "$__gtl_s" -lt "$__gtl_i" ]; do
+    __gtl_acc="$__gtl_acc${__gtl_a[$__gtl_s]}"$'\n'
+    __gtl_s=$((__gtl_s + 1))
+  done
+  while [ "${__gtl_acc%$'\n'}" != "$__gtl_acc" ]; do __gtl_acc="${__gtl_acc%$'\n'}"; done
+  printf -v "$1" '%s' "$__gtl_acc"
+}
+
+gate_last_line_with_into() {
+  # gate_last_line_with_into <out-var> <prefix> <text> — the last line of <text>
+  # that begins with <prefix>, or nothing, with builtins.
+  local __gll_l __gll_v=''
+  while IFS= read -r __gll_l; do
+    case "$__gll_l" in "$2"*) __gll_v="$__gll_l" ;; esac
+  done <<< "$3"
+  printf -v "$1" '%s' "$__gll_v"
+}
+
 gate_ledger_warm() {
   # gate_ledger_warm <series>... — read each named series from the ledger ONCE
   # and hold it for the rest of the calling function.
@@ -12429,13 +12505,13 @@ gate_ledger_warm_raw() {
 # A warmed memo (`gate_ledger_warm`) lives for one function and holds one
 # ledger state because nothing in that function appends. A whole gate call —
 # a snapshot, an act's decision — reads the same series many times from many
-# functions, and appends between them. The call-long zone keeps each series it
-# was asked for, the first time it was asked, and answers the next ask from
-# memory while the ledger is the one it read: the same `LEDGER` path and the
-# same token in `<run dir>/ledger-gen`, which every chained row writer moves
-# after its append (`run_ledger_gen_bump`), in this process or any other. A
-# moved or unreadable token empties the zone, so the next ask reads the file.
-# Reading the token is a builtin `read`, so a hit starts no process.
+# functions, and appends between them. The call-long zone reads every series of
+# the ledger in one pass and answers each ask from memory while the ledger is
+# the one it read: the same `LEDGER` path and the same token in
+# `<run dir>/ledger-gen`, which every chained row writer moves after its append
+# (`run_ledger_gen_bump`), in this process or any other. A moved or unreadable
+# token empties the zone, so the next ask reads the file. Reading the token is a
+# builtin `read`, so a hit starts no process.
 #
 # THE CALLER DECLARES `GATE_ZONE_ON GATE_ZONE_LEDGER GATE_ZONE_GEN GATE_ZONE_N
 # GATE_ZONE_KINDS GATE_ZONE_ROWS` `local` and then calls
@@ -12445,14 +12521,21 @@ gate_ledger_warm_raw() {
 # `gate_rows_eq_into`, `gate_ledger_warm`) ask it only when `GATE_ZONE_ON` is 1.
 # ---------------------------------------------------------------------------
 gate_ledger_zone_open() {
-  # gate_ledger_zone_open — start an empty zone. It stays off when the run
+  # gate_ledger_zone_open — start a zone and fill it. It stays off when the run
   # directory is unset, absent or not writable, because the token that tells a
   # zone the ledger moved lives there and a writer that cannot move it would
   # leave the zone answering an older ledger.
+  #
+  # FILLED HERE AND NOT AT THE FIRST ASK, because most asks come from a command
+  # substitution: a zone such a subshell fills is gone with it, and the next
+  # subshell would read the ledger again.
   GATE_ZONE_ON=0 GATE_ZONE_LEDGER='' GATE_ZONE_GEN='' GATE_ZONE_N=0
   GATE_ZONE_KINDS=() GATE_ZONE_ROWS=()
   [ -n "${LEDGER:-}" ] && [ -n "${RUN_DIR:-}" ] && [ -d "$RUN_DIR" ] && [ -w "$RUN_DIR" ] || return 0
   GATE_ZONE_ON=1
+  local __glzo_v
+  gate_ledger_zone_valid
+  gate_ledger_zone_find_into __glzo_v segment || :
 }
 
 gate_ledger_zone_valid() {
@@ -12475,8 +12558,11 @@ gate_ledger_zone_valid() {
 
 gate_ledger_zone_find_into() {
   # gate_ledger_zone_find_into <out-var> <series> — the rows the zone holds for
-  # <series>; returns 1 when it holds none for it. Call after
-  # `gate_ledger_zone_valid`.
+  # <series>. A zone that was not filled yet is filled first, and in a filled
+  # one a series it does not list has no row, which is the empty answer.
+  # Returns 1 when the ledger cannot be read in one pass, or when the name holds
+  # a character `grep -E` reads as more than itself: the caller then reads that
+  # series by itself. Call after `gate_ledger_zone_valid`.
   local __glzf_m=0
   while [ "$__glzf_m" -lt "$GATE_ZONE_N" ]; do
     if [ "${GATE_ZONE_KINDS[$__glzf_m]}" = "$2" ]; then
@@ -12486,7 +12572,43 @@ gate_ledger_zone_find_into() {
     __glzf_m=$((__glzf_m + 1))
   done
   printf -v "$1" '%s' ''
-  return 1
+  case "$2" in *[].*+?\(\){}\|^\$\\[]*) return 1 ;; esac
+  if [ "${GATE_ZONE_KINDS[0]:-}" = '*' ]; then return 0; fi
+  gate_ledger_zone_fill || return 1
+  gate_ledger_zone_find_into "$1" "$2"
+}
+
+gate_ledger_zone_fill() {
+  # gate_ledger_zone_fill — read every series of the ledger into the zone with
+  # one `awk` (`gate-read.awk`), whatever it held before: its first entry is then
+  # the name `*`, which no series has, and marks the zone as complete. Returns 1
+  # with the zone as it was when the ledger has no token (`gate_ledger_zone_valid`
+  # would empty the zone at the next ask) or holds a row the pass cannot carry.
+  #
+  # The output is cut with `IFS` by one assignment: a read loop, or a cut from
+  # the front of the string, costs more the longer the ledger is.
+  local __glzl_all __glzl_f="$-" __glzl_i=0 IFS=$'\036'
+  local -a __glzl_p
+  [ -n "$GATE_ZONE_GEN" ] && [ -f "$GATE_DIR/gate-read.awk" ] || return 1
+  if [ -r "$LEDGER" ]; then
+    __glzl_all=$(LC_ALL=C awk -f "$GATE_DIR/gate-read.awk" "$LEDGER" 2>/dev/null) || return 1
+  else
+    __glzl_all=''
+  fi
+  set -f
+  __glzl_p=($__glzl_all)
+  case "$__glzl_f" in *f*) ;; *) set +f ;; esac
+  GATE_ZONE_KINDS=('*') GATE_ZONE_ROWS=('') GATE_ZONE_N=1
+  while [ "$__glzl_i" -lt "${#__glzl_p[@]}" ]; do
+    case "${__glzl_p[$__glzl_i]}" in
+      *[].*+?\(\){}\|^\$\\[]*) ;;
+      *) GATE_ZONE_KINDS[$GATE_ZONE_N]="${__glzl_p[$__glzl_i]}"
+         GATE_ZONE_ROWS[$GATE_ZONE_N]="${__glzl_p[$((__glzl_i + 1))]}"
+         GATE_ZONE_N=$((GATE_ZONE_N + 1)) ;;
+    esac
+    __glzl_i=$((__glzl_i + 2))
+  done
+  return 0
 }
 
 gate_ledger_zone_put() {
@@ -12498,9 +12620,9 @@ gate_ledger_zone_put() {
 
 gate_ledger_zone_rows_into() {
   # gate_ledger_zone_rows_into <out-var> <series> — the series' rows as
-  # `gate_rows_into` assigns them: from the zone when it holds them, else by
-  # one `grep` of the ledger whose answer the zone then keeps. Returns 1, with
-  # nothing assigned, when no zone is on.
+  # `gate_rows_into` assigns them: from the zone, else — a ledger or a name the
+  # one pass cannot answer for — by one `grep` of the ledger whose answer the
+  # zone then keeps. Returns 1, with nothing assigned, when no zone is on.
   [ "${GATE_ZONE_ON:-}" = 1 ] || return 1
   gate_ledger_zone_valid
   local __glzr_v
@@ -13672,8 +13794,8 @@ gate_goal_digest_into() {
       *"
 F	인가	종료 지점	"*)
         manifest_memo_one_into __ggd_v "F	인가	종료 지점	"
-        __ggd_h=$(shasum -a 256 <<< "$__ggd_v") ;;
-      *) __ggd_h=$(shasum -a 256 </dev/null) ;;
+        __ggd_h=$(exec shasum -a 256 <<< "$__ggd_v") ;;
+      *) __ggd_h=$(exec shasum -a 256 </dev/null) ;;
     esac
   else
     __ggd_h=$(manifest_field '인가' '종료 지점' | shasum -a 256)
@@ -14477,7 +14599,8 @@ gate_run_scope_kind_of_key() {
   # step id is this key and returns 0, or returns 1. A key that also has a
   # `segment` row is a segment, whatever the plan calls it.
   local key="$1" k s
-  [ -z "$(gate_segment_field "$key" '상태')" ] || return 1
+  gate_segment_field_into s "$key" '상태' || :
+  [ -z "$s" ] || return 1
   for k in design audit split visual visual-publish; do
     if s=$(gate_run_scope_step "$k" 2>/dev/null) && [ "$s" = "$key" ]; then
       printf '%s' "$k"
@@ -14866,19 +14989,18 @@ gate_snapshot_cone_blocks_json() {
   # The tabs become a unit separator before the split: a tab is IFS
   # whitespace, so two of them around an empty field would collapse into one
   # and shift every field after it.
-  local k s c r o first=1 obs us
-  us=$(printf '\037')
+  local k s c r o first=1 obs rows us=$'\037' tab=$'\t'
+  rows=$(cc_cone_blocked "$LEDGER" 2>/dev/null || true)
   while IFS="$us" read -r k s c r o; do
     [ -n "$k" ] || continue
     [ "$first" = "1" ] || printf ',\n'
     first=0
-    if [ -z "$o" ] || [ "$o" = "-" ]; then obs='null'; else obs="\"$(gate_json_escape "$o")\""; fi
+    if [ -z "$o" ] || [ "$o" = "-" ]; then obs='null'; else gate_json_escape_into o "$o"; obs="\"$o\""; fi
+    gate_json_escape_into s "$s"; gate_json_escape_into k "$k"
+    gate_json_escape_into c "$c"; gate_json_escape_into r "$r"
     printf '    {"subject": "%s", "state": "%s", "cause": "%s", "reason": "%s", "observed": %s}' \
-      "$(gate_json_escape "$s")" "$(gate_json_escape "$k")" \
-      "$(gate_json_escape "$c")" "$(gate_json_escape "$r")" "$obs"
-  done <<EOF
-$( { cc_cone_blocked "$LEDGER" 2>/dev/null || true; } | tr '\t' '\037')
-EOF
+      "$s" "$k" "$c" "$r" "$obs"
+  done <<< "${rows//$tab/$us}"
   [ "$first" = "1" ] || printf '\n'
 }
 
@@ -15758,13 +15880,16 @@ gate_replan_due_json() {
   # A row on the visual publish step's key — the approved-screen reflection —
   # names no sibling at all: it moves no slice (clause 4 refuses citing it).
   local LC_CTYPE=C; export LC_CTYPE
-  local row rs st at cite sib state first=1 vp=''
+  local row rows rs st at cite sib state first=1 vp='' j_sib j_cite j_st
   vp=$(gate_run_scope_step visual-publish 2>/dev/null) || vp=''
+  gate_rows_into rows 'stage-result'
   while IFS= read -r row; do
-    [ -n "$row" ] || continue
-    rs=$(gate_row_field "$row" '세그먼트')
-    st=$(gate_row_field "$row" '스테이지')
-    at=$(gate_row_field "$row" '실행 버전')
+    case "$row" in *'| 종류=reconverge |'*) ;; *) continue ;; esac
+    case "$row" in *'| 기록자=게이트 |'*) ;; *) continue ;; esac
+    case "$row" in *'| 재수렴 판정=재설계 필요 |'*) ;; *) continue ;; esac
+    gate_row_field_into rs "$row" '세그먼트' || :
+    gate_row_field_into st "$row" '스테이지' || :
+    gate_row_field_into at "$row" '실행 버전' || :
     [ -n "$st" ] && [ -n "$at" ] || continue
     [ -z "$vp" ] || [ "$rs" != "-" ] || [ "$st" != "$vp" ] || continue
     cite="$st#$at"
@@ -15789,13 +15914,11 @@ gate_replan_due_json() {
       fi
       [ "$first" = "1" ] || printf ',\n'
       first=0
-      printf '    {"segment": "%s", "reconverge": "%s", "state": "%s"}' \
-        "$(gate_json_escape "$sib")" "$(gate_json_escape "$cite")" "$(gate_json_escape "$state")"
+      gate_json_escape_into j_sib "$sib"; gate_json_escape_into j_cite "$cite"
+      gate_json_escape_into j_st "$state"
+      printf '    {"segment": "%s", "reconverge": "%s", "state": "%s"}' "$j_sib" "$j_cite" "$j_st"
     done
-  done <<EOF
-$( { gate_rows 'stage-result' || true; } | { grep -F '| 종류=reconverge |' || true; } \
-     | { grep -F '| 기록자=게이트 |' || true; } | { grep -F '| 재수렴 판정=재설계 필요 |' || true; })
-EOF
+  done <<< "$rows"
   [ "$first" = "1" ] || printf '\n'
 }
 
@@ -15834,7 +15957,7 @@ gate_plan_rows_warm() {
   # `gate_plan_rows_of` reads, once, for the rest of the calling function. The
   # caller declares `GATE_PLAN_ROWS_MEMO_LEDGER` and `GATE_PLAN_ROWS_MEMO`
   # `local` first, as with `gate_ledger_warm`, and the zone writes no row.
-  GATE_PLAN_ROWS_MEMO=$(awk 'index($0, "- `stage-result`") == 1 || index($0, "- `재계획`") == 1' "$LEDGER" 2>/dev/null) \
+  GATE_PLAN_ROWS_MEMO=$(exec awk 'index($0, "- `stage-result`") == 1 || index($0, "- `재계획`") == 1' "$LEDGER" 2>/dev/null) \
     || GATE_PLAN_ROWS_MEMO=''
   GATE_PLAN_ROWS_MEMO_LEDGER="$LEDGER"
 }
@@ -19145,16 +19268,24 @@ gate_snapshot_slicing_json() {
   # router fetches nothing. A sha read here would be stale by the time that fetch
   # ran, and this read verb fetches nothing. Empty when the base branch cannot be
   # resolved.
-  local br="" ids="" id="" al="" wt="" bn="" ad="" adx="" first=1 defects="" dpre="" dmo="" lrow="" bref="" undecl=""
+  local br="" ids="" id="" al="" wt="" bn="" ad="" adx="" first=1 defects="" dpre="" dmo="" lrow="" bref="" undecl="" l=""
   br=$(gate_slicing_branch)
   case "$br" in
-    미통치) undecl=$(gate_undeclared_segments); ids=$(printf '%s\n' "$undecl" | cut -f1) ;;
+    미통치)
+      undecl=$(gate_undeclared_segments)
+      while IFS= read -r l; do ids="$ids${l%%$'\t'*}"$'\n'; done <<< "$undecl" ;;
     *)      ids=$(slice_ids "$DOC" 2>/dev/null || true) ;;
   esac
-  printf '{"분기": "%s", "세그먼트": [' "$(gate_json_escape "$br")"
+  gate_json_escape_into l "$br"
+  printf '{"분기": "%s", "세그먼트": [' "$l"
   for id in $ids; do
     if [ "$br" = "미통치" ]; then
-      al=$(printf '%s\n' "$undecl" | awk -F'\t' -v id="$id" '$1 == id { print $2; exit }')
+      al=""
+      while IFS= read -r l; do
+        [ "${l%%$'\t'*}" = "$id" ] || continue
+        case "$l" in *$'\t'*) al=${l#*$'\t'}; al=${al%%$'\t'*} ;; esac
+        break
+      done <<< "$undecl"
     else
       al=$(gate_slice_alias "$id") || al=""
     fi
@@ -19508,12 +19639,15 @@ gate_review_cycle_due_of() {
   # unreadable: nothing.
   local seg=$1 sst last after rp ver hn
   [ -n "$seg" ] || return 0
-  sst=$(gate_segment_field "$seg" '상태')
+  gate_segment_field_into sst "$seg" '상태' || :
   if [ "$sst" = '머지됨' ] || [ "$sst" = '완료' ] || [ "$sst" = 'park' ]; then return 0; fi
-  last=$( { gate_plan_rows_of "$seg" | grep '^- `stage-result` ' || true; } | tail -1)
+  last=$(gate_plan_rows_of "$seg") || :
+  gate_last_line_with_into last '- `stage-result` ' "$last"
   [ -n "$last" ] || return 0
-  [ "$(gate_row_field "$last" '종류')" = 'review' ] || return 0
-  [ "$(gate_row_field "$last" '종단 부류')" = '정상 완료' ] || return 0
+  gate_row_field_into ver "$last" '종류' || :
+  [ "$ver" = 'review' ] || return 0
+  gate_row_field_into ver "$last" '종단 부류' || :
+  [ "$ver" = '정상 완료' ] || return 0
   after=$(gate_ledger_rows_after "$last" \
             | awk 'index($0, "- `cycle` ") == 1 || index($0, "- `리뷰 기록 거절` ") == 1' \
             | gate_rows_field_eq '세그먼트' "$seg")
@@ -19523,9 +19657,10 @@ gate_review_cycle_due_of() {
   [ -f "$rp" ] && [ -r "$rp" ] || return 0
   hn=$(grep -cE "$GATE_REVIEW_HEAD_LINE_ERE" "$rp" 2>/dev/null) || true
   [ "${hn:-0}" = 1 ] || return 0
-  ver=$(gate_row_field "$last" '실행 버전')
+  gate_row_field_into ver "$last" '실행 버전' || :
+  gate_json_escape_into seg "$seg"; gate_json_escape_into rp "$rp"; gate_json_escape_into ver "$ver"
   printf '    {"세그먼트": "%s", "다음": "사이클 기록", "리포트 경로": "%s", "실행 버전": "%s"},\n' \
-    "$(gate_json_escape "$seg")" "$(gate_json_escape "$rp")" "$(gate_json_escape "$ver")"
+    "$seg" "$rp" "$ver"
 }
 
 gate_review_cycle_refusal_fact() {
@@ -23895,13 +24030,15 @@ gate_snapshot_live_stages_json() {
   # are the contract the router's skill table names; a key emitted here and
   # absent there is a key nobody reads.
   local first=1 seg sid pid sup start
-  while IFS="$(printf '\t')" read -r seg sid pid sup start; do
+  while IFS=$'\t' read -r seg sid pid sup start; do
     [ -n "$seg" ] || continue
     [ "$first" = "1" ] || printf ',\n'
     first=0
+    gate_json_escape_into seg "$seg"; gate_json_escape_into sid "$sid"
+    gate_json_escape_into pid "$pid"; gate_json_escape_into sup "$sup"
+    gate_json_escape_into start "$start"
     printf '    {"세그먼트": "%s", "스테이지": "%s", "pid": "%s", "감독": "%s", "시작": "%s"}' \
-      "$(gate_json_escape "$seg")" "$(gate_json_escape "$sid")" \
-      "$(gate_json_escape "$pid")" "$(gate_json_escape "$sup")" "$(gate_json_escape "$start")"
+      "$seg" "$sid" "$pid" "$sup" "$start"
   done <<EOF
 $( { cc_live_stage_records "$RUN_DIR" || true; } )
 EOF
@@ -23999,8 +24136,15 @@ gate_segment_repo_alias() {
   # read, under the same condition, because a run with no declaration writes
   # no `레포` on its plan row.
   local seg="$1" slug al=''
-  slug=$(gate_rows 'segment' | gate_rows_field_eq 'id' "$seg" | gate_rows_field_values '레포' \
-           | tr -d '`' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | awk 'NF { v = $0 } END { print v }')
+  local rows r v bt='`'
+  slug=''
+  gate_rows_eq_into rows segment id "$seg"
+  while IFS= read -r r; do
+    gate_row_field_into v "${r#*|}" '레포' || continue
+    v=${v//$bt/}
+    v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
+    [ -z "$v" ] || slug=$v
+  done <<< "$rows"
   [ -z "$slug" ] || al=$(alias_for_slug "$slug" 2>/dev/null) || al=''
   [ -n "$al" ] || al=$(gate_slice_alias "$seg" 2>/dev/null) || al=''
   if [ -z "$al" ] && [ "$(gate_slicing_branch)" = '미통치' ]; then
@@ -24058,7 +24202,7 @@ gate_snapshot_waiting_stages_json() {
   # holder lives stays listed with `fresh: false` — it is still not dispatched
   # again, and killing the holder is what lets settlement close the attempt.
   local first=1 key lin grp upto upd holder writer fresh
-  while IFS="$(printf '\t')" read -r key lin grp upto upd holder writer fresh; do
+  while IFS=$'\t' read -r key lin grp upto upd holder writer fresh; do
     [ -n "$key" ] || continue
     [ "$first" = "1" ] || printf ',\n'
     first=0
@@ -25114,10 +25258,6 @@ gate_halt_root() {
   printf '%s' "$(gate_reap_root)/halt-report"
 }
 
-gate_halt_stamp() {
-  printf '%s' "$(gate_reap_root)/halt.stamp"
-}
-
 gate_halt_lockdir() {
   printf '%s' "$(gate_reap_root)/.halt.lock"
 }
@@ -25232,10 +25372,6 @@ gate_halt_backlog() {
   else
     printf '%s' "$(gate_pace_root)/backlog.jsonl"
   fi
-}
-
-gate_metrics_stamp() {
-  printf '%s' "$(gate_reap_root)/metrics.stamp"
 }
 
 gate_metrics_lockdir() {
@@ -26259,7 +26395,7 @@ gate_settings_key_into() {
   __sk_s="$__sk_s$__sk_l"
   # The segment worktrees, sorted so row order cannot move the key.
   __sk_v=$(gate_segment_worktrees_for_settings)
-  [ -z "$__sk_v" ] || __sk_v=$(LC_ALL=C sort -u <<< "$__sk_v")
+  case "$__sk_v" in *$'\n'*) __sk_v=$(export LC_ALL=C; exec sort -u <<< "$__sk_v") ;; esac
   gate_settings_key_lines_into __sk_l segment-worktree "$__sk_v"
   __sk_s="$__sk_s$__sk_l"
   # The three file digests by one `shasum` over the files that exist, each
@@ -26282,7 +26418,7 @@ gate_settings_key_into() {
       __sk_nf=0 ;;
   esac
   if [ "$__sk_nf" -gt 0 ]; then
-    __sk_h=$(shasum -a 256 "${__sk_files[@]}" 2>/dev/null) || true
+    __sk_h=$(exec shasum -a 256 "${__sk_files[@]}" 2>/dev/null) || true
     while IFS= read -r __sk_l; do
       case "${__sk_l#*  }" in
         "$GATE_DIR/gate.sh") __sk_hg="${__sk_l%% *}" ;;
@@ -26303,7 +26439,7 @@ gate_settings_key_into() {
   gate_settings_key_lines_into __sk_l plugin-allow "$__sk_v"
   __sk_s="$__sk_s$__sk_l"
   printf -v __sk_s '%splugin-seed\t%s\nplugin-isolation\t%s\n' "$__sk_s" "$__sk_hs" "$__sk_hi"
-  __sk_h=$(shasum -a 256 <<< "${__sk_s%$'\n'}")
+  __sk_h=$(exec shasum -a 256 <<< "${__sk_s%$'\n'}")
   printf -v "$1" '%s' "${__sk_h%% *}"
 }
 
@@ -27693,7 +27829,9 @@ gate_surface_lines_raw_into() {
   # per-file form.
   local __sl_found __sl_aliases __sl_a __sl_wt __sl_f __sl_sum __sl_acc='' __sl_one=1
   local -a __sl_files=() __sl_have=()
-  __sl_found=$(find "${CC_GATE_SETTINGS_OVERRIDE:-$RUN_DIR/settings}" -type f 2>/dev/null | sort)
+  # One name needs no sort.
+  __sl_found=$(exec find "${CC_GATE_SETTINGS_OVERRIDE:-$RUN_DIR/settings}" -type f 2>/dev/null)
+  case "$__sl_found" in *$'\n'*) __sl_found=$(exec sort <<< "$__sl_found") ;; esac
   while IFS= read -r __sl_f; do
     [ -n "$__sl_f" ] && __sl_files+=("$__sl_f")
   done <<< "$__sl_found"
@@ -27713,7 +27851,7 @@ gate_surface_lines_raw_into() {
     printf -v "$1" '%s' ''
     return 0
   fi
-  if [ "$__sl_one" = 1 ] && __sl_sum=$(shasum -a 256 "${__sl_have[@]}" 2>/dev/null); then
+  if [ "$__sl_one" = 1 ] && __sl_sum=$(exec shasum -a 256 "${__sl_have[@]}" 2>/dev/null); then
     printf -v "$1" '%s\n' "$__sl_sum"
     return 0
   fi
@@ -28437,11 +28575,13 @@ gate_repin_publish() {
     pt=$(pin_current_read "$rd" 'tree')
   fi
   dg=$(pin_digest "$rd/plugin.g$n/cc-cmds")
+  pin_load_set_make "$rd/plugin.g$n/cc-cmds"
   if ! pin__kv_write "$rd/plugin.g$n/generation" 'schema' '1' 'generation' "$n" \
         'plugin-dir' "$rd/plugin.g$n/cc-cmds" 'commit' "$PIN_REL_COMMIT" 'tree' "$PIN_REL_TREE" \
         'digest' "$dg" 'version' "$ver" 'moved-at' "$(now_iso)" \
         'base-branch' "$(pin_read "$rd" 'base-branch')" 'prev-generation' "$prevg" \
         'prev-commit' "${pc:--}" 'prev-tree' "${pt:--}" 'prev-digest' "${pd:--}" 'prev-version' "${pv:--}" \
+        'load-set' "$PIN_LOAD_SET" 'load-set-reason' "$PIN_LOAD_SET_REASON" \
      || ! cp "$rd/plugin.g$n/generation" "$rd/plugin-generation.tmp.$$" \
      || ! rm -f "$rd/repin.failures" \
      || ! mv -f "$rd/plugin-generation.tmp.$$" "$rd/plugin-generation"; then
@@ -30654,7 +30794,7 @@ gate_person_halts() {
   # `답 대기 기록` all read this one list, so they still cannot disagree.
   local key rec step f
   [ -n "${RUN_DIR:-}" ] || return 0
-  while IFS="$(printf '\t')" read -r key rec step; do
+  while IFS=$'\t' read -r key rec step; do
     [ -n "$key" ] || continue
     f="$RUN_DIR/$rec"
     if [ -f "$f" ] && gate_halt_record_is_ci_outside "$f" \
@@ -30684,12 +30824,13 @@ gate_awaiting_halts_json() {
   # record stays listed here, and the key's other dispatches stay refused.
   local first=1 key rec step
   [ -n "${RUN_DIR:-}" ] || return 0
-  while IFS="$(printf '\t')" read -r key rec step; do
+  while IFS=$'\t' read -r key rec step; do
     [ -n "$key" ] || continue
     [ "$first" = "1" ] || printf ',\n'
     first=0
-    printf '    {"키": "%s", "기록": "%s", "스텝": "%s"}' \
-      "$(gate_json_escape "$key")" "$(gate_json_escape "$rec")" "$(gate_json_escape "$step")"
+    gate_json_escape_into key "$key"; gate_json_escape_into rec "$rec"
+    gate_json_escape_into step "$step"
+    printf '    {"키": "%s", "기록": "%s", "스텝": "%s"}' "$key" "$rec" "$step"
   done <<EOF
 $(gate_person_halts)
 EOF
@@ -30880,6 +31021,9 @@ gate_answered_halts_json() {
   # because an early-exiting reader kills the writer with SIGPIPE and, under
   # `pipefail`, the pipeline then fails though the match was found.
   local lines ln row key keys first=1
+  # Most ledgers hold no answer at all, and the series read says so first.
+  gate_rows_into lines '중단 답'
+  [ -n "$lines" ] || return 0
   # A STAGE'S ANSWER TO ITS OWN LADDER RECORD IS NOT CARRIED: the same attempt
   # applied it and froze, and its own `stage-result` row takes it up. It is
   # dropped here, before a key's last row is chosen — dropped after, a key whose
@@ -30979,6 +31123,10 @@ gate_returned_halts_json() {
   # Not in the digest H, nor in the default `--fields` projection.
   local LC_CTYPE=C; export LC_CTYPE
   local r bl brow aln arow rec last first=1 why
+  # No `blocked` row carries the stamp, so there is nothing to list.
+  [ -n "${LEDGER:-}" ] || return 0
+  gate_rows_into r blocked
+  case "$r" in *'| 막힌 답 줄='*) ;; *) return 0 ;; esac
   while IFS= read -r r; do
     [ -n "$r" ] || continue
     bl=${r%%:*}; brow=${r#*:}
@@ -33924,6 +34072,9 @@ gate_halt_answers_by_state() {
   # disagree on what is carried over.
   local LC_CTYPE=C; export LC_CTYPE
   local want="$1" lines ln row key keys st
+  # With no `중단 답` row there is no answer in either state.
+  gate_rows_into lines '중단 답'
+  [ -n "$lines" ] || return 0
   # The completion conditions ask this on every snapshot; a ledger with no
   # `이월` row and no attempt the run's end stopped has nothing carried over, and
   # the walk below is skipped.
@@ -38374,7 +38525,7 @@ gate_base_guard_now_into() {
     root=$(alias_root "$al" 2>/dev/null) || root=''
   fi
   if [ -n "$ref" ] && [ -n "$root" ]; then
-    sha=$(cd "$root" 2>/dev/null && git rev-parse --verify --quiet "$ref^{commit}" 2>/dev/null) || sha=''
+    sha=$(cd "$root" 2>/dev/null && exec git rev-parse --verify --quiet "$ref^{commit}" 2>/dev/null) || sha=''
   fi
   [ -n "$ref" ] || ref=-
   [ -n "$sha" ] || sha=없음
@@ -38410,7 +38561,9 @@ gate_base_guard_read() {
   # tells the two apart with `-e`.
   [ -e "$1" ] || return 0
   [ -f "$1" ] && [ -r "$1" ] || return 1
-  sed -n '1p' "$1" 2>/dev/null || return 1
+  local l=''
+  IFS= read -r l 2>/dev/null < "$1" || [ -n "$l" ] || return 0
+  printf '%s\n' "$l"
 }
 
 gate_base_guard_last_answer() {
@@ -39035,11 +39188,38 @@ gate_segment_target_alias() {
   # the `대상` of its last authorization row, and the run's one target when it
   # has none yet. The `segment` row carries no alias, so this is the nearest
   # row that does. Empty when neither answers.
-  local seg=$1 a
-  a=$(gate_rows '자율 승인' | gate_rows_field_eq '세그먼트' "$seg" | gate_rows_field_values '대상' \
-        | awk 'NF && $0 != "-" { v = $0 } END { print v }')
+  #
+  # READ FROM THE LAST ROW BACK, stopping at the first row of the segment whose
+  # `대상` is neither empty nor `-`. This series is the ledger's longest and
+  # splitting a row into fields with builtins costs milliseconds, so splitting
+  # every row of the segment made a snapshot slower the longer the run was. The
+  # rows are cut into an array by one assignment, and only a row holding the
+  # text `세그먼트=<segment>` with a field's end after it — a blank, `|` or the
+  # end of the row — is split, so the rows of `A2` are not split for `A`.
+  local seg=$1 a='' rows r v n=0 i opts="$-" oldifs="$IFS" tab=$'\t'
+  local -a all
+  gate_rows_into rows '자율 승인'
+  IFS=$'\n'
+  set -f
+  all=($rows)
+  case "$opts" in *f*) ;; *) set +f ;; esac
+  IFS="$oldifs"
+  i=${#all[@]}
+  while [ "$i" -gt 0 ]; do
+    i=$((i - 1))
+    r="${all[$i]}"
+    case "$r" in *"세그먼트=$seg"|*"세그먼트=$seg"["| $tab"]*) ;; *) continue ;; esac
+    gate_rows_eq_memo_into v "$r" '- `자율 승인`' '세그먼트' "$seg"
+    [ -n "$v" ] || continue
+    gate_row_field_into v "${r#*|}" '대상' || continue
+    if [ -n "$v" ] && [ "$v" != "-" ]; then a=$v; break; fi
+  done
   if [ -z "$a" ]; then
-    a=$(target_aliases 2>/dev/null | awk 'NF { n++; v = $0 } END { if (n == 1) print v }')
+    target_aliases_into rows
+    while IFS= read -r r; do
+      case "$r" in *[![:space:]]*) n=$((n + 1)); a=$r ;; esac
+    done <<< "$rows"
+    [ "$n" = 1 ] || a=''
   fi
   printf '%s' "$a"
 }
@@ -43847,7 +44027,7 @@ gate_segment_ids_into() {
       # `sort -u` ends a non-empty answer with a newline, and the substitution
       # cuts only that one: an empty line sorts first, so it can be last only
       # when it is the whole answer.
-      __gsi_v=$(sort -u <<< "${__gsi_ids%$'\n'}")
+      __gsi_v=$(exec sort -u <<< "${__gsi_ids%$'\n'}")
       __gsi_v="$__gsi_v"$'\n'
     else
       __gsi_v=''
@@ -43960,9 +44140,9 @@ gate_common_git_of_dir_into() {
     *$'\n'"$__gcg_k"$'\t'*)
       __gcg_r=${GATE_COMMON_GIT_MEMO#*$'\n'"$__gcg_k"$'\t'}; __gcg_r=${__gcg_r%%$'\n'*} ;;
     *)
-      __gcg_r=$( { cd "$2" 2>/dev/null \
-                   && env -u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE -u GIT_CEILING_DIRECTORIES \
-                        git rev-parse --path-format=absolute --git-common-dir 2>/dev/null; } || true)
+      __gcg_r=$(cd "$2" 2>/dev/null || exit 0
+                unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_CEILING_DIRECTORIES
+                exec git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || :
       case "$__gcg_k$__gcg_r" in
         *$'\n'*|*$'\t'*) ;;
         *) GATE_COMMON_GIT_MEMO="$GATE_COMMON_GIT_MEMO"$'\n'"$__gcg_k"$'\t'"$__gcg_r"$'\n' ;;
@@ -44293,8 +44473,12 @@ gate_chain_deps_of() {
   # row, without duplicates. The cone's declared axis reads this union: a
   # merge-order predecessor that parks holds this segment's merge forever, so
   # it is an edge of the same kind an implementation predecessor is.
-  local t out=" "
-  for t in $(gate_deps_of "$1") $(gate_dep_tokens "$(gate_segment_field "$1" '머지 순서')"); do
+  local t out=" " v pre ord
+  gate_segment_field_into v "$1" '선행' || :
+  gate_dep_tokens_into pre "$v"
+  gate_segment_field_into v "$1" '머지 순서' || :
+  gate_dep_tokens_into ord "$v"
+  for t in $pre $ord; do
     case "$out" in *" $t "*) continue ;; esac
     out="$out$t "
   done
@@ -44341,8 +44525,15 @@ gate_segment_imported() {
   # for <segment> carries `출처`: the slice was brought in from an earlier run
   # and stays brought in whatever row came after — a park a person answered
   # on it included — so this run neither plans it again nor applies it again.
-  gate_rows 'segment' | gate_rows_field_eq 'id' "$1" \
-    | awk -F' [|] ' '{ for (i = 2; i <= NF; i++) if (index($i, "출처=") == 1 && $i != "출처=") f = 1 } END { exit f ? 0 : 1 }'
+  local rows r
+  gate_rows_eq_into rows segment id "$1"
+  while IFS= read -r r; do
+    while :; do
+      case "$r" in *' | 출처='*) r=${r#*' | 출처='} ;; *) break ;; esac
+      case "$r" in ''|' | '*) ;; *) return 0 ;; esac
+    done
+  done <<< "$rows"
+  return 1
 }
 
 GATE_WALK_PRCUT=""
@@ -44389,22 +44580,28 @@ gate_landing_walk() {
   #
   # Called without a subshell (`gate_landing_walk pred <<ROWS`) so the two
   # globals reach the caller.
-  local pred="$1" rows last r i n
+  local pred="$1" r i=0 st
+  local -a rows=()
   GATE_WALK_ROW=""; GATE_WALK_VIA_PARK=""
-  rows=$(sed '/^$/d')
-  [ -n "$rows" ] || return 1
-  last=$(printf '%s\n' "$rows" | tail -1)
-  if "$pred" "$last"; then
-    GATE_WALK_ROW=$last
+  while IFS= read -r r || [ -n "$r" ]; do
+    [ -n "$r" ] || continue
+    rows[$i]=$r
+    i=$((i + 1))
+  done
+  [ "$i" -gt 0 ] || return 1
+  i=$((i - 1))
+  r=${rows[$i]}
+  if "$pred" "$r"; then
+    GATE_WALK_ROW=$r
     return 0
   fi
-  case "$(gate_row_field "$last" '상태')" in park|'적용 준비') ;; *) return 1 ;; esac
-  n=$(printf '%s\n' "$rows" | wc -l | tr -d ' ')
-  i=$n
-  while [ "$i" -gt 1 ]; do
+  gate_row_field_into st "$r" '상태' || :
+  case "$st" in park|'적용 준비') ;; *) return 1 ;; esac
+  while [ "$i" -gt 0 ]; do
     i=$((i - 1))
-    r=$(printf '%s\n' "$rows" | sed -n "${i}p")
-    case "$(gate_row_field "$r" '상태')" in park|'적용 준비') continue ;; esac
+    r=${rows[$i]}
+    gate_row_field_into st "$r" '상태' || :
+    case "$st" in park|'적용 준비') continue ;; esac
     "$pred" "$r" || return 1
     GATE_WALK_ROW=$r
     GATE_WALK_VIA_PARK=1
@@ -46976,20 +47173,19 @@ gate_argv_visual_helper_write() {
   # run a helper the same way and name it only as a word further in, so this
   # reads every word instead. Quote-blind on purpose: a false hit refuses an
   # act that names a helper's writing subcommand, never opens one.
-  (
-    set -f
-    local w t prev=''
-    for w in "$@"; do
-      w=$(printf '%s' "$w" | tr "\"'\`;&|()<>" '            ')
-      for t in $w; do
-        case "${prev##*/}:$t" in
-          visual-config.sh:account|visual-config.sh:append|visual-config.sh:seed|visual-config.sh:record|visual-config.sh:assign|visual-config.sh:move|visual-config.sh:moved|visual-config.sh:canvas|visual-check.sh:pin|visual-check.sh:approval-migrate) exit 0 ;;
-        esac
-        prev=$t
-      done
+  local w t prev='' flags="$-" rc=1 punct='["'\''`;&|()<>]'
+  set -f
+  for w in "$@"; do
+    w=${w//$punct/ }
+    for t in $w; do
+      case "${prev##*/}:$t" in
+        visual-config.sh:account|visual-config.sh:append|visual-config.sh:seed|visual-config.sh:record|visual-config.sh:assign|visual-config.sh:move|visual-config.sh:moved|visual-config.sh:canvas|visual-check.sh:pin|visual-check.sh:approval-migrate) rc=0; break 2 ;;
+      esac
+      prev=$t
     done
-    exit 1
-  )
+  done
+  case "$flags" in *f*) ;; *) set +f ;; esac
+  return "$rc"
 }
 
 gate_argv_mark_urgent() {
@@ -47004,18 +47200,17 @@ gate_argv_mark_urgent() {
   # the other launchers, and inside a `-c` string. Reading every word covers the
   # launchers the unwrap helpers peel and the ones they do not. Quote-blind on
   # purpose: a false hit refuses an act, never opens one.
-  (
-    set -f
-    local w t seen=1 punct='["'\''`;&|()<>]'
-    for w in "$@"; do
-      w=${w//$punct/ }
-      for t in $w; do
-        if [ "$seen" = "0" ] && [ "$t" = "mark-urgent" ]; then exit 0; fi
-        [ "${t##*/}" != "rekick.sh" ] || seen=0
-      done
+  local w t seen=1 flags="$-" rc=1 punct='["'\''`;&|()<>]'
+  set -f
+  for w in "$@"; do
+    w=${w//$punct/ }
+    for t in $w; do
+      if [ "$seen" = "0" ] && [ "$t" = "mark-urgent" ]; then rc=0; break 2; fi
+      [ "${t##*/}" != "rekick.sh" ] || seen=0
     done
-    exit 1
-  )
+  done
+  case "$flags" in *f*) ;; *) set +f ;; esac
+  return "$rc"
 }
 
 gate_mark_urgent_refuse() {
@@ -58681,10 +58876,10 @@ gate_segment_apply_state() {
   # its handover is the one that names the merge commit of its last `머지됨`:
   # the first merge's handover row does not hand over the second merge.
   local ho st mc
-  ho=$( { grep -nE '^- `적용 인계`' "$LEDGER" 2>/dev/null || true; } | gate_rows_field_eq '세그먼트' "$2")
+  gate_rows_eq_into ho '적용 인계' '세그먼트' "$2"
   if [ -n "$ho" ] && gate_segment_merge_first "$2"; then
     gate_segment_field_into mc "$2" '머지 커밋' || mc=''
-    ho=$(printf '%s\n' "$ho" | gate_rows_field_eq '머지 커밋' "$mc")
+    gate_rows_eq_memo_into ho "$ho" '- `적용 인계`' '머지 커밋' "$mc"
   fi
   gate_segment_field_into st "$2" '상태' || st=''
   if [ "$st" != "머지됨" ]; then
@@ -62592,6 +62787,12 @@ gate_repair_event_row() {
   # gate_repair_event_row — the manifest's `수리 사건` row, `<slug>\t<베이스>\t<사건 id>\t<서명 sha256>`,
   # or nothing. The row is positional: `- \`수리 사건\` | <slug> | <베이스> | <사건 id> | <서명 sha256>`.
   [ -n "${MANIFEST:-}" ] && [ -f "$MANIFEST" ] || return 0
+  if manifest_memo_on; then
+    local v
+    gate_repair_event_row_into v
+    [ -z "$v" ] || printf '%s\n' "$v"
+    return 0
+  fi
   grep -E '^- `수리 사건` ' "$MANIFEST" 2>/dev/null | awk -F'|' '
     function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
     NF == 5 { print trim($2) "\t" trim($3) "\t" trim($4) "\t" trim($5); exit }' || true
@@ -65265,7 +65466,7 @@ gate_clause_exec_prepare_check() {
   # by `command -v` in the tree, in the environment the command gets (else
   # `명령 없음`). Sets GATE_CLAUSE_EXEC_PREP on a failure.
   local al="$1" t="${GATE_ACT_CWD:-.}" h e p c ok list
-  h=$(cd "$t" 2>/dev/null && git rev-parse HEAD 2>/dev/null) || h=''
+  h=$(cd "$t" 2>/dev/null && exec git rev-parse HEAD 2>/dev/null) || h=''
   if [ -z "$h" ] || [ "$h" != "${GATE_CLAUSE_EXEC_FIXED:-}" ]; then
     GATE_CLAUSE_EXEC_PREP='트리 변경'; return 0
   fi
@@ -65684,7 +65885,10 @@ gate_clause_exec_row() {
   local out="$1" rc="$2" over="$3" after="$4" gist="$5" ctext="$6"; shift 6
   local id="$GATE_CLAUSE_EXEC_ID" k="${GATE_CLAUSE_EXEC_ROUND:-1}" osha='-' head free cmd pfile prev arc=0
   local prep="${GATE_CLAUSE_EXEC_PREP:--}" copied="${GATE_CLAUSE_EXEC_COPIED:--}"
-  [ "$out" = "-" ] || osha=$(shasum -a 256 "$out" 2>/dev/null | cut -d' ' -f1)
+  if [ "$out" != "-" ]; then
+    osha=$(exec shasum -a 256 "$out" 2>/dev/null) || :
+    osha=${osha%% *}
+  fi
   head="${GATE_CLAUSE_EXEC_FIXED:-}"
   local -a fx=("절=$id" "회차=$k" "명령=" "명령 sha256=${GATE_CLAUSE_EXEC_SHA:--}"
     "축2=${GATE_SURFACE:--}" "결속=${GATE_CLAUSE_EXEC_BIND:--}" "사전 인가 행=${GATE_CLAUSE_EXEC_ROWN:--}"
@@ -67429,6 +67633,8 @@ gate_guard_refusals_json() {
   # `대상`, `세그먼트`, `형태`, `근거`, `행위 다이제스트`, `명령`, `거절 문면`
   # and `조건` (`같음` while the recorded condition still holds, else `바뀜`).
   local out
+  gate_rows_into out '대상 거절'
+  [ -n "$out" ] || return 0
   out=$( { gate_rows '대상 거절' || true; } | awk '{ r[NR] = $0 } END { for (i = NR; i >= 1; i--) print r[i] }' \
          | { gseen=""; gn=0
            # `continue` past the cap rather than `break`: a reader that stops
@@ -78001,6 +78207,17 @@ gate_dashboard_ensure() {
   return 0
 }
 
+gate_cycle_stamp_into() {
+  # gate_cycle_stamp_into <out-var> <stamp-file> — the epoch a cadence stamp
+  # holds: its first line when that line is digits alone, else nothing, an
+  # absent or unreadable file included. Builtins only, because every gate call
+  # reads two of these.
+  local __gcs_l=''
+  { IFS= read -r __gcs_l < "$2"; } 2>/dev/null || :
+  case "$__gcs_l" in *[!0-9]*) __gcs_l='' ;; esac
+  printf -v "$1" '%s' "$__gcs_l"
+}
+
 gate_metrics_cycle() {
   # Called from the prelude on every verb but `plan`. Always returns 0: a
   # metrics round is never a reason for the verb the caller asked for to fail.
@@ -78024,12 +78241,12 @@ gate_metrics_cycle() {
   local root stampf stamp now ledger_dir nonce tmp pid
   cc_caller_is_stage && return 0
   [ -n "${LEDGER:-}" ] || return 0
-  ledger_dir=$(dirname "$LEDGER")
+  gate_dirname_into ledger_dir "$LEDGER"
   [ -d "$ledger_dir" ] || return 0
   root=$(gate_reap_root)
-  stampf=$(gate_metrics_stamp)
+  stampf="$root/metrics.stamp"
   now=$(date -u +%s)
-  stamp=$(sed -n '1s/^\([0-9][0-9]*\)$/\1/p' "$stampf" 2>/dev/null || true)
+  gate_cycle_stamp_into stamp "$stampf"
   if [ -n "$stamp" ] && [ $((now - stamp)) -lt "$GATE_METRICS_INTERVAL" ]; then
     return 0
   fi
@@ -78037,7 +78254,7 @@ gate_metrics_cycle() {
   gate_metrics_lock "$root" || return 0
   # Read again inside the lock: two gates that both saw an expired stamp would
   # otherwise run the round one after the other, and file twice.
-  stamp=$(sed -n '1s/^\([0-9][0-9]*\)$/\1/p' "$stampf" 2>/dev/null || true)
+  gate_cycle_stamp_into stamp "$stampf"
   if [ -n "$stamp" ] && [ $((now - stamp)) -lt "$GATE_METRICS_INTERVAL" ]; then
     gate_metrics_unlock "$root"
     return 0
@@ -78491,21 +78708,22 @@ gate_halt_unlock() {
 gate_halt_cycle() {
   # Called from the prelude beside the metrics cycle; the same fixed order and
   # the same nonce binding (see `gate_metrics_cycle`). Always returns 0.
-  local root stampf stamp now nonce tmp pid lock
+  local root stampf stamp now ledger_dir nonce tmp pid lock
   cc_caller_is_stage && return 0
   [ -n "${LEDGER:-}" ] || return 0
-  [ -d "$(dirname "$LEDGER")" ] || return 0
+  gate_dirname_into ledger_dir "$LEDGER"
+  [ -d "$ledger_dir" ] || return 0
   root=$(gate_reap_root)
-  stampf=$(gate_halt_stamp)
-  lock=$(gate_halt_lockdir)
+  stampf="$root/halt.stamp"
   now=$(date -u +%s)
-  stamp=$(sed -n '1s/^\([0-9][0-9]*\)$/\1/p' "$stampf" 2>/dev/null || true)
+  gate_cycle_stamp_into stamp "$stampf"
   if [ -n "$stamp" ] && [ $((now - stamp)) -lt "$GATE_HALT_INTERVAL" ]; then
     return 0
   fi
+  lock=$(gate_halt_lockdir)
   mkdir -p "$root" 2>/dev/null || return 0
   gate_halt_lock || return 0
-  stamp=$(sed -n '1s/^\([0-9][0-9]*\)$/\1/p' "$stampf" 2>/dev/null || true)
+  gate_cycle_stamp_into stamp "$stampf"
   if [ -n "$stamp" ] && [ $((now - stamp)) -lt "$GATE_HALT_INTERVAL" ]; then
     gate_halt_unlock
     return 0
@@ -80815,8 +81033,10 @@ gate_session_lineage() {
   # leaves the earlier transcript behind, so an approval issued before the break
   # is answered in one file and looked for in another. The lineage is recorded
   # on every entry by the function above and searched as a set here.
-  local f="$RUN_DIR/session-lineage"
-  cat "$f" 2>/dev/null || true
+  local f="$RUN_DIR/session-lineage" l
+  [ -f "$f" ] && [ -r "$f" ] || return 0
+  while IFS= read -r l; do printf '%s\n' "$l"; done < "$f"
+  printf '%s' "$l"
 }
 
 gate_transcript_files() {
@@ -80841,14 +81061,17 @@ gate_transcript_files() {
     [ -n "$sid" ] || continue
     found=""
     if [ -n "$dir" ]; then
-      found=$(find "$dir" -maxdepth 2 -name "$sid.jsonl" 2>/dev/null || true)
+      found=$(exec find "$dir" -maxdepth 2 -name "$sid.jsonl" 2>/dev/null) || :
     fi
     if [ -n "$found" ]; then
       printf '%s\n' "$found"
       continue
     fi
     [[ $sid =~ ^[A-Za-z0-9-]+$ ]] || continue
-    p=$(head -n 1 "$RUN_DIR/session-transcript/$sid" 2>/dev/null || true)
+    p=''
+    if [ -f "$RUN_DIR/session-transcript/$sid" ] && [ -r "$RUN_DIR/session-transcript/$sid" ]; then
+      IFS= read -r p < "$RUN_DIR/session-transcript/$sid" || :
+    fi
     if [ -n "$p" ] && cc_session_transcript_ok "$sid" "$p"; then
       printf '%s\n' "$p"
     fi
@@ -82892,10 +83115,12 @@ gate_router_context() {
   fi
   f=$(gate_transcript_of_session "${CLAUDE_CODE_SESSION_ID:-}") || f=""
   if [ -z "$f" ]; then
-    f=$( { gate_transcript_files 2>/dev/null || true; } | tail -1)
+    f=$(gate_transcript_files 2>/dev/null || true)
+    f=${f##*$'\n'}
   fi
   [ -n "$f" ] && [ -f "$f" ] || { gate_transcript_miss_note; printf '0'; return 0; }
-  v=$(tail -c 262144 "$f" 2>/dev/null | gate_usage_scan | awk '{print $2}')
+  v=$(tail -c 262144 "$f" 2>/dev/null | gate_usage_scan) || :
+  v=${v##* }
   case "${v:-}" in ''|*[!0-9]*) v=0 ;; esac
   printf '%s' "$v"
 }
@@ -82966,7 +83191,8 @@ gate_shift_context_of() {
   [ "$n" -ge 1 ] || return 0
   f=$(gate_shift_transcript_of "$n") || f=""
   [ -n "$f" ] && [ -f "$f" ] || return 0
-  v=$(tail -c 262144 "$f" 2>/dev/null | gate_usage_scan | awk '{print $2}')
+  v=$(tail -c 262144 "$f" 2>/dev/null | gate_usage_scan) || :
+  v=${v##* }
   case "${v:-}" in ''|*[!0-9]*) return 0 ;; esac
   printf '%s' "$v"
 }
@@ -83002,10 +83228,12 @@ gate_shift_floor() {
   local f v
   f=$(gate_transcript_of_session "${CLAUDE_CODE_SESSION_ID:-}") || f=""
   if [ -z "$f" ]; then
-    f=$( { gate_transcript_files 2>/dev/null || true; } | tail -1)
+    f=$(gate_transcript_files 2>/dev/null || true)
+    f=${f##*$'\n'}
   fi
   [ -n "$f" ] && [ -f "$f" ] || { printf '0'; return 0; }
-  v=$(head -c 1048576 "$f" 2>/dev/null | gate_usage_scan | awk '{print $1}')
+  v=$(head -c 1048576 "$f" 2>/dev/null | gate_usage_scan) || :
+  v=${v%% *}
   case "${v:-}" in ''|*[!0-9]*) v=0 ;; esac
   printf '%s' "$v"
 }
@@ -83204,41 +83432,45 @@ gate_snapshot_blocked_json() {
   # a design step — and the scope and anchor are those of the row the fold kept,
   # read from the fold itself. Narrowing here is deliberate — a fourth private
   # copy of the fold is precisely the defect.
-  local out reason scope anchor
-  out=$( { cc_unresolved_blocked_where "${LEDGER:-}" || true; } \
-         | tail -40 | while IFS="$(printf '\t')" read -r reason scope anchor; do
-           [ -n "$reason" ] || continue
-           printf '    {"스코프": "%s", "사유": "%s", "앵커": "%s"},\n' \
-             "$(gate_json_escape "$scope")" \
-             "$(gate_json_escape "$reason")" \
-             "$(gate_json_escape "$anchor")"
-         done )
+  local out='' piece rows reason scope anchor
+  rows=$(cc_unresolved_blocked_where "${LEDGER:-}" || true)
+  gate_tail_lines_into rows 40 "$rows"
+  while IFS=$'\t' read -r reason scope anchor; do
+    [ -n "$reason" ] || continue
+    gate_json_escape_into scope "$scope"
+    gate_json_escape_into reason "$reason"
+    gate_json_escape_into anchor "$anchor"
+    printf -v piece '    {"스코프": "%s", "사유": "%s", "앵커": "%s"},\n' "$scope" "$reason" "$anchor"
+    out="$out$piece"
+  done <<< "$rows"
   [ -n "$out" ] || return 0
-  printf '%s\n' "${out%,}"
+  printf '%s\n' "${out%$',\n'}"
 }
 
 gate_snapshot_cycles_json() {
-  local out row
-  out=$( { gate_rows 'cycle' || true; } | tail -20 | while IFS= read -r row; do
+  local out row rows
+  gate_rows_into rows cycle
+  gate_tail_lines_into rows 20 "$rows"
+  [ -n "$rows" ] || return 0
+  out=$( while IFS= read -r row; do
            [ -n "$row" ] || continue
            # `모드`, `리뷰 HEAD` and `리포트 경로` are what the router needs to
            # pick a delta basis without opening the ledger; an absent `모드`
            # is emitted as the empty string and the reader takes it as 전체.
            # `기각` is "1" when a person dismissed that cycle's findings.
            cdis=''
-           cs=$(gate_row_field "$row" '세그먼트'); cc=$(gate_row_field "$row" '사이클')
-           ch=$(gate_row_field "$row" '리뷰 HEAD')
-           gate_cycle_dismissed "$cs" "$cc" "$ch" && cdis=1
+           gate_row_field_into cs "$row" '세그먼트' || :; gate_row_field_into cc "$row" '사이클' || :
+           gate_row_field_into ch "$row" '리뷰 HEAD' || :
+           gate_cycle_dismissed "$cs" "$cc" "$ch" </dev/null && cdis=1
+           gate_row_field_into c0 "$row" 'P0' || :; gate_row_field_into c1 "$row" 'P1' || :
+           gate_row_field_into cm "$row" '모드' || :; gate_row_field_into cr "$row" '리포트 경로' || :
+           gate_json_escape_into cs "$cs"; gate_json_escape_into cc "$cc"
+           gate_json_escape_into c0 "$c0"; gate_json_escape_into c1 "$c1"
+           gate_json_escape_into cm "$cm"; gate_json_escape_into ch "$ch"
+           gate_json_escape_into cr "$cr"
            printf '    {"세그먼트": "%s", "사이클": "%s", "P0": "%s", "P1": "%s", "모드": "%s", "리뷰 HEAD": "%s", "리포트 경로": "%s", "기각": "%s"},\n' \
-             "$(gate_json_escape "$cs")" \
-             "$(gate_json_escape "$cc")" \
-             "$(gate_json_escape "$(gate_row_field "$row" 'P0')")" \
-             "$(gate_json_escape "$(gate_row_field "$row" 'P1')")" \
-             "$(gate_json_escape "$(gate_row_field "$row" '모드')")" \
-             "$(gate_json_escape "$ch")" \
-             "$(gate_json_escape "$(gate_row_field "$row" '리포트 경로')")" \
-             "$cdis"
-         done )
+             "$cs" "$cc" "$c0" "$c1" "$cm" "$ch" "$cr" "$cdis"
+         done <<< "$rows" )
   [ -n "$out" ] || return 0
   printf '%s\n' "${out%,}"
 }
@@ -83373,24 +83605,27 @@ gate_snapshot_review_next_json() {
   # A merge-first segment past its merge (`gate_segment_post_merge`) has an
   # element whether or not it has a cycle row, `머지됨` included: its review is
   # what is left, and `다음` reads `사후리뷰` until that review's row lands.
-  local out s row nx brow bcy pm
+  local out s st row nx brow bcy pm j_s j_nx j_cy j_hd j_rp
   gate_segment_ids_into GATE_SEGIDS_LIST
   out=$(while IFS= read -r s; do
           [ -n "$s" ] || continue
           pm=''
           gate_segment_post_merge "$s" && pm=1
-          if [ -z "$pm" ] && [ "$(gate_segment_field "$s" '상태')" = "머지됨" ]; then continue; fi
+          gate_segment_field_into st "$s" '상태' || :
+          if [ -z "$pm" ] && [ "$st" = "머지됨" ]; then continue; fi
           # A segment adopted as a merged pull request ends at `완료`, which is
           # its landing: nothing is left to route.
-          if [ "$(gate_segment_field "$s" '상태')" = "완료" ] && gate_segment_merge_adopted "$s"; then continue; fi
+          if [ "$st" = "완료" ] && gate_segment_merge_adopted "$s"; then continue; fi
           row=$(gate_segment_last_cycle_row "$s")
           if [ -z "$row" ] && [ -z "$pm" ]; then continue; fi
           nx=$(gate_segment_review_next "$s")
+          gate_json_escape_into j_s "$s"; gate_json_escape_into j_nx "$nx"
+          gate_row_field_into j_cy "$row" '사이클' || :; gate_json_escape_into j_cy "$j_cy"
+          gate_row_field_into j_hd "$row" '리뷰 HEAD' || :; gate_json_escape_into j_hd "$j_hd"
+          gate_row_field_into j_rp "$row" '리포트 경로' || :
+          j_rp=$(gate_report_abs "$j_rp") || :; gate_json_escape_into j_rp "$j_rp"
           printf '    {"세그먼트": "%s", "다음": "%s", "사이클": "%s", "리뷰 HEAD": "%s", "리포트 경로": "%s"' \
-            "$(gate_json_escape "$s")" "$(gate_json_escape "$nx")" \
-            "$(gate_json_escape "$(gate_row_field "$row" '사이클')")" \
-            "$(gate_json_escape "$(gate_row_field "$row" '리뷰 HEAD')")" \
-            "$(gate_json_escape "$(gate_report_abs "$(gate_row_field "$row" '리포트 경로')")")"
+            "$j_s" "$j_nx" "$j_cy" "$j_hd" "$j_rp"
           # An if, not a case: this runs inside `$( … )`, and bash 3.2 closes the
           # substitution at a case pattern's `)`.
           if [ "$nx" = '베이스 해소' ] || [ "$nx" = '해소 리뷰' ] || [ "$nx" = '베이스 해소 한도' ]; then
@@ -83515,10 +83750,12 @@ gate_implement_next_raw() {
   # implementation that left nothing; the deferred review is `review_next[]`'s.
   local seg=$1 rows last res ahead st cnt_all cnt_emit dg cnt nx al ml il
   rows=$(gate_plan_rows_of "$seg")
-  last=$( { printf '%s\n' "$rows" | grep '^- `stage-result` ' || true; } | tail -1)
+  gate_last_line_with_into last '- `stage-result` ' "$rows"
   [ -n "$last" ] || return 1
-  [ "$(gate_row_field "$last" '종류')" = 'implement' ] || return 1
-  [ "$(gate_row_field "$last" '종단 부류')" = '정상 완료' ] || return 1
+  gate_row_field_into st "$last" '종류' || :
+  [ "$st" = 'implement' ] || return 1
+  gate_row_field_into st "$last" '종단 부류' || :
+  [ "$st" = '정상 완료' ] || return 1
   if gate_segment_merge_first "$seg"; then
     ml=$(gate_segment_merged_line "$seg")
     il=$( { grep -n '^- `stage-result` ' "$LEDGER" 2>/dev/null || true; } \
@@ -83529,7 +83766,7 @@ gate_implement_next_raw() {
   # Korean names. It consumes its whole input (no `exit`): an early-exiting
   # reader kills the writer with SIGPIPE, and under `pipefail` the pipeline
   # then fails though the answer was found.
-  res=$(printf '%s\n' "$rows" | LC_ALL=C awk '
+  res=$(export LC_ALL=C; exec awk '
   function fld(line, key,   n, i, a) {
     n = split(line, a, " [|] ")
     for (i = 1; i <= n; i++) if (index(a[i], key "=") == 1) return substr(a[i], length(key) + 2)
@@ -83547,7 +83784,7 @@ gate_implement_next_raw() {
     ph = (d == "") ? "미상" : (first ? "A" : "B")
     ld = d
   }
-  END { printf "%s %d %d %s\n", (ph == "" ? "미상" : ph), all, emit, (ld == "" ? "-" : ld) }')
+  END { printf "%s %d %d %s\n", (ph == "" ? "미상" : ph), all, emit, (ld == "" ? "-" : ld) }' <<< "$rows")
   read -r st cnt_all cnt_emit dg <<<"$res"
   ahead=$(gate_segment_ahead_count "$seg")
   if [ "$ahead" = '0' ]; then cnt=$cnt_all; else cnt=$cnt_emit; fi
@@ -84398,37 +84635,39 @@ gate_snapshot_handoff_json() {
   # the series' final row when that row is `무기록`: the successor still learns
   # that its predecessor ended without a word, and the payload stays bounded at
   # one entry over the cap however long the run of them is.
-  local out row all last tr_v ls_v
-  all=$( { gate_rows 'handoff' || true; } )
-  last=$(printf '%s\n' "$all" | tail -1)
-  [ "$(gate_row_field "$last" '사유')" = '무기록' ] || last=''
-  out=$( { printf '%s\n' "$all" | while IFS= read -r row; do
-             [ -n "$row" ] || continue
-             [ "$(gate_row_field "$row" '사유')" = '무기록' ] || printf '%s\n' "$row"
-           done | tail -"$SHIFT_HANDOFF_CAP"
-           [ -z "$last" ] || printf '%s\n' "$last"
-         } | while IFS= read -r row; do
-           [ -n "$row" ] || continue
-           # `일시 원인` is the gate's own field on a `무기록` row and `-` on every
-           # other: the seat relaunches on it without reading the stream.
-           tr_v=$(gate_row_field "$row" '일시 원인')
-           # `마지막 정지` is the gate's stop text on a `무기록` row; a row
-           # written before the field existed carries none and reads `null`.
-           ls_v=null
-           if [ "${row#*"| 마지막 정지="}" != "$row" ]; then
-             ls_v="\"$(gate_json_escape "$(gate_row_field "$row" '마지막 정지')")\""
-           fi
-           printf '    {"교대": "%s", "사유": "%s", "버린 선택지": "%s", "막힌 지점": "%s", "다음 후보": "%s", "기록 시각": "%s", "일시 원인": "%s", "마지막 정지": %s},\n' \
-             "$(gate_json_escape "$(gate_row_field "$row" '교대')")" \
-             "$(gate_json_escape "$(gate_row_field "$row" '사유')")" \
-             "$(gate_json_escape "$(gate_row_field "$row" '버린 선택지')")" \
-             "$(gate_json_escape "$(gate_row_field "$row" '막힌 지점')")" \
-             "$(gate_json_escape "$(gate_row_field "$row" '다음 후보')")" \
-             "$(gate_json_escape "$(gate_row_field "$row" '기록 시각')")" \
-             "$(gate_json_escape "${tr_v:--}")" "$ls_v"
-         done )
+  local out='' row all last='' kept='' v piece tr_v ls_v
+  gate_rows_into all handoff
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    gate_row_field_into v "$row" '사유' || :
+    if [ "$v" = '무기록' ]; then last=$row; else last=''; kept="$kept$row"$'\n'; fi
+  done <<< "$all"
+  gate_tail_lines_into kept "$SHIFT_HANDOFF_CAP" "${kept%$'\n'}"
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    # `일시 원인` is the gate's own field on a `무기록` row and `-` on every
+    # other: the seat relaunches on it without reading the stream.
+    gate_row_field_into tr_v "$row" '일시 원인' || :
+    gate_json_escape_into tr_v "${tr_v:--}"
+    # `마지막 정지` is the gate's stop text on a `무기록` row; a row
+    # written before the field existed carries none and reads `null`.
+    ls_v=null
+    if [ "${row#*"| 마지막 정지="}" != "$row" ]; then
+      gate_row_field_into v "$row" '마지막 정지' || :
+      gate_json_escape_into v "$v"
+      ls_v="\"$v\""
+    fi
+    piece='    {'
+    for v in '교대' '사유' '버린 선택지' '막힌 지점' '다음 후보' '기록 시각'; do
+      piece="$piece\"$v\": \""
+      gate_row_field_into v "$row" "$v" || :
+      gate_json_escape_into v "$v"
+      piece="$piece$v\", "
+    done
+    out="$out$piece\"일시 원인\": \"$tr_v\", \"마지막 정지\": $ls_v},"$'\n'
+  done <<< "$kept"$'\n'"$last"
   [ -n "$out" ] || return 0
-  printf '%s\n' "${out%,}"
+  printf '%s\n' "${out%$',\n'}"
 }
 
 gate_shift_trace_unrecorded() {

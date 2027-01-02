@@ -373,11 +373,16 @@ kill -TERM "$W13_BLOCK" 2>/dev/null || true
 # no record that the next run should take it up: the supervisor writes the
 # `이월` row naming the card's line instead of the ordinary deadline row. The
 # card is planted under the attempt's name before the dispatch claims it; the
-# run's pinned gate is replaced by this checkout's with a copy and an `mv`.
+# run's pinned gate is replaced by this checkout's with a copy and an `mv`, and
+# the copy's load set loses its `id`, because a copy whose set matches its record
+# reads the set and not that `gate.sh`.
 wait_holder >/dev/null 2>&1 & W13_BLOCK=$!; KILL_LIST="$KILL_LIST $W13_BLOCK"
 W13_DL=$(( $(date +%s) + W13_EXP_REVIEW + 4 ))
 mk_run SUPDH '(없음)' "$(jq -rn --argjson e "$W13_DL" '$e | todate')"
+DH_SET_ID="$RD/plugin/cc-cmds/orchestrator/load-set.d/id"
+if [ -f "$DH_SET_ID" ]; then mv "$DH_SET_ID" "$WORK/dh-set-id"; fi
 cp -p "$GATE" "$WORK/dh-gate.sh" && mv "$WORK/dh-gate.sh" "$RD/plugin/cc-cmds/orchestrator/gate.sh"
+check "(13) 바꿔 끼운 사본에 적재 세트의 id 가 없다" "$( [ -e "$DH_SET_ID" ] && printf yes || printf no)" "no"
 w13_stall
 w13_block "$W13_BLOCK"
 seg DH

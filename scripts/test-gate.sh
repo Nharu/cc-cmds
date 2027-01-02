@@ -58909,6 +58909,15 @@ check "57: plugin-pin 의 plugin-dir 이 사본을 가리킨다" \
 check "57: plugin-pin 의 다이제스트가 사본을 다시 재도 같다" \
   "$(p57_pin "$P57_RD" digest)" \
   "$( . "$repo_root/plugins/cc-cmds/orchestrator/pin.sh"; pin_digest "$P57_RD/plugin/cc-cmds" )"
+check "57: plugin-pin 의 load-set 이 사본의 적재 세트 식별자다" \
+  "$(p57_pin "$P57_RD" 'load-set')/$(p57_pin "$P57_RD" 'load-set-reason')" \
+  "$(sed -n 1p "$P57_RD/plugin/cc-cmds/orchestrator/load-set.d/id" 2>/dev/null || printf 없음)/-"
+check "57: 그 식별자는 비어 있지 않은 sha256 이다" \
+  "$(p57_pin "$P57_RD" 'load-set' | grep -cE '^[0-9a-f]{64}$' || true)" "1"
+check "57: 다이제스트는 적재 세트를 지운 사본과 같다" \
+  "$(p57_pin "$P57_RD" digest)" \
+  "$( cp -R "$P57_RD/plugin/cc-cmds" "$P57ROOT/no-set" && rm -rf "$P57ROOT/no-set/orchestrator/load-set.d"
+      . "$repo_root/plugins/cc-cmds/orchestrator/pin.sh"; pin_digest "$P57ROOT/no-set" )"
 check "57: plugin-pin 이 version 을 싣는다" \
   "$( [ -n "$(p57_pin "$P57_RD" version)" ] && printf yes || printf no )" "yes"
 check "57: plugin-pin 이 pinned-at 을 싣는다" \
@@ -59051,6 +59060,9 @@ check "57T: 그 다이제스트가 재계산과 같다" "$(p57_pin "$P57T1" dige
 check "57T: archive 사본이 한글 룰 이름을 바이트 그대로 보존한다" \
   "$( diff <(ls "$P57SRCP/orchestrator/rules") <(ls "$P57T1/plugin/cc-cmds/orchestrator/rules") >/dev/null 2>&1 \
       && printf same || printf differ )" "same"
+check "57T: 세트를 만드는 파일이 없는 소스는 이유만 적고 고정된다" \
+  "$(p57_pin "$P57T1" 'load-set')/$( [ -n "$(p57_pin "$P57T1" 'load-set-reason' | grep -vx -- -)" ] && printf 이유)/$( [ -e "$P57T1/plugin/cc-cmds/orchestrator/load-set.d" ] && printf 있음 || printf 없음)" \
+  "-/이유/없음"
 check "57T: version 이 plugin.json 에서 온다" "$(p57_pin "$P57T1" version)" "9.9.9"
 printf 'z\n' >> "$P57SRCP/orchestrator/rules/한글-룰-이름.rule"
 P57T2="$P57ROOT/take-dirty"
@@ -59319,6 +59331,8 @@ check "57V: 고정이 섰다" "$rc" "0"
 P57V_COPY="$P57_RD/plugin/cc-cmds/orchestrator/gate.sh"
 sed -e '/^      --cause)  /d' -e '/^      --successor)  /d' "$P57V_COPY" > "$P57V_COPY.old" \
   && mv "$P57V_COPY.old" "$P57V_COPY" && chmod +x "$P57V_COPY"
+# 그만큼 오래된 사본에는 적재 세트도 없다. 남겨 두면 게이트가 고친 소스 대신 세트를 읽는다.
+rm -rf "$P57_RD/plugin/cc-cmds/orchestrator/load-set.d"
 check "57V: 사본의 인자 루프에서 두 갈래가 빠졌다 (다음 단언이 공허하지 않다)" \
   "$(grep -cE '^      --(cause|successor)\)' "$P57V_COPY" || true)" "0"
 p57_gate end-abandoned --manifest "$P57_MAN" --cause 이어받음 --successor 20261012-abcdef01
@@ -59452,6 +59466,9 @@ p57m_src() {  # p57m_src <gate.sh> <셸 코드> — 그 게이트를 소싱한 �
     bash -c 'CC_GATE_SOURCE_ONLY=1 . "$1" </dev/null; unset CC_GATE_SOURCE_ONLY; MANIFEST=$2
       check_manifest >/dev/null 2>&1; derive_paths_from_manifest; rundir_of_run_id_into RUN_DIR "$RUN_ID"
       gate_pin_hop() { printf "HOP %s\n" "$1"; exit 0; }
+      # 아래 단언들은 이 함수의 정의를 다른 이름으로 옮겨 놓고 감싼다. 적재 세트의 대역을 옮기면
+      # 첫 호출이 본문을 원래 이름으로 읽어 들여 감싼 것을 덮으므로, 본문을 먼저 읽는다.
+      [ -z "${GATE_LOAD_SET_DIR:-}" ] || . "$GATE_LOAD_SET_DIR/f/gate_repin_call"
       eval "$3"' _ "$1" "$P57_MAN" "$2" 2>/dev/null )
 }
 p57m_try() {  # p57m_try <gate.sh> [앞 셸 코드] — 이동 준비 한 번. 대역이 찍은 줄과 기억한 보류를 낸다
@@ -61919,7 +61936,7 @@ fi
 
 # ---------------------------------------------------------------------------
 # 68. 기록 구간 메모 — 워밍 구간 안의 행 읽기는 원장을 다시 읽은 것과 바이트까지 같다
-# --- section: 68 | group: base | covers: snapshot | anchors: 68: 워밍 구간 안의 행 읽기가 원장 grep 과 바이트까지 같다, 68: 워밍된 종류의 읽기는 grep 을 띄우지 않는다, 68: 워밍 함수가 반환하면 메모가 사라지고 같은 셸의 다음 읽기가 새 행을 보인다, 68: 환경으로 주입한 메모 이름은 원장 읽기를 가리지 못한다 ---
+# --- section: 68 | group: base | covers: snapshot | anchors: 68: 워밍 구간 안의 행 읽기가 원장 grep 과 바이트까지 같다, 68: 워밍된 종류의 읽기는 grep 을 띄우지 않는다, 68: 워밍 함수가 반환하면 메모가 사라지고 같은 셸의 다음 읽기가 새 행을 보인다, 68: 환경으로 주입한 메모 이름은 원장 읽기를 가리지 못한다, 68: 호출 전체 구역의 읽기가 원장 grep 과 바이트까지 같다 ---
 #
 # 집계 리더 셋(진행 벡터, 답변된 판단 목록, 미이행 리뷰 의무 목록)은 맨 위에서
 # 자기가 읽을 행 종류를 한 번씩 grep 해 지역 메모에 담고, 그 아래의 `gate_rows` 는
@@ -62083,6 +62100,104 @@ case "$mode" in
     if [ "$(LEDGER="$1" lit segment | od -c)" = "$(lit segment | od -c)" ]; then d=AB-same; else d=AB-differ; fi
     printf '%s %s\n' "$s" "$d"
     ;;
+  call)
+    # call <원장> <런 디렉터리> <스텁 디렉터리> <기록 파일> <종류>… — 호출 전체 구역
+    # 안의 읽기를 원장 grep 과 종류마다 비교하고, 구역을 연 뒤에 뜬 grep 의 수를 낸다.
+    # 읽기는 서브셸에서 한다 — 게이트의 읽기 대부분이 명령 치환 안에 있다.
+    LEDGER="$1"; RUN_DIR="$2"; stub="$3"; log="$4"; shift 4; KINDS=("$@")
+    run_ledger_gen_bump
+    i=0
+    for k in "${KINDS[@]}"; do lit "$k" > "$OUT/ref.$i"; i=$((i + 1)); done
+    body() {
+      local i=0 k v
+      PATH="$stub:$PATH"
+      : > "$log"
+      for k in "${KINDS[@]}"; do
+        ( gate_rows "$k" ) > "$OUT/zone.$i"
+        gate_rows_into v "$k"
+        [ -z "$v" ] || printf '%s\n' "$v"
+        i=$((i + 1))
+      done > "$OUT/into"
+      printf 'on=%s grep=%s\n' "$GATE_ZONE_ON" "$(wc -l < "$log" | tr -d ' ')"
+    }
+    call_zone() {
+      local GATE_ZONE_ON GATE_ZONE_LEDGER GATE_ZONE_GEN GATE_ZONE_N GATE_ZONE_KINDS GATE_ZONE_ROWS
+      gate_ledger_zone_open
+      "$@"
+    }
+    call_zone body
+    i=0
+    for k in "${KINDS[@]}"; do
+      if cmp -s "$OUT/ref.$i" "$OUT/zone.$i"; then printf 'same %s\n' "$k"
+      else printf 'DIFF %s — ref=%s / zone=%s\n' "$k" "$(od -c < "$OUT/ref.$i" | tr '\n' ' ')" "$(od -c < "$OUT/zone.$i" | tr '\n' ' ')"; fi
+      cat "$OUT/ref.$i" >> "$OUT/refs"
+      i=$((i + 1))
+    done
+    if cmp -s "$OUT/refs" "$OUT/into"; then printf 'into=same\n'; else printf 'into=DIFF\n'; fi
+    ;;
+  callmove)
+    # callmove <원장> <런 디렉터리> — 구역이 열린 동안 붙은 행: 세대를 움직이지 않은
+    # 행은 구역이 답하지 않고, 움직인 다음 읽기는 두 행을 모두 답한다
+    LEDGER="$1"; RUN_DIR="$2"
+    run_ledger_gen_bump
+    body() {
+      local GATE_ZONE_ON GATE_ZONE_LEDGER GATE_ZONE_GEN GATE_ZONE_N GATE_ZONE_KINDS GATE_ZONE_ROWS
+      gate_ledger_zone_open
+      printf 'open=%s ' "$(gate_rows cycle | grep -c 'id=Z')"
+      printf -- '- `cycle` | id=Z1 | prev=x\n' >> "$LEDGER"
+      printf 'still=%s ' "$(gate_rows cycle | grep -c 'id=Z')"
+      printf -- '- `cycle` | id=Z2 | prev=x\n' >> "$LEDGER"
+      run_ledger_gen_bump
+      printf 'moved=%s ' "$(gate_rows cycle | grep -c 'id=Z')"
+    }
+    body
+    printf 'after=%s\n' "$(gate_rows cycle | grep -c 'id=Z')"
+    ;;
+  lines)
+    # lines — 줄 고르기 헬퍼 둘을 같은 뜻의 파이프라인과 비교한다
+    nl=$'\n'; n=0
+    for t in "" "a" "a${nl}b" "a${nl}${nl}b${nl}" "x 1${nl}y${nl}x 2${nl}z" "${nl}${nl}" " lead\\n${nl}x*"; do
+      for c in 1 2 40; do
+        gate_tail_lines_into v "$c" "$t"
+        [ "$v" = "$(printf '%s\n' "$t" | tail -"$c")" ] || printf 'DIFF tail %s [%s]\n' "$c" "$t"
+        n=$((n + 1))
+      done
+      gate_last_line_with_into v 'x' "$t"
+      [ "$v" = "$(printf '%s\n' "$t" | grep '^x' | tail -1)" ] || printf 'DIFF last [%s]\n' "$t"
+      n=$((n + 1))
+    done
+    printf 'n=%s\n' "$n"
+    ;;
+  alias)
+    # alias <원장> <매니페스트> <런 디렉터리> <세그먼트>… — 세그먼트마다 대상 조회의 답을
+    # 구역 밖과 안에서 내고, 행 전부를 awk 로 읽는 같은 뜻의 파이프라인과 비교한다.
+    # split 은 구역 안의 조회 한 번이 필드로 가른 행의 수다.
+    LEDGER="$1"; MANIFEST="$2"; RUN_DIR="$3"; shift 3
+    run_ledger_gen_bump
+    ref() {
+      local a
+      a=$(gate_rows '자율 승인' | gate_rows_field_eq '세그먼트' "$1" | gate_rows_field_values '대상' \
+        | awk 'NF && $0 != "-" { v = $0 } END { print v }')
+      [ -n "$a" ] || a=$(target_aliases 2>/dev/null | awk 'NF { n++; v = $0 } END { if (n == 1) print v }')
+      printf '%s' "$a"
+    }
+    eval "$(declare -f gate_rows_eq_memo_into | sed '1s/^/orig_/')"
+    gate_rows_eq_memo_into() { printf '%s\n' "$2" >> "$OUT/split"; orig_gate_rows_eq_memo_into "$@"; }
+    body() {
+      local GATE_ZONE_ON GATE_ZONE_LEDGER GATE_ZONE_GEN GATE_ZONE_N GATE_ZONE_KINDS GATE_ZONE_ROWS s out in
+      for s in "$@"; do
+        GATE_ZONE_ON=0
+        out=$(gate_segment_target_alias "$s")
+        gate_ledger_zone_open
+        : > "$OUT/split"
+        in=$(gate_segment_target_alias "$s")
+        printf '%s=%s split=%s' "$s" "$in" "$(wc -l < "$OUT/split" | tr -d ' ')"
+        [ "$in" = "$out" ] && [ "$in" = "$(ref "$s")" ] || printf ' DIFF out=%s ref=%s' "$out" "$(ref "$s")"
+        printf ';'
+      done
+    }
+    body "$@"
+    ;;
 esac
 PROBE
 m68() { bash "$M68_PROBE" "$GATE" "$@" 2>&1; }
@@ -62131,8 +62246,9 @@ cat > "$M68/manifest.md" <<'MANIFEST'
 **종료 지점**: 메모 동일성 픽스처 — 도달하지 않는다
 MANIFEST
 # grep 스텁 둘: 하나는 이름만, 하나는 argv 를 남긴다. 실제 경로는 스텁을 PATH 에
-# 올리기 전에 푼다.
-M68_REAL_GREP=$(command -v grep)
+# 올리기 전에, 게이트를 소싱한 셸에서 푼다 — 게이트는 PATH 앞머리를 스스로 정하므로
+# 이 셸의 grep 과 다를 수 있고, 기준값과 구역의 읽기는 같은 grep 이 내야 한다.
+M68_REAL_GREP=$(bash -c 'CC_GATE_SOURCE_ONLY=1 . "$1" </dev/null; command -v grep' _ "$GATE")
 mkdir -p "$M68/stub-n" "$M68/stub-a"
 printf '#!/bin/sh\nprintf "grep\\n" >> "%s"\nexec "%s" "$@"\n' "$M68/hits.log" "$M68_REAL_GREP" > "$M68/stub-n/grep"
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\nexec "%s" "$@"\n' "$M68/argv.log" "$M68_REAL_GREP" > "$M68/stub-a/grep"
@@ -62180,6 +62296,74 @@ check "68: 환경으로 주입한 메모 이름은 원장 읽기를 가리지 �
      GATE_ROWS_MEMO_ROWS='- `segment` | id=FAKE | 상태=실행중' m68 inject "$M68_L")" "pre=1 fake=0 same=yes"
 check "68: 구간 도중 원장 경로가 바뀌면 메모가 아니라 새 경로를 읽는다" \
   "$(m68 switch "$M68_L" "$M68/ledger-b.md")" "same AB-differ"
+
+# 호출 전체 구역. 원장을 awk 한 번으로 모든 종류를 읽어 두고 그 뒤의 읽기에 답한다.
+# 줄 끝 CR 과 끝 개행 없음을 한 원장에 두고, 한 번에 읽을 수 없는 바이트(036)가 든
+# 원장과 UTF-8 이 아닌 바이트가 든 원장은 종류마다 grep 으로 읽는 길로 같은 답을 내는지
+# 따로 본다. UTF-8 이 아닌 행을 GNU grep 은 빼고 macOS grep 은 내므로, 그 호스트의
+# grep 이 답해야 같다. 4 바이트 문자와 경계 값은 바른 UTF-8 이라 한 번에 읽는다.
+{ cat "$M68_L"
+  printf -- '- `segment` | id=B0 | 근거=\360\237\230\200\355\237\277\356\200\200\364\217\277\277 | prev=x\n'
+  printf -- '- `segment` | id=B2 | 근거=cr\r\n'
+  printf -- '- `cycle` | id=B3 | 근거=* ? [a] \\n | prev=x'; } > "$M68/ledger-bytes.md"
+{ cat "$M68_L"; printf -- '- `segment` | id=B4 | 근거=\036 | prev=x\n'; } > "$M68/ledger-rs.md"
+{ cat "$M68_L"
+  printf -- '- `segment` | id=B1 | 근거=\377\376 | prev=x\n'
+  printf -- '- `segment` | id=B5 | prev=x\n'; } > "$M68/ledger-badutf.md"
+{ cat "$M68_L"; printf -- '- `cycle` | id=B6 | 근거=\352\260 | prev=x\n'; } > "$M68/ledger-cututf.md"
+m68_call() {
+  # m68_call <라벨> <원장> <구역 안의 grep 수>
+  local out
+  out=$(m68 call "$2" "$M68/run" "$M68/stub-n" "$M68/hits.log" "${M68_KINDS[@]}")
+  check "$1" "$(printf '%s\n' "$out" | grep -c '^same ' || true)" "${#M68_KINDS[@]}"
+  check "$1 (어긋난 종류 없음)" \
+    "$(printf '%s\n' "$out" | { grep -v '^same ' || true; } | tr '\n' ' ')" "on=1 grep=$3 into=same "
+}
+# 메타 문자를 가진 종류 둘만 grep 이 읽는다. 첫 읽기는 서브셸 안이라 남지 않고, 그 뒤의
+# `gate_rows_into` 가 한 번 더 읽는다.
+m68_call "68: 호출 전체 구역의 읽기가 원장 grep 과 바이트까지 같다" "$M68_L" 4
+m68_call "68: 끝 개행 없는 원장에서도 호출 전체 구역의 읽기가 같다" "$M68/ledger-noeol.md" 4
+m68_call "68: 빈 원장에서 호출 전체 구역의 읽기가 같다" "$M68/empty.md" 4
+m68_call "68: CR 과 4 바이트 문자가 든 행도 호출 전체 구역이 그대로 답한다" "$M68/ledger-bytes.md" 4
+m68_call "68: UTF-8 이 아닌 바이트가 든 원장은 종류마다 grep 으로 읽어 같은 답을 낸다" \
+  "$M68/ledger-badutf.md" "$((2 * ${#M68_KINDS[@]}))"
+m68_call "68: 문자 중간에서 잘린 행이 든 원장은 종류마다 grep 으로 읽어 같은 답을 낸다" \
+  "$M68/ledger-cututf.md" "$((2 * ${#M68_KINDS[@]}))"
+m68_call "68: 한 번에 읽을 수 없는 원장은 종류마다 grep 으로 읽어 같은 답을 낸다" \
+  "$M68/ledger-rs.md" "$((2 * ${#M68_KINDS[@]}))"
+cp "$M68_L" "$M68/ledger-z.md"
+check "68: 구역은 세대가 움직인 뒤의 읽기에서 새 행을 답하고 함수가 끝나면 사라진다" \
+  "$(m68 callmove "$M68/ledger-z.md" "$M68/run")" "open=0 still=0 moved=2 after=2"
+check "68: 줄 고르기 헬퍼는 tail·grep 파이프라인과 같은 답을 낸다" "$(m68 lines)" "n=28"
+
+# 세그먼트의 대상 조회. S1 은 마지막 두 행의 `대상` 이 `-` 와 빈 값이라 그 앞 행이 답이고,
+# S2 는 쓸 수 있는 값이 없어 매니페스트의 하나뿐인 대상이 답이다. S10 의 행은 S1 의 글자를
+# 담고 있지만 S1 의 조회가 가르지 않고, S3 행은 근거에만 `세그먼트=S1` 을 적어 갈라 본 뒤
+# 버린다. S4·S5·S6 은 `세그먼트` 필드가 행 끝, 탭, 빈칸 없는 `|` 로 끝나는 행이다.
+#
+# 행 수를 함께 재는 이유: 답은 마지막 값 하나인데 행 전부를 필드로 가르면 원장이 길수록
+# `snapshot` 이 느려지고, 프로세스 수는 그대로라 프로세스 수 상한으로는 드러나지 않는다.
+{ cat "$M68_L"
+  m68_i=0
+  while [ "$m68_i" -lt 300 ]; do
+    printf -- '- `자율 승인` | 교대=1 | kind=exec | 대상=old | 세그먼트=S1 | 절단점=커밋 | prev=x\n'
+    m68_i=$((m68_i + 1))
+  done
+  printf -- '- `자율 승인` | 교대=1 | kind=exec | 대상=- | 세그먼트=S2 | prev=x\n'
+  printf -- '- `자율 승인` | 교대=1 | kind=exec | 대상=last | 세그먼트=S1 | prev=x\n'
+  printf -- '- `자율 승인` | 교대=1 | kind=exec | 대상=- | 세그먼트=S1 | prev=x\n'
+  printf -- '- `자율 승인` | 교대=1 | kind=exec | 대상= | 세그먼트=S1 | prev=x\n'
+  printf -- '- `자율 승인` | 교대=1 | kind=exec | 대상=ten | 세그먼트=S10 | prev=x\n'
+  printf -- '- `자율 승인` | 교대=1 | kind=exec | 대상=three | 세그먼트=S3 | 근거=세그먼트=S1 | prev=x\n'
+  printf -- '- `자율 승인` | 교대=1 | kind=exec | 대상=four | 세그먼트=S4\n'
+  printf -- '- `자율 승인` | 교대=1 | kind=exec | 대상=five | 세그먼트=S5\t| prev=x\n'
+  printf -- '- `자율 승인` | 교대=1 | kind=exec | 대상=six | 세그먼트=S6| prev=x\n'
+} > "$M68/ledger-alias.md"
+check "68: 세그먼트의 대상은 마지막의 쓸 수 있는 값이고 그 뒤의 행만 필드로 가른다" \
+  "$(m68 alias "$M68/ledger-alias.md" "$M68/manifest.md" "$M68/run" S1 S2 S10 S3 S4 S5 S6 S9)" \
+  "S1=last split=4;S2=m68 split=1;S10=ten split=1;S3=three split=1;S4=four split=1;S5=five split=1;S6=six split=1;S9=m68 split=0;"
+check "68: 빈 원장에서 세그먼트의 대상은 매니페스트의 하나뿐인 대상이다" \
+  "$(m68 alias "$M68/empty.md" "$M68/manifest.md" "$M68/run" S1)" "S1=m68 split=0;"
 
 # ---------------------------------------------------------------------------
 # 71. 정체 라벨 — cycle 팔의 호출자 키 거부, stalls 의 루트·자리, 라벨이 답을 바꾸지 않음
