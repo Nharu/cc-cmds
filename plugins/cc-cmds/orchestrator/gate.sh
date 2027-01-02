@@ -3913,7 +3913,7 @@ gate_reach_disposition() {
   local C=0 lift=0 P=0 Pd=0 Pv=0 Sx='-' Sw='-' pkind='없음' probe='' _pf _ps _t
   probe=$(GATE_PREAUTH_PROBE=1 GATE_MARK="$GATE_MARK" GATE_MARK_TRIGGER="$GATE_MARK_TRIGGER" \
           GATE_DESTRUCTIVE="${GATE_DESTRUCTIVE:-0}" GATE_REACH_EFF="$Reff" \
-          GATE_ARGV="$(gate_preauth_argv "$alias" "$@")" GATE_MANIFEST="$MANIFEST" \
+          GATE_ARGV="$(gate_preauth_act_argv "$alias" "$@")" GATE_MANIFEST="$MANIFEST" \
           /bin/sh "$(gate_rules_dir)/사전-인가-대조.sh" 2>/dev/null) || probe=''
   _pf=${probe%% 제안=*}; case "$probe" in *" 제안="*) _ps=${probe#* 제안=} ;; *) _ps='-' ;; esac
   [ -n "$_ps" ] || _ps='-'
@@ -23310,8 +23310,9 @@ gate_cutpoint_refusal_hint() {
 gate_run_rules() {
   # gate_run_rules <act-token> <alias> <segment> <argv-string> [<preauth-argv>]
   # Returns 0 when every loaded rule passes, GATE_EXIT_RULE on the first refusal.
-  # The preauthorization rule reads <preauth-argv> (`gate_preauth_argv`) when
-  # it is given, so the catalog and the reach disposition compare one string.
+  # The preauthorization rule reads <preauth-argv> (`gate_preauth_act_argv` for
+  # an ordinary act) when it is given, so the catalog and the reach disposition
+  # compare one string.
   local act="$1" alias="$2" seg="$3" argv="$4" pargv="${5-$4}"
   local dir decl name checker
   # THE FIRST APPROVAL REQUEST NO LONGER ENDS THE CATALOG. A checker that asks
@@ -39729,6 +39730,63 @@ gate_preauth_argv() {
   printf '%s' "$*"
 }
 
+gate_preauth_act_argv() {
+  # gate_preauth_act_argv <alias> <argv…> — `gate_preauth_argv` for an ordinary
+  # act, with a verification script first put in the form its row is written in.
+  #
+  # THE KICKOFF'S ROW NAMES THE SCRIPT BY ITS REPOSITORY-RELATIVE PATH, and a
+  # stage whose working directory is another worktree can only call it by the
+  # absolute one, or with `env -u <name>` ahead to shed a pipeline variable. Both run
+  # the bytes a person allowed, so a script file run whose file is at the path
+  # of a `확인 스크립트` row — under the target's main worktree or the act's own
+  # directory — and has that row's sha256 is compared as `<interpreter>
+  # <row path> …`.
+  #
+  # A SCRIPT WHOSE BYTES MOVED GOES THE OTHER WAY. Called by the relative path
+  # it already equals the row word for word, so it is spelled absolutely here
+  # and matches no row. A link is never the row's file, since
+  # `verify_script_observed` reads only a regular one.
+  #
+  # `env` or an interpreter spelled outside /bin and /usr/bin is left as
+  # written, because it may be another program of that name; so is a script word
+  # with no slash, which a shell looks up on PATH.
+  #
+  # ONLY THE COMPARISON READS THIS. What runs and what the ledger records are
+  # the argv as the stage wrote it, and clause-exec, which checks the hash
+  # itself and takes the relative path alone, calls `gate_preauth_argv`.
+  local alias="$1" root rp dp p h hit='' stale='' s b
+  shift
+  if [ -n "$alias" ] && gate_script_file_argv "$@"; then
+    s=${!GATE_SFA_IDX}
+    for b in "$1" "${!GATE_SFA_START}"; do
+      case "$b" in */*) case "$b" in /bin/*|/usr/bin/*) ;; *) s='' ;; esac ;; esac
+    done
+    case "$s" in */*) ;; *) s='' ;; esac
+    root=''; [ -z "$s" ] || root=$(target_field "$alias" '메인 워크트리')
+    if [ -n "$root" ]; then
+      dp=$(cd -P -- "${GATE_SFA_PATH%/*}" && pwd -P) || dp=''
+      for b in "$root" "${GATE_ACT_CWD:-$PWD}"; do
+        [ -z "$hit" ] || break
+        rp=$(cd -P -- "$b" && pwd -P) || continue
+        while IFS=$'\t' read -r p h; do
+          [ -n "$p" ] && [ "$dp/${GATE_SFA_PATH##*/}" = "$rp/$p" ] || continue
+          [ "$(verify_script_observed "$rp/$p")" = "$h" ] || { stale=1; continue; }
+          hit=$p; break
+        done <<EOF
+$(verify_script_pairs "$alias")
+EOF
+      done
+    fi
+    if [ -n "$hit" ]; then
+      case "$s" in /*) ;; *) hit=$s ;; esac
+      set -- "${@:$GATE_SFA_START:$((GATE_SFA_IDX - GATE_SFA_START))}" "$hit" "${@:$((GATE_SFA_IDX + 1))}"
+    elif [ -n "$stale" ]; then
+      set -- "${@:1:$((GATE_SFA_IDX - 1))}" "$GATE_SFA_PATH" "${@:$((GATE_SFA_IDX + 1))}"
+    fi
+  fi
+  gate_preauth_argv "$alias" "$@"
+}
+
 gate_manifest_preauthorizes() {
   # gate_manifest_preauthorizes <argv…> — true when a `사전 인가` row of this
   # run's manifest covers that argv. Asks the preauthorization rule in its probe
@@ -47442,11 +47500,87 @@ gate_path_spelling() {
   printf '%s' "$p"
 }
 
+gate_sfa_flag() {
+  # gate_sfa_flag <interpreter> <flag> — true when the flag changes no program
+  # source. `gate_closed_flags_only` assigns `i` and `w` without `local`, so
+  # they are held here.
+  local i w
+  gate_closed_flags_only "$1" "$1 $2" 3
+}
+
+gate_script_file_argv() {
+  # gate_script_file_argv <argv…> — true when the act runs a script FILE:
+  # `bash|sh|zsh|python3|node [<closed flags>] <existing regular file> …`, with
+  # nothing ahead of it but `env -u <name>`. Leaves, 1-based for `${!n}`, the
+  # interpreter's position in GATE_SFA_START, the script's in GATE_SFA_IDX, and
+  # the script's absolute spelling in GATE_SFA_PATH.
+  #
+  # THE SHAPE IS NARROW BECAUSE TWO CALLERS OPEN SOMETHING ON IT: the manifest
+  # write guard stops reading the directory as a destination, and the
+  # preauthorization comparison rewrites the command to its row's form. So a
+  # word that could make another program run ends it. A code string (`-c`, `-e`,
+  # `-m`), standard input (`-s`, `/dev/stdin`), an option taking a value and any
+  # `+` flag are not closed flags; `env` with an assignment can name `BASH_ENV`,
+  # a file bash runs first; another wrapper hides which bytes become the
+  # command. The file has to exist, so that `bash <directory>` and a misspelt
+  # path are not read as a script run.
+  GATE_SFA_START=0; GATE_SFA_IDX=0; GATE_SFA_PATH=''
+  local n=$# k=0 j a0 w
+  local -a av
+  [ "$n" -ge 2 ] || return 1
+  av=("$@")
+  if [ "${av[0]##*/}" = env ]; then
+    k=1
+    while [ "$k" -lt "$n" ]; do
+      case "${av[$k]}" in -u) k=$((k + 2)) ;; -u?*) k=$((k + 1)) ;; *) break ;; esac
+    done
+  fi
+  [ "$k" -lt "$n" ] || return 1
+  a0=${av[$k]##*/}
+  case "$a0" in bash|sh|zsh|python3|node) ;; *) return 1 ;; esac
+  j=$((k + 1))
+  while [ "$j" -lt "$n" ]; do
+    w=${av[$j]}
+    case "$w" in
+      -*) case "$w" in *[[:space:]]*) return 1 ;; esac
+          gate_sfa_flag "$a0" "$w" || return 1; j=$((j + 1)) ;;
+      *) break ;;
+    esac
+  done
+  [ "$j" -lt "$n" ] || return 1
+  w=${av[$j]}
+  case "$w" in ''|+*) return 1 ;; /*) ;; *) w="${GATE_ACT_CWD:-$PWD}/$w" ;; esac
+  w=$(gate_path_spelling "$w")
+  case "$w" in /dev/*|/proc/*) return 1 ;; esac
+  [ -f "$w" ] || return 1
+  GATE_SFA_START=$((k + 1)); GATE_SFA_IDX=$((j + 1)); GATE_SFA_PATH=$w
+}
+
 gate_manifest_write_refuse() {
-  # The refusal text, in one place because three arms reach it. Two arms with
-  # their own wording would read as two different rules to whoever hits them.
+  # gate_manifest_write_refuse <kind> <matched string> <argv0> — the refusal
+  # text, in one place because three arms reach it. Arms with their own wording
+  # would read as different rules to whoever hits them.
+  #
+  # `디렉터리` IS THE ONE KIND THAT DOES NOT CALL THE ACT A WRITE. The directory
+  # on an interpreter's command line is also what a read or a script run looks
+  # like, so that text says what matched and how to call the command instead.
+  # Every other kind (`이름`, `어간`, `변수`, `경로`) names the file itself.
+  local what
+  if [ "$1" = 디렉터리 ]; then
+    warn "the gate cannot tell whether this is a write to the manifest — only kickoff writes this file: $MANIFEST"
+    warn "what matched: the manifest's directory \`$2\` on the command line of \`$3\`, which hides which of its words become a file it writes"
+    warn "how to call it: run a script as \`bash <existing file> <arguments>\` or \`env -u <name> bash <file>\`; to read, call \`grep\`, \`cat\` or another read command directly, with no wrapper"
+    return 0
+  fi
+  case "$1" in
+    어간) what="the manifest's name without its extension" ;;
+    변수) what="the name of the manifest's variable" ;;
+    경로) what="a path that is the manifest" ;;
+    *) what="the manifest's name" ;;
+  esac
   warn "this is a write to the manifest — only kickoff writes this file: $MANIFEST"
   warn "the \`자동 채택\` rows under \`## 인가\` are declared only where a person is watching — a run growing its own pre-adoption list is authorization extending itself"
+  warn "what matched: $what, \`$2\`, in the command line of \`$3\` — if this was a read, call \`grep\`, \`cat\` or another read command directly, with no wrapper"
 }
 
 gate_claudemd_digest() {
@@ -49295,6 +49429,9 @@ gate_manifest_write_guard() {
   # that changes something and carries the manifest's name in its command line,
   # which is the thing to refuse.
   local graded="$1"; shift
+  # Set to 1 below when a directory needle matched and was excused; the sibling
+  # record guard reads it. Cleared on entry so no earlier call's value survives.
+  GATE_MANIFEST_DIR_EXCUSED=0
   # NO COMMAND MEANS NOTHING TO GUARD. The arms below read `$1` to classify the
   # act, and under `set -u` an empty argv makes that read fatal rather than
   # falsy — the gate died before it could enumerate its own conditions, which
@@ -49326,7 +49463,7 @@ gate_manifest_write_guard() {
       esac ;;
   esac
   local a mbase mstem mdir mdirp mreal adir areal joined argv0 joinedn
-  local mdirn mdirpn mdirrel actcwdn
+  local mdirn mdirpn mdirrel actcwdn sfile=0
   mbase=$(basename "$MANIFEST")
   [ -n "$mbase" ] || return 0
   mdir=$(dirname "$MANIFEST")
@@ -49385,8 +49522,11 @@ gate_manifest_write_guard() {
   case "$argv0" in
     bash|sh|zsh|dash|ksh|python|python3|perl|ruby|node|npx|make|env|xargs|find|lockf|command|nice|nohup|time|timeout|stdbuf)
       joined=$(printf '%s ' "$@")
-      case "$joined" in *"$mbase"*|*CC_PIPELINE_MANIFEST*|*MANIFEST*)
-        gate_manifest_write_refuse; return "$GATE_EXIT_RULE" ;;
+      case "$joined" in
+        *"$mbase"*)
+          gate_manifest_write_refuse 이름 "$mbase" "$argv0"; return "$GATE_EXIT_RULE" ;;
+        *CC_PIPELINE_MANIFEST*|*MANIFEST*)
+          gate_manifest_write_refuse 변수 MANIFEST "$argv0"; return "$GATE_EXIT_RULE" ;;
       esac
       # THE STEM ERASES THE ABSOLUTE/RELATIVE DISTINCTION. A glob one character
       # short of the basename shares no basename, and it need not spell the
@@ -49406,7 +49546,7 @@ gate_manifest_write_guard() {
       case "$mstem" in
         ''|"$mbase") ;;
         *) case "$joined" in *"$mstem"*)
-             gate_manifest_write_refuse; return "$GATE_EXIT_RULE" ;;
+             gate_manifest_write_refuse 어간 "$mstem" "$argv0"; return "$GATE_EXIT_RULE" ;;
            esac ;;
       esac
       joinedn=$(gate_path_spelling "$joined")
@@ -49429,22 +49569,39 @@ gate_manifest_write_guard() {
       # three holes. Written as three blocks rather than a loop over a list:
       # this file has to run under bash 3.2, where arrays are the thing that
       # quietly differs.
+      #
+      # A SCRIPT FILE RUN IS EXCUSED FROM THESE THREE AND FROM NOTHING ELSE. In
+      # `bash <file> <arguments>` the arguments are values, not program text, so
+      # a directory among them — or the directory the script itself sits in —
+      # says nothing about a write: a verification script the kickoff wrote
+      # lives under this very directory, and a measuring script takes it as the
+      # place to read from. The name, the stem and the variable were tested
+      # above, and every arm below still runs. What the directory needles also
+      # covered is a glob that reaches another run's record, so the excuse is
+      # handed to the sibling record guard, which then tests the suffixes.
+      if gate_script_file_argv "$@"; then sfile=1; fi
       case "$mdirn" in
         ''|'/'|'.') ;;
         *) case "$joinedn" in *"$mdirn"*)
-             gate_manifest_write_refuse; return "$GATE_EXIT_RULE" ;;
+             [ "$sfile" = 1 ] \
+               || { gate_manifest_write_refuse 디렉터리 "$mdirn" "$argv0"; return "$GATE_EXIT_RULE"; }
+             GATE_MANIFEST_DIR_EXCUSED=1 ;;
            esac ;;
       esac
       case "$mdirpn" in
         ''|'/'|'.') ;;
         *) case "$joinedn" in *"$mdirpn"*)
-             gate_manifest_write_refuse; return "$GATE_EXIT_RULE" ;;
+             [ "$sfile" = 1 ] \
+               || { gate_manifest_write_refuse 디렉터리 "$mdirpn" "$argv0"; return "$GATE_EXIT_RULE"; }
+             GATE_MANIFEST_DIR_EXCUSED=1 ;;
            esac ;;
       esac
       case "$mdirrel" in
         ''|'/'|'.') ;;
         *) case "$joinedn" in *"$mdirrel"*)
-             gate_manifest_write_refuse; return "$GATE_EXIT_RULE" ;;
+             [ "$sfile" = 1 ] \
+               || { gate_manifest_write_refuse 디렉터리 "$mdirrel" "$argv0"; return "$GATE_EXIT_RULE"; }
+             GATE_MANIFEST_DIR_EXCUSED=1 ;;
            esac ;;
       esac
       ;;
@@ -49470,7 +49627,7 @@ gate_manifest_write_guard() {
     [ -d "$adir" ] || continue
     areal=$(gate_physical_path "$a")
     [ "$areal" = "$mreal" ] || continue
-    gate_manifest_write_refuse
+    gate_manifest_write_refuse 경로 "$a" "$argv0"
     return "$GATE_EXIT_RULE"
   done
 
@@ -49482,7 +49639,7 @@ gate_manifest_write_guard() {
   # keeps rather than trade for the coverage.
   for a in "$@"; do
     case "$a" in *"$mbase"*) ;; *) continue ;; esac
-    gate_manifest_write_refuse
+    gate_manifest_write_refuse 이름 "$mbase" "$argv0"
     return "$GATE_EXIT_RULE"
   done
   gate_sibling_record_write_guard "$mdir" "$mdirp" "$@" || return $?
@@ -49643,7 +49800,9 @@ gate_sibling_record_write_guard() {
   # Two arms, mirroring the caller's. The interpreter arm reads the whole
   # command line, because `bash -c` hides which bytes become a filename; it
   # tests the grant directory in its spellings (the manifest directory is
-  # already a needle of the caller's arm 2). The element arm resolves each
+  # already a needle of the caller's arm 2, and where that arm excused it —
+  # GATE_MANIFEST_DIR_EXCUSED — the record suffixes are tested instead). The
+  # element arm resolves each
   # element carrying one of the three suffixes, or any element under the grant
   # directory, physically against the act's own directory and compares the
   # parent directory — so a bare `X.plan.md` written from inside the manifest
@@ -49734,11 +49893,14 @@ gate_sibling_record_write_guard() {
              fi ;;
         esac
       fi
-      # THE SUFFIX NEEDLE, ONLY FROM INSIDE THE MANIFEST DIRECTORY. There the
-      # caller's arm 2 has no directory to find, because a relative name spells
-      # none; everywhere else that needle already fires on the directory.
+      # THE SUFFIX NEEDLE, WHERE THE CALLER'S DIRECTORY NEEDLES DO NOT REFUSE.
+      # From inside the manifest directory there is no directory to find,
+      # because a relative name spells none; and for a script file run the
+      # directory was found and excused. Everywhere else those needles already
+      # refused the command.
       x=$(cd "$cwd" 2>/dev/null && pwd -P) || x=""
-      if [ -n "$x" ] && { [ "$x" = "$mdirp" ] || [ "$x" -ef "$mdirp" ]; }; then
+      if [ "${GATE_MANIFEST_DIR_EXCUSED:-0}" = 1 ] \
+         || { [ -n "$x" ] && { [ "$x" = "$mdirp" ] || [ "$x" -ef "$mdirp" ]; }; }; then
         if gate_nocase_glob "$joinedn" '*.plan.*' || gate_nocase_glob "$joinedn" '*.interview.*' \
            || gate_nocase_glob "$joinedn" '*.kickoff.*'; then
           gate_sibling_record_refuse "$joinedn"; return "$GATE_EXIT_RULE"
@@ -71816,7 +71978,7 @@ gate_verb_act() {
     # froze names `쓰기 clickup-comment <ticket>`, so that is what is compared.
     _rv_pargv=$(gate_preauth_argv "$alias" "${@:1:3}")
   else
-    _rv_pargv=$(gate_preauth_argv "$alias" "$@")
+    _rv_pargv=$(gate_preauth_act_argv "$alias" "$@")
   fi
   gate_run_rules "$GATE_ACT_EFFECTIVE" "$alias" "$segment" "$argv" \
     "$_rv_pargv" || rules_rc=$?
