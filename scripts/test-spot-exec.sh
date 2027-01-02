@@ -118,6 +118,7 @@ result() {
     printf 'image=%s\nmachine=Linux x86_64\ntools=git=git version 2.50\n' "${RES_IMAGE:-$(rq image) ami-0123456789abcdef0}"
     printf 'started=%s\nended=1765800100\nexit=%s\noutput_sha256=%s\n' "${RES_STARTED:-1765800050}" "$1" "$(sha < "$OUT/output")"
     [ -z "${RES_ARTIFACT:-}" ] || printf 'artifact=%s\n' "$RES_ARTIFACT"
+    [ -z "${RES_COLLECT+x}" ] || printf 'collect=%s\n' "$RES_COLLECT"
     printf '%s\n' "${RES_END:-end=v1}"
   } > "$OUT/result"
 }
@@ -1014,6 +1015,26 @@ EOF
   fin "./ 와 // 가 든 경로의 결과를 받는다" -:0 완료 0.0000
   chk "그 파일이 결과 디렉터리에 있다" eq "$(cat "$S/run/result/artifact/./dir//f.txt" 2>/dev/null)" art
 
+  sc collect
+  agent <<'EOF'
+mkdir -p "$OUT"
+echo pack > "$OUT/collect.tar.gz"
+RES_COLLECT="ok $(sha < "$OUT/collect.tar.gz") 5 1" result 0
+EOF
+  go
+  fin "회수한 묶음이 있는 결과를 받는다" -:0 완료 0.0000
+  chk "묶음이 결과 디렉터리에 있다" eq "$(cat "$S/run/result/collect.tar.gz" 2>/dev/null)" pack
+  sc collect-fail
+  echo 'RES_COLLECT="fail 회수할 경로가 없다 — dist" result 0' | agent
+  go
+  fin "회수하지 못했다는 결과도 그대로 받는다" -:0 완료 0.0000
+  chk "그때는 묶음을 받으려 하지 않는다" test ! -e "$S/mock/n.run.get.collect.tar.gz" -a -s "$S/run/result/result"
+  sc collect-lost
+  echo 'RES_COLLECT="ok $(echo x | sha) 5 1" result 0' | agent
+  go
+  fin "묶음을 받지 못하면 결과없음과 유실" 결과없음 유실 0.0000
+  chk "묶음이 없는 결과를 넘기지 않는다" test ! -e "$S/run/result/result"
+
   while IFS='|' read -r n v; do
     sc "refuse-$n"
     echo "$v" | agent
@@ -1032,6 +1053,11 @@ EOF
 9|RES_ARTIFACT="a/../b 00" result 0
 10|RES_ARTIFACT=" 00" result 0
 11|RES_ARTIFACT="dir/ 00" result 0
+12|RES_COLLECT="" result 0
+13|RES_COLLECT="ok 00 5 1" result 0
+14|RES_COLLECT="ok $(echo x | sha) 5" result 0
+15|RES_COLLECT="fail " result 0
+16|RES_COLLECT="fail a$(printf '\ncollect=fail b')" result 0
 EOF
 
   sc get-fail
@@ -1329,7 +1355,7 @@ command -v runuser > /dev/null && command -v setsid > /dev/null || need="$need u
 chmod 666 /tmp/calls
 for t in curl git; do
   mv "/usr/bin/$t" "/usr/bin/$t.real"
-  printf '#!/bin/bash\nprintf "%%s\\n" "%s uid=$(id -u) aws=$(env | grep -c ^AWS_) $*" >> /tmp/calls\nexec /usr/bin/%s.real "$@"\n' "$t" "$t" > "/usr/bin/$t"
+  printf '#!/bin/bash\nprintf "%%s\\n" "%s uid=$(id -u) aws=$(env | grep -c ^AWS_) $*" >> /tmp/calls\n[ "$1" != ls-files ] || [ ! -e /srv/cc-spot/slow ] || sleep 600\nexec /usr/bin/%s.real "$@"\n' "$t" "$t" > "/usr/bin/$t"
   chmod 755 "/usr/bin/$t"
 done
 export PATH="/w/ctbin:$PATH" AWS_ACCESS_KEY_ID=root-only AWS_SECRET_ACCESS_KEY=root-only
@@ -1380,6 +1406,7 @@ for d in /w/ct/*/; do
   : > /tmp/calls
   export SPOT_DEADLINE=$(($(date +%s) + $(cat "$d/left")))
   export HOSTQ_TEST_SPOT_KILL_SECS=$(cat "$d/kill-secs" 2>/dev/null || echo 1)
+  export HOSTQ_TEST_SPOT_COLLECT_MAX=$(cat "$d/collect-max" 2>/dev/null || echo 524288000)
   bash /w/spot-agent.sh > "$d/log" 2>&1 &
   agent=$!
   hook=""
@@ -1423,6 +1450,36 @@ ct_req() {
 }
 ct_conf() { printf 'v=1\nlimit_secs=%s\nchunk_secs=1\nend=v1\n' "$1" > "$C/inbox/agent.conf"; }
 rget() { sed -n "s/^$1=//p" "$C/outbox/result" 2>/dev/null; }
+# ct_collect <scenario> <kind> <values of collect, by spaces> <shell text> [<seconds left>]
+ct_collect() {
+  local text=${4//%/%25}
+  ct_sc "$1" "${5:-5400}"
+  ct_conf 600
+  sed 's/^prepare=.*/prepare=mkdir old; echo o > old\/o.txt/' "$inbox/request" > "$C/inbox/request"
+  {
+    printf 'collect_kind=%s\n' "$2"
+    printf '%s\n' "$3" | tr ' ' '\n' | sed 's/^/collect=/'
+    printf 'arg=bash\narg=-c\narg=%s\n' "${text//$'\n'/%0A}"
+  } | ct_req
+}
+# ct_got <label> <scenario> <files, each followed by |>: the files were sent, and
+# the result's line describes the object.
+ct_got() {
+  local got n
+  C="$work/w/ct/$2"
+  rm -rf "$C/x"
+  mkdir "$C/x"
+  tar -xzf "$C/outbox/collect.tar.gz" -C "$C/x" 2>/dev/null
+  got=$(cd "$C/x" && find . ! -type d | LC_ALL=C sort | sed 's,^\./,,' | tr '\n' '|')
+  n=$(printf '%s' "$3" | tr -cd '|' | wc -c)
+  chk "컨테이너 — $1" eq "$got $(rget exit) $(rget collect)" \
+    "$3 0 ok $(sha < "$C/outbox/collect.tar.gz") $(($(wc -c < "$C/outbox/collect.tar.gz"))) $((n))"
+}
+# ct_lost <label> <scenario> <reason>: nothing was sent, for that reason.
+ct_lost() {
+  C="$work/w/ct/$2"
+  chk "컨테이너 — $1" eq "$(rget exit) $(rget collect) $(ls "$C/outbox" | grep -c collect)" "0 fail $3 0"
+}
 # ct_abort <label> <reason>: the agent gave up for that reason, no test command ran.
 ct_abort() {
   if [[ "$(cat "$C/outbox/abort" 2>/dev/null)" == $'v=1\n사유='"$2"$'\nend=v1' && ! -e "$C/outbox/result" \
@@ -1612,6 +1669,26 @@ arg=bash
 arg=-c
 arg=until%20[%20-e%20/tmp/ct.held%20];%20do%20sleep%200.1;%20done;%20echo%20w1;%20echo%20w2%20>&2;%20exit%205
 EOF
+  ct_collect co-new build '*' 'mkdir -p dist node_modules/x .next/cache .next/static web/coverage none; echo a > dist/a.js; chmod 755 dist/a.js
+    ln dist/a.js dist/hard.js; echo b > "dist/가 b.js"; echo s > secret.txt; echo t > a.txt
+    for f in node_modules/x/n .next/cache/c .next/static/s web/coverage/v; do echo x > $f; done'
+  ct_collect co-zero build '*' true
+  ct_collect co-apk gradle-debug '*' 'mkdir -p app/build/outputs/apk app/build/tmp; echo a > app/build/outputs/apk/a.apk; echo t > app/build/tmp/t'
+  ct_collect co-apk-none gradle-debug '*' 'mkdir -p app/build/tmp; echo t > app/build/tmp/t'
+  ct_collect co-path build 'dist ./out//r.txt old' 'mkdir -p dist/node_modules dist/sub/.git out; for f in dist/node_modules/n dist/sub/.git/g dist/sub/s out/r.txt out/other; do echo x > $f; done'
+  ct_collect co-path-none build 'dist nope' 'mkdir dist; echo x > dist/a'
+  ct_collect co-link build '*' 'mkdir dist; ln -s /etc/passwd dist/l'
+  ct_collect co-path-link build 'dist' 'mkdir real; echo x > real/a; ln -s real dist'
+  ct_collect co-path-up build 'up/a' 'mkdir real; echo x > real/a; ln -s real up'
+  ct_collect co-elf build '*' 'mkdir dist; echo x > dist/a; cp /bin/true dist/t'
+  ct_collect co-elf-gradle gradle '*' 'mkdir lib; cp /bin/true lib/t'
+  ct_collect co-big build '*' 'mkdir dist; head -c 5000 /dev/urandom > dist/r'
+  echo 1000 > "$C/collect-max"
+  ct_collect co-exit build '*' 'mkdir dist; echo x > dist/a; exit 3'
+  ct_collect co-closed gradle '*' 'mkdir lib; echo x > lib/a; chmod 000 lib/a'
+  ct_collect co-control build '*' 'mkdir dist; echo x > "dist/$(printf "a\tb")"'
+  ct_collect co-slow build '*' 'mkdir dist; echo x > dist/a; : > ~/slow' 280
+  ct_conf 10
 
   timed 1800 docker run --rm --init --name "$ct_name" --cap-add NET_ADMIN -e "OWNER=$(id -u):$(id -g)" \
     -v "$work/w:/w" ubuntu:24.04 bash /w/inner.sh > "$work/ct.log" 2>&1
@@ -1709,6 +1786,32 @@ EOF
   chk "컨테이너 — 남이 쓰기 쪽을 쥐고 있어도 결과와 출력이 올라간다" \
     eq "$(cat "$C/outbox/output" 2>/dev/null)/$(rget exit)" $'w1\nw2/5'
   chk "컨테이너 — 쓰기 쪽이 남아 있었다고 로그에 남긴다" grep -qF "$held" "$C/log"
+
+  ct_got "명령이 새로 만든 추적하지 않는 파일만 모은다" co-new '.next/static/s|dist/a.js|dist/hard.js|dist/가 b.js|secret.txt|'
+  chk "컨테이너 — 모은 파일의 내용과 실행 비트가 그대로다" \
+    eq "$(cat "$C/x/dist/hard.js" "$C/x/dist/가 b.js") $([[ -x "$C/x/dist/a.js" && ! -x "$C/x/secret.txt" ]] && echo y)" $'a\nb y'
+  chk "컨테이너 — 묶음의 항목은 모두 일반 파일이다" eq "$(tar -tvzf "$C/outbox/collect.tar.gz" | cut -c 1 | sort -u)" -
+  chk "컨테이너 — collect 줄은 end 바로 앞이다" eq "$(tail -n 2 "$C/outbox/result" | sed 's/=.*//' | tr '\n' ' ')" "collect end "
+  chk "컨테이너 — 묶음을 result 보다 먼저 올린다" eq "$(tail -n 2 "$C/aws.log" | cut -d ' ' -f 4 | sed 's,.*/,,' | tr '\n' ' ')" "collect.tar.gz result "
+  chk "컨테이너 — 파일 목록은 테스트 사용자의 git 이 만든다" \
+    eq "$(grep '^git .* ls-files ' "$C/calls" | cut -d ' ' -f 1-3)" "git uid=$(cat "$C/uid") aws=0"
+  ct_got "만든 파일이 없으면 0개로 성공이다" co-zero ''
+  ct_got "gradle-debug 는 build/outputs 아래만 모은다" co-apk 'app/build/outputs/apk/a.apk|'
+  ct_lost "gradle-debug 에서 모을 것이 없으면 실패다" co-apk-none "build/outputs 아래에 새로 만든 파일이 없다"
+  ct_got "지정한 경로는 오래된 파일까지 모으고 .git 만 뺀다" co-path 'dist/node_modules/n|dist/sub/s|old/o.txt|out/r.txt|'
+  ct_lost "지정한 경로가 없으면 실패다" co-path-none "회수할 경로가 없다 — nope"
+  ct_lost "새로 만든 심볼릭 링크가 있으면 실패다" co-link "심볼릭 링크가 있다 — dist/l"
+  ct_lost "지정한 경로가 심볼릭 링크면 실패다" co-path-link "회수할 경로에 심볼릭 링크가 있다 — dist"
+  ct_lost "지정한 경로의 상위가 심볼릭 링크면 실패다" co-path-up "회수할 경로에 심볼릭 링크가 있다 — up/a"
+  ct_lost "Gradle 이 아닌 빌드의 ELF 파일은 실패다" co-elf "맥에서 쓸 수 없는 ELF 파일이 있다 — dist/t"
+  ct_got "Gradle 빌드의 ELF 파일은 모은다" co-elf-gradle 'lib/t|'
+  ct_lost "압축한 크기가 상한을 넘으면 실패다" co-big "압축한 크기가 1000바이트를 넘는다"
+  ct_lost "테스트 사용자가 읽을 수 없는 파일이 있으면 실패다" co-closed "파일을 묶지 못했다"
+  ct_lost "이름에 제어 문자가 있으면 실패다" co-control "파일 이름에 제어 문자가 있다"
+  ct_lost "모으는 시간이 모자라면 실패다" co-slow "시간 안에 모으지 못했다"
+  C="$work/w/ct/co-exit"
+  chk "컨테이너 — 0 이 아닌 종료 코드면 모으지 않는다" \
+    eq "$(rget exit) $(rget collect) $(ls "$C/outbox" | grep -c collect) $(grep -c ' ls-files ' "$C/calls")" "3  0 0"
 }
 
 # --- run the groups -----------------------------------------------------------------------------

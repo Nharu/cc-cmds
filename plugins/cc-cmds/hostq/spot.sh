@@ -49,15 +49,25 @@
 # spot.sh makes the run directory
 # ${XDG_STATE_HOME:-$HOME/.local/state}/cc-cmds/spot/run/<id>/ with request/
 # (holding the finished `request` file) and the empty result/; the executor
-# writes result/result, result/output, result/artifact/<path> and its own
-# verdict file exec-verdict in the run directory, which only spot.sh reads.
-# Run directories older than 30 days are removed when `run` starts.
+# writes result/result, result/output, result/artifact/<path>,
+# result/collect.tar.gz and its own verdict file exec-verdict in the run
+# directory, which only spot.sh reads. Run directories older than 30 days are
+# removed when `run` starts.
+#
+# A block's `collect` lines (`*`, or paths from the top level of the work tree)
+# bring the files a build made back to the same paths here. They go into the
+# request only for a command sp_cmd_kind knows as one that makes files, and the
+# files are placed only when that command ended with 0: files are written or
+# replaced, none is removed. When they cannot be brought back although the
+# command ended with 0, the run is 돌았음 with 종료코드 1, and a received
+# result/collect.tar.gz stays in the run directory.
 #
 # What spot.sh relies on in files other tickets own; whoever changes those
 # files keeps these:
 #   1. classify.sh beside this file defines hq_split, _hq_load_words,
-#      hq_strip, _hq_sub and _hq_trim, with the globals HQ_N, HQ_RAW,
-#      HQ_WORDS, HQ_W, HQ_US, HQ_SUB, HQ_SUBI and HQ_TRIM as used here.
+#      hq_strip, _hq_sub, _hq_trim, _hq_make_targets and _hq_watch_at, with the
+#      globals HQ_N, HQ_RAW, HQ_WORDS, HQ_OTHERSEP, HQ_W, HQ_US, HQ_NEG,
+#      HQ_SUB, HQ_SUBI, HQ_MT and HQ_TRIM as used here.
 #      Without them every command stays (설정오류) and ready answers
 #      도구없음. scripts/test-spot.sh checks their results on the real file.
 #   2. `hostq.sh run` never ends with 0 or 1 by itself: those come only from
@@ -72,6 +82,8 @@
 #
 # Compatibility: bash 3.2 — no associative arrays, no `mapfile`.
 
+# The caller's own umask, for the files placed in the work tree.
+SP_UMASK=$(umask)
 umask 077
 
 SP_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
@@ -91,7 +103,7 @@ SP_PERL='$SIG{INT} = "DEFAULT"; $SIG{QUIT} = "DEFAULT"; exec { $ARGV[0] } @ARGV 
 SP_CLS_OK=0
 if [ -f "$SP_DIR/classify.sh" ] && . "$SP_DIR/classify.sh" 2>/dev/null; then
   SP_CLS_OK=1
-  for _sp_f in hq_split _hq_load_words hq_strip _hq_sub _hq_trim; do
+  for _sp_f in hq_split _hq_load_words hq_strip _hq_sub _hq_trim _hq_make_targets _hq_watch_at; do
     declare -F "$_sp_f" > /dev/null 2>&1 || SP_CLS_OK=0
   done
 fi
@@ -241,6 +253,7 @@ sp_block_new() {
   SP_B_SEND[i]=""
   SP_B_ENV[i]=""
   SP_B_ARTIFACT[i]=""
+  SP_B_COLLECT[i]=""
   SP_NB=$((i + 1))
 }
 
@@ -248,6 +261,13 @@ sp_block_new() {
 sp_artifact_ok() {
   case "$1" in ''|/*|*..*|*[[:space:]]*) return 1 ;; esac
   return 0
+}
+
+# 0 when $1 is a value of `collect`: `*`, or a path without one.
+sp_collect_ok() {
+  [ "$1" != '*' ] || return 0
+  case "$1" in *'*'*) return 1 ;; esac
+  sp_artifact_ok "$1"
 }
 
 # Loads the registration file once per process. SP_CONF_STATE is none (no
@@ -263,6 +283,7 @@ sp_conf_load() {
   SP_B_NAME=(); SP_B_LINE=(); SP_B_ERR=(); SP_B_SEEN=(); SP_B_ENABLED=(); SP_B_IMAGE=()
   SP_B_PREPARE=(); SP_B_BASE=(); SP_B_REQUEST=(); SP_B_IMPORT=(); SP_B_MACOS=(); SP_B_SECRET=()
   SP_B_LOCAL=(); SP_B_COMMIT=(); SP_B_SEND=(); SP_B_ENV=(); SP_B_ARTIFACT=()
+  SP_B_COLLECT=()
   [ -e "$SP_CONF" ] || [ -L "$SP_CONF" ] || return 0
   if [ -z "$(find -L "$SP_CONF" -maxdepth 0 -type f -perm 600 2>/dev/null)" ] || [ ! -O "$SP_CONF" ]; then
     SP_CONF_SHA=$(sp_sha "$SP_CONF" 2>/dev/null) || SP_CONF_SHA=""
@@ -342,6 +363,13 @@ sp_conf_load() {
       artifact)
         sp_artifact_ok "$val" || sp_block_error "$cur" "${n}줄 — artifact 가 절대 경로이거나 .. 이나 공백 문자를 품음"
         SP_B_ARTIFACT[cur]="${SP_B_ARTIFACT[$cur]}$val"$'\n'
+        ;;
+      collect)
+        sp_collect_ok "$val" || sp_block_error "$cur" "${n}줄 — collect 가 * 도 아니고 상대 경로도 아님"
+        case "${SP_B_COLLECT[$cur]}$val" in
+          '*'$'\n'*|*$'\n''*') sp_block_error "$cur" "${n}줄 — collect 의 * 는 다른 collect 줄과 함께 쓰지 않음" ;;
+        esac
+        SP_B_COLLECT[cur]="${SP_B_COLLECT[$cur]}$val"$'\n'
         ;;
       *) sp_block_error "$cur" "${n}줄 — 모르는 키" ;;
     esac
@@ -529,7 +557,7 @@ sp_scan_text() {
 # Scans the words in HQ_W: the command itself when $3 is 0, else a piece of
 # shell text at depth $2 whose text as written is $1.
 sp_scan_words() {
-  local raw=$1 depth=$2 piece=$3 n0 k w b str found i sub stripped
+  local raw=$1 depth=$2 piece=$3 n0 k w b str sub stripped
   local -a orig own
   orig=("${HQ_W[@]}")
   for w in ${orig[@]+"${orig[@]}"}; do sp_double_word "$w"; done
@@ -577,23 +605,329 @@ sp_scan_words() {
       sp_scan_text "$str" $((depth + 1))
       ;;
     bash|sh|zsh|dash|ksh)
-      found=0
-      i=1
-      while [ "$i" -lt "${#HQ_W[@]}" ]; do
-        w=${HQ_W[$i]}
-        case "$w" in
-          --*) i=$((i + 1)) ;;
-          -o|+o|-O|+O) i=$((i + 2)) ;;
-          -*c*) str=${HQ_W[$((i + 1))]:-}; found=1; break ;;
-          -*) i=$((i + 1)) ;;
-          *) break ;;
-        esac
-      done
-      [ "$found" = 0 ] || sp_scan_text "$str" $((depth + 1))
+      if sp_shell_text; then sp_scan_text "$SP_TEXT" $((depth + 1)); fi
       ;;
   esac
   return 0
 }
+
+# SP_TEXT: the command string a shell in HQ_W is given with -c; 1 when it is
+# given none, with SP_TEXT_AT the index of its first word that is no option.
+sp_shell_text() {
+  local i=1
+  SP_TEXT=""
+  while [ "$i" -lt "${#HQ_W[@]}" ]; do
+    case "${HQ_W[$i]}" in
+      --*) i=$((i + 1)) ;;
+      -o|+o|-O|+O) i=$((i + 2)) ;;
+      -*c*) SP_TEXT=${HQ_W[$((i + 1))]:-}; return 0 ;;
+      -*) i=$((i + 1)) ;;
+      *) break ;;
+    esac
+  done
+  SP_TEXT_AT=$i
+  return 1
+}
+
+# --- the kind of a command -----------------------------------------------------------
+
+# 0 when shell text $1 has no redirection but to or from /dev/null and `2>&1`,
+# and nothing the shell would expand with `$` or a backtick. hq_split drops
+# redirections without a mark, so they are looked for in the text as written.
+sp_text_plain() {
+  local LC_ALL=C
+  local s=$1 i=0 q="" c nx w="" rest t
+  # w is the word being read, with an x for each quoted part.
+  while [ "$i" -lt "${#s}" ]; do
+    c=${s:i:1}
+    i=$((i + 1))
+    nx=${s:i:1}
+    if [ "$q" = s ]; then
+      [ "$c" != "'" ] || q=""
+      continue
+    fi
+    case "$c" in
+      '\') i=$((i + 1)); w="${w}x"; continue ;;
+      '`') return 1 ;;
+      '$')
+        case "$nx" in [A-Za-z0-9_]|'{'|'('|'['|'@'|'*'|'#'|'?'|'!'|'$'|'-') return 1 ;; esac
+        if [ -z "$q" ]; then case "$nx" in "'"|'"') return 1 ;; esac; fi
+        w="${w}x"
+        continue
+        ;;
+    esac
+    if [ "$q" = d ]; then
+      [ "$c" != '"' ] || q=""
+      continue
+    fi
+    case "$c" in
+      "'") q=s; w="${w}x" ;;
+      '"') q=d; w="${w}x" ;;
+      ' '|$'\t'|$'\n') w="" ;;
+      '#')
+        if [ -n "$w" ]; then
+          w="$w$c"
+        else
+          rest=${s:i}
+          t=${rest%%$'\n'*}
+          i=$((i + ${#t}))
+        fi
+        ;;
+      '<'|'>')
+        rest=${s:i}
+        if [ "$w$c" = '2>' ]; then
+          case "$rest" in '&1'|'&1'[[:space:]]*|'&1&&'*) i=$((i + 2)); w=""; continue ;; esac
+        fi
+        if [ "$c$nx" = '>>' ]; then i=$((i + 1)); rest=${rest#?}; fi
+        t=${rest%%[! $'\t']*}
+        i=$((i + ${#t}))
+        rest=${rest#"$t"}
+        case "$rest" in /dev/null|/dev/null[[:space:]]*|'/dev/null&&'*) i=$((i + 9)); w="" ;; *) return 1 ;; esac
+        ;;
+      *) w="$w$c" ;;
+    esac
+  done
+  return 0
+}
+
+# SP_TP: path $2 as seen from directory $1, both from the top level, without
+# `.`, `..` and empty components; 1 when it leaves the top level.
+sp_tree_path() {
+  local rest="$1/$2" comp out=""
+  while [ -n "$rest" ]; do
+    comp=${rest%%/*}
+    if [ "$comp" = "$rest" ]; then rest=""; else rest=${rest#*/}; fi
+    case "$comp" in
+      ''|.) ;;
+      ..)
+        [ -n "$out" ] || return 1
+        case "$out" in */*) out=${out%/*} ;; *) out="" ;; esac
+        ;;
+      *) out="${out:+$out/}$comp" ;;
+    esac
+  done
+  SP_TP=$out
+}
+
+# Looks at every word of HQ_W: 1 when one names a place outside the work tree
+# (an absolute path not below the top level, the home directory) or asks for a
+# watch mode. An argument that writes to files here sets SP_CMD_LOCAL.
+sp_kind_words() {
+  local w v top=${SP_TOP%/}
+  for w in "${HQ_W[@]}"; do
+    case "$w" in
+      -u|--updateSnapshot|--update|--fix|--write|--outputFile*|--coverage*|--reporter-output*|--output*) SP_CMD_LOCAL=1 ;;
+      --watch|--watchAll|--watch=true|--watchAll=true) return 1 ;;
+      *'$HOME'*|*'${HOME'*) return 1 ;;
+    esac
+    v=$w
+    case "$w" in
+      -?/*|-?'~'*) v=${w:2} ;;
+      *=/*|*='~'*) v=${w#*=} ;;
+    esac
+    case "$v" in
+      '~'*) return 1 ;;
+      /dev/null|"$top") ;;
+      "$top"/*) case "$v/" in */../*) return 1 ;; esac ;;
+      /*) return 1 ;;
+    esac
+  done
+  return 0
+}
+
+# SP_PK: the kind of npm script $1, empty when it is not known.
+sp_script_kind() {
+  local more words x
+  SP_PK=""
+  case "$1" in
+    *:*)
+      more=$(printf '%s' "${1#*:}" | tr '[:upper:]' '[:lower:]')
+      words=" ${more//[:._-]/ } "
+      for x in android ios e2e watch eval release deploy dev serve publish; do
+        case "$words" in *" $x "*) return 0 ;; esac
+      done
+      ;;
+  esac
+  case "${1%%:*}" in
+    test|lint|typecheck|type-check|check|tsc) SP_PK=test ;;
+    build) SP_PK=build ;;
+  esac
+}
+
+# SP_PK: the kind of the tool at index $1 of HQ_W, run through npx or pnpm exec.
+sp_tool_kind() {
+  local i=$1
+  SP_PK=""
+  if _hq_watch_at "$i"; then return 0; fi
+  case "${HQ_W[$i]:-}" in
+    jest|eslint) SP_PK=test ;;
+    vitest) [ "${HQ_W[$((i + 1))]:-}" != run ] || SP_PK=test ;;
+    tsc)
+      SP_PK=build
+      while [ "$i" -lt "${#HQ_W[@]}" ]; do
+        if [ "${HQ_W[$i]}" = --noEmit ] && [ "${HQ_W[$((i + 1))]:-}" != false ]; then SP_PK=test; fi
+        i=$((i + 1))
+      done
+      ;;
+  esac
+}
+
+# SP_PK: the kind of the `make` command in HQ_W; every target has to be known.
+sp_make_kind() {
+  local i t kind=test
+  SP_PK=""
+  _hq_make_targets
+  [ "${#HQ_MT[@]}" -gt 0 ] || return 0
+  for i in "${HQ_MT[@]}"; do
+    t=${HQ_W[$i]}
+    case "$t" in
+      test|test-*|check|check-cheap|lint|lint-*|typecheck) ;;
+      build|build-*) kind=build ;;
+      run/*/*) case "${t##*/}" in test-*.sh) ;; *) return 0 ;; esac ;;
+      *) return 0 ;;
+    esac
+  done
+  SP_PK=$kind
+}
+
+# SP_PK: test when path $3 from directory $2 is a file of commit $1 with the
+# name of a test or lint script.
+sp_file_kind() {
+  local p=$3 dir=$2 st
+  SP_PK=""
+  case "${p##*/}" in test-*.sh|*-test.sh|lint-*.sh) ;; *) return 0 ;; esac
+  case "$p" in "${SP_TOP%/}"/*) p=${p#"${SP_TOP%/}"/}; dir="" ;; esac
+  sp_tree_path "$dir" "$p" || return 0
+  st=$(sp_git ls-tree --full-tree "$1" -- "$SP_TP" 2>/dev/null) || return 0
+  case "$st" in 100644\ blob\ *|100755\ blob\ *) SP_PK=test ;; esac
+}
+
+# SP_PK: the kind of the Gradle command in HQ_W, judged against commit $1. A
+# task that makes files sets SP_CMD_OUT.
+sp_gradle_kind() {
+  local i=1 t list debug=0 other=0 out=0
+  SP_PK=""
+  while [ "$i" -lt "${#HQ_W[@]}" ]; do
+    case "${HQ_W[$i]}" in -t|--continuous) return 0 ;; esac
+    i=$((i + 1))
+  done
+  i=1
+  while :; do
+    _hq_sub "$i" "-p --project-dir -b --build-file -c --settings-file -g --gradle-user-home -I --init-script -x --exclude-task -P --project-prop -D --system-prop -F --dependency-verification -M --write-verification-metadata --console --max-workers --warning-mode --priority --include-build --project-cache-dir --configuration-cache-problems --tests"
+    [ -n "$HQ_SUB" ] || break
+    i=$((HQ_SUBI + 1))
+    t=${HQ_SUB##*:}
+    case "$t" in
+      assemble*Debug|bundle*Debug) debug=1 ;;
+      test*|check) other=1 ;;
+      lint*) other=1; case "$t" in lintFix*) SP_CMD_LOCAL=1 ;; esac ;;
+      build|assemble|jar|bootJar)
+        # In an Android project these make the release variant too.
+        list=$(sp_git ls-tree -r --name-only --full-tree "$1" 2>/dev/null) || return 0
+        case "/${list//$'\n'//}/" in */AndroidManifest.xml/*|*/AndroidManifest.xml\"/*) return 0 ;; esac
+        other=1
+        out=1
+        ;;
+      *) return 0 ;;
+    esac
+  done
+  case "$debug$other" in
+    10) SP_PK=gradle-debug; SP_CMD_OUT=1 ;;
+    01) SP_PK=gradle; [ "$out" = 0 ] || SP_CMD_OUT=1 ;;
+  esac
+}
+
+# SP_PK: the kind of the one command in HQ_W, run from directory $2 of commit $1.
+sp_piece_kind() {
+  local i opts="--prefix -C --dir --cwd --filter -F --workspace"
+  SP_PK=""
+  case "${HQ_W[0]}" in
+    npm|pnpm|yarn)
+      # `-w` takes a name in npm and none in pnpm.
+      [ "${HQ_W[0]}" != npm ] || opts="$opts -w"
+      _hq_sub 1 "$opts"
+      case "$HQ_SUB" in
+        test) SP_PK=test ;;
+        run|run-script)
+          _hq_sub $((HQ_SUBI + 1)) "$opts"
+          sp_script_kind "$HQ_SUB"
+          ;;
+        exec)
+          [ "${HQ_W[0]}" = pnpm ] || return 0
+          _hq_sub $((HQ_SUBI + 1)) ""
+          sp_tool_kind "$HQ_SUBI"
+          ;;
+      esac
+      ;;
+    npx)
+      _hq_sub 1 "-p --package"
+      for i in "${HQ_W[@]:1:HQ_SUBI-1}"; do
+        case "$i" in -c|--call|--call=*) return 0 ;; esac
+      done
+      sp_tool_kind "$HQ_SUBI"
+      ;;
+    make) sp_make_kind ;;
+    bash) if ! sp_shell_text; then sp_file_kind "$1" "$2" "${HQ_W[$SP_TEXT_AT]:-}"; fi ;;
+    gradle|gradlew|*/gradlew) sp_gradle_kind "$1" ;;
+    */*) sp_file_kind "$1" "$2" "${HQ_W[0]}" ;;
+  esac
+}
+
+# The kind of argv "${@:2}" run from the top level, judged against commit $1.
+# SP_CMD_KIND is test, build, gradle or gradle-debug, or empty for a command
+# that is not known, whose exit status does not speak for all of it, or that
+# reaches outside the work tree. SP_CMD_OUT is 1 when the command makes files
+# worth bringing back, SP_CMD_LOCAL 1 when an argument writes to files here.
+sp_cmd_kind() {
+  local commit=$1 text=0 n=1 i=0 k w dir="" kinds=" " x
+  local -a orig
+  shift
+  SP_CMD_KIND=""
+  SP_CMD_LOCAL=0
+  SP_CMD_OUT=0
+  HQ_W=("$@")
+  hq_strip
+  [ "${#HQ_W[@]}" -gt 0 ] && [ "$HQ_NEG" = 0 ] || return 0
+  case "${HQ_W[0]##*/}" in
+    bash|sh|zsh|dash|ksh)
+      if sp_shell_text; then
+        text=1
+        _hq_trim "$SP_TEXT"
+        sp_text_plain "$HQ_TRIM" && hq_split "$HQ_TRIM" && [ "$HQ_OTHERSEP" = 0 ] || return 0
+        n=$HQ_N
+      fi
+      ;;
+  esac
+  while [ "$i" -lt "$n" ]; do
+    [ "$text" = 0 ] || _hq_load_words "$i"
+    i=$((i + 1))
+    if [ "$i" = 1 ] && [ "$n" -gt 1 ] && [ "${HQ_W[0]}" = cd ]; then
+      [ "${#HQ_W[@]}" = 2 ] || return 0
+      case "${HQ_W[1]}" in ''|/*|-*|'~'*) return 0 ;; esac
+      sp_tree_path "" "${HQ_W[1]}" || return 0
+      dir=$SP_TP
+      continue
+    fi
+    orig=("${HQ_W[@]}")
+    hq_strip
+    [ "${#HQ_W[@]}" -gt 0 ] && [ "$HQ_NEG" = 0 ] || return 0
+    if [ "$i" -lt "$n" ]; then
+      # The shell runs nothing after `exec`.
+      k=$((${#orig[@]} - ${#HQ_W[@]}))
+      for w in ${orig[@]+"${orig[@]:0:k}"}; do [ "$w" != exec ] || return 0; done
+    fi
+    sp_kind_words || return 0
+    sp_piece_kind "$commit" "$dir"
+    [ -n "$SP_PK" ] || return 0
+    [ "$SP_PK" != build ] || SP_CMD_OUT=1
+    kinds="$kinds$SP_PK "
+  done
+  for x in gradle-debug gradle build test; do
+    case "$kinds" in *" $x "*) SP_CMD_KIND=$x; return 0 ;; esac
+  done
+}
+
+# --- the verdict -----------------------------------------------------------------------
 
 # Classifies argv "$@" run from the current directory with SP_TOP as the top
 # level. The commit judged is SP_AT when SP_FIXED is 1 (empty: none), else
@@ -899,11 +1233,31 @@ sp_read_exec_verdict() {
   return 0
 }
 
+# SP_REQ_COLLECT: the request lines that ask for the files command "$@" makes,
+# empty when the block has no `collect` or there is nothing to bring back.
+sp_collect_lines() {
+  local l=${SP_B_COLLECT[$SP_BI]}
+  SP_REQ_COLLECT=""
+  [ -n "$l" ] || return 0
+  sp_cmd_kind "$SP_COMMIT" "$@"
+  if [ -z "$SP_CMD_KIND" ]; then
+    sp_msg "알아보지 못한 명령이라 결과를 회수하지 않는다"
+    return 0
+  fi
+  [ "$SP_CMD_OUT" = 1 ] || return 0
+  SP_REQ_COLLECT="collect_kind=$SP_CMD_KIND"$'\n'
+  while [ -n "$l" ]; do
+    SP_REQ_COLLECT="${SP_REQ_COLLECT}collect=${l%%$'\n'*}"$'\n'
+    l=${l#*$'\n'}
+  done
+}
+
 # Writes the request file; its end line is left to the request command when
 # one is called ($1 is 1). 1 when a value cannot be found.
 sp_write_request() {
   local withend=$1 tree base bb created body a nm l skip i
   shift
+  sp_collect_lines "$@"
   tree=$(sp_git rev-parse --verify -q "$SP_COMMIT^{tree}" 2>/dev/null) || return 1
   base=없음
   bb=없음
@@ -942,6 +1296,7 @@ mac_share=없음
     body="${body}artifact=${l%%$'\n'*}"$'\n'
     l=${l#*$'\n'}
   done
+  body="$body$SP_REQ_COLLECT"
   for nm in ${SP_ENV_NAMES[@]+"${SP_ENV_NAMES[@]}"}; do
     body="${body}env=$nm=${!nm}"$'\n'
   done
@@ -976,7 +1331,7 @@ mac_share=없음
 # Checks the request file before it is sent; 1 with a reason line when it is
 # not one this front end would send.
 sp_check_request() {
-  local f="$SP_RUN/request/request" line key val n=0 last="" seen=" " fixed="" args="" base="" bb="" re
+  local f="$SP_RUN/request/request" line key val n=0 last="" seen=" " fixed="" args="" collect="" base="" bb="" re
   [ -f "$f" ] && [ ! -L "$f" ] || { sp_msg "요청 파일이 없다"; return 1; }
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1))
@@ -1017,6 +1372,7 @@ sp_check_request() {
         [[ "$val" =~ $re ]] || { sp_msg "요청의 env 형식이 틀렸다"; return 1; }
         ;;
       arg) args="$args$line"$'\n' ;;
+      collect_kind|collect) collect="$collect$line"$'\n' ;;
       hook.*)
         re='^hook\.[A-Za-z0-9_.-]+$'
         [[ "$key" =~ $re ]] || { sp_msg "요청의 키 $key 형식이 틀렸다"; return 1; }
@@ -1033,8 +1389,8 @@ sp_check_request() {
     sp_msg "요청의 base 와 base_branch 가 짝이 맞지 않는다"
     return 1
   fi
-  if [ "$fixed" != "$SP_REQ_FIXED" ] || [ "$args" != "$SP_REQ_ARGS" ]; then
-    sp_msg "요청 명령이 앞단이 정한 값(v, id, repo, created, commit, tree, image, arg)을 바꿨다"
+  if [ "$fixed" != "$SP_REQ_FIXED" ] || [ "$args" != "$SP_REQ_ARGS" ] || [ "$collect" != "$SP_REQ_COLLECT" ]; then
+    sp_msg "요청 명령이 앞단이 정한 값(v, id, repo, created, commit, tree, image, collect_kind, collect, arg)을 바꿨다"
     return 1
   fi
   return 0
@@ -1066,12 +1422,14 @@ sp_plain_under() {
 
 # Checks the executor's result against the request. SP_CHECK is the reason
 # when it returns 1 (결과없음, 결과거부 or 미완); SP_R_EXIT and SP_R_STARTED
-# hold the remote exit status and start time.
+# hold the remote exit status and start time, SP_R_COLLECT the value of the
+# `collect` line, empty when no files were asked for or the command failed.
 sp_check_result() {
   local d="$SP_RUN/result" f="$SP_RUN/result/result" line key val n=0 last="" seen=" " re
   local id="" rsha="" commit="" tree="" image="" exit="" osha="" started="" ended="" machine=""
-  local arts="" reqarts="" p s want ue
+  local arts="" reqarts="" p s want ue collect=""
   SP_CHECK=결과거부
+  SP_R_COLLECT=""
   if [ ! -f "$f" ] || [ -L "$f" ]; then SP_CHECK=결과없음; return 1; fi
   while IFS= read -r line || [ -n "$line" ]; do
     n=$((n + 1))
@@ -1081,7 +1439,7 @@ sp_check_result() {
     key=${line%%=*}
     val=${line#*=}
     case "$key" in
-      v|id|request_sha256|commit|tree|image|machine|started|ended|exit|output_sha256|end)
+      v|id|request_sha256|commit|tree|image|machine|started|ended|exit|output_sha256|collect|end)
         case "$seen" in *" $key "*) sp_msg "결과의 키 $key 가 두 번 나온다"; return 1 ;; esac
         seen="$seen$key "
         ;;
@@ -1114,6 +1472,11 @@ sp_check_result() {
         re='^[^ ]+ [0-9a-f]{64}$'
         [[ "$val" =~ $re ]] || { sp_msg "결과의 artifact 형식이 틀렸다"; return 1; }
         arts="$arts$val"$'\n'
+        ;;
+      collect)
+        collect=$val
+        re='^(ok [0-9a-f]{64} [0-9]{1,12} [0-9]{1,9}|fail .*[^ ].*)$'
+        { [[ "$val" =~ $re ]] && [[ "$val" != *[[:cntrl:]]* ]]; } || { sp_msg "결과의 collect 형식이 틀렸다"; return 1; }
         ;;
       end) [ "$val" = v1 ] || { sp_msg "결과의 end 가 v1 이 아니다"; return 1; } ;;
       *) sp_msg "결과에 모르는 키 $key 가 있다"; return 1 ;;
@@ -1163,6 +1526,23 @@ sp_check_result() {
       *) sp_msg "요청한 파일이 결과 기록에 없다 — $p" ;;
     esac
   done
+  if [ -n "$SP_REQ_COLLECT" ] && [ "$exit" = 0 ]; then
+    if [ -z "$collect" ]; then sp_msg "결과에 키 collect 가 없다"; return 1; fi
+    case "$collect" in
+      ok\ *)
+        p="$d/collect.tar.gz"
+        read -r _ s n _ <<< "$collect"
+        if [ ! -f "$p" ] || [ -L "$p" ] || [ "$(($(wc -c < "$p")))" != "$((10#$n))" ] || [ "$(sp_sha "$p")" != "$s" ]; then
+          sp_msg "가져온 collect.tar.gz 가 일반 파일이 아니거나 크기나 sha256 이 다르다"
+          return 1
+        fi
+        ;;
+    esac
+  elif [ -n "$collect" ]; then
+    sp_msg "요청하지 않은 collect 가 결과에 있다"
+    return 1
+  fi
+  SP_R_COLLECT=$collect
   SP_R_EXIT=$exit
   SP_R_STARTED=$started
   ue=$(sp_req_value undecided_exit) || ue=없음
@@ -1178,8 +1558,150 @@ sp_check_result() {
   return 0
 }
 
+# Places the files below directory $ARGV[0], $ARGV[1] of them, at the same paths
+# below $ARGV[2]. $ARGV[3] is a file holding the paths the commit tracks, each
+# ended by NUL, and $ARGV[4] the umask for what is made. Names are compared the
+# way a Mac's file system does, without regard to case or to how an accent is
+# composed. Every file is copied beside its destination first and all are then
+# renamed, so a copy that fails leaves the work tree as it was. Exit status: 0
+# when all files are in place, 2 when they do not fit this work tree, 3 when the
+# directory is not what was announced or writing failed.
+SP_PLACE_PERL='
+use strict;
+use warnings;
+use Encode ();
+use Fcntl qw(O_WRONLY O_CREAT O_EXCL O_NOFOLLOW);
+use Unicode::Normalize ();
+my ($src, $count, $top, $list, $mask) = @ARGV;
+my (@files, @made, @tmp, $stop);
+$SIG{$_} = sub { $stop = 1 } for qw(TERM INT HUP);
+sub say_err { print STDERR "spot: ", @_, "\n" }
+sub undo {
+  unlink grep { defined } @tmp;
+  rmdir for reverse @made;
+}
+sub refuse { say_err(@_); undo(); exit 3 }
+sub misfit { say_err("결과를 회수하지 못했다 — ", @_); exit 2 }
+sub folded {
+  my $s = Encode::decode("UTF-8", $_[0]);
+  return Unicode::Normalize::NFC(lc Unicode::Normalize::NFD($s));
+}
+my @dirs = ("");
+while (@dirs) {
+  my $d = shift @dirs;
+  opendir my $h, "$src/$d" or refuse("푼 결과를 읽지 못했다 — $!");
+  for my $n (sort readdir $h) {
+    next if $n eq "." || $n eq "..";
+    my $p = $d eq "" ? $n : "$d/$n";
+    refuse("결과 파일의 이름을 쓸 수 없다") if $n =~ /[\x00-\x1f\x7f]/ || lc $n eq ".git";
+    lstat "$src/$p" or refuse("푼 결과를 읽지 못했다 — $!");
+    if (-l _) { refuse("결과에 일반 파일이 아닌 것이 있다 — $p") }
+    elsif (-d _) { push @dirs, $p }
+    elsif (-f _) { push @files, $p }
+    else { refuse("결과에 일반 파일이 아닌 것이 있다 — $p") }
+  }
+}
+refuse("푼 결과의 파일 수가 기록과 다르다") if @files != $count;
+my %tracked;
+open my $l, "<:raw", $list or refuse("커밋의 파일 목록을 읽지 못했다 — $!");
+{ local $/ = "\0"; while (<$l>) { chomp; $tracked{folded($_)} = 1 } }
+my (%seen, @new);
+for my $p (@files) {
+  my @part = split m{/}, $p;
+  pop @part;
+  my $d = "";
+  for my $c (@part) {
+    $d = $d eq "" ? $c : "$d/$c";
+    next if $seen{$d}++;
+    misfit("커밋이 추적하는 파일의 자리다 — $d") if $tracked{folded($d)};
+    if (lstat "$top/$d") {
+      misfit("상위 경로에 심볼릭 링크가 있다 — $d") if -l _;
+      misfit("상위 경로가 디렉터리가 아니다 — $d") unless -d _;
+    } else { push @new, $d }
+  }
+  misfit("커밋이 추적하는 파일이다 — $p") if $tracked{folded($p)};
+  misfit("놓을 자리에 일반 파일이 아닌 것이 있다 — $p") if lstat "$top/$p" and !-f _;
+}
+umask oct $mask;
+for my $d (@new) {
+  mkdir "$top/$d" or refuse("디렉터리를 만들지 못했다 — $d: $!");
+  push @made, "$top/$d";
+}
+for my $i (0 .. $#files) {
+  my $p = $files[$i];
+  refuse("신호를 받아 놓지 않는다") if $stop;
+  (my $t = "$top/$p") =~ s{[^/]*$}{.spot-collect.$$.$i};
+  open my $in, "<:raw", "$src/$p" or refuse("푼 결과를 읽지 못했다 — $p: $!");
+  my $mode = -x $in ? 0777 : 0666;
+  sysopen my $to, $t, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, $mode or refuse("복사하지 못했다 — $p: $!");
+  $tmp[$i] = $t;
+  binmode $to;
+  while (1) {
+    my $n = sysread $in, my $buf, 1 << 20;
+    next if !defined $n && $!{EINTR};
+    refuse("푼 결과를 읽지 못했다 — $p: $!") unless defined $n;
+    last unless $n;
+    print $to $buf or refuse("복사하지 못했다 — $p: $!");
+  }
+  close $to or refuse("복사하지 못했다 — $p: $!");
+}
+refuse("신호를 받아 놓지 않는다") if $stop;
+for my $i (0 .. $#files) {
+  if (!rename $tmp[$i], "$top/$files[$i]") {
+    say_err("이름을 바꾸지 못했다. $i개는 이미 놓였다 — $files[$i]: $!");
+    unlink @tmp[$i .. $#tmp];
+    exit 3;
+  }
+}
+my (%head, @head);
+for (@files) { my ($h) = split m{/}; push @head, $h unless $head{$h}++ }
+my $more = @head > 10 ? " 외 " . (@head - 10) . "개" : "";
+say_err("회수한 파일 ", scalar(@files), "개를 놓았다", @head ? " — " . join(", ", grep { defined } @head[0 .. ($#head > 9 ? 9 : $#head)]) . $more : "");
+'
+
+# Brings the collected files into the work tree. 0 when they are in place, 2
+# when there is nothing that can be placed there, 1 when the result is not to be
+# trusted or could not be written.
+sp_collect_place() {
+  local tar="$SP_RUN/result/collect.tar.gz" dir="$SP_RUN/collect" commit n
+  case "$SP_R_COLLECT" in
+    fail\ *) sp_msg "결과를 회수하지 못했다 — ${SP_R_COLLECT#fail }"; return 2 ;;
+  esac
+  n=$((10#${SP_R_COLLECT##* }))
+  commit=$(sp_req_value commit) || return 1
+  if [ "$(sp_git rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null)" != "$commit" ]; then
+    sp_msg "보낸 뒤 HEAD 가 바뀌어 결과를 놓지 않는다"
+    return 1
+  fi
+  mkdir "$dir" "$dir/files" 2>/dev/null || { sp_msg "결과를 풀 디렉터리를 만들지 못했다"; return 1; }
+  if ! tar -tvzf "$tar" > "$dir/types" 2>/dev/null || ! tar -tzf "$tar" > "$dir/names" 2>/dev/null; then
+    sp_msg "collect.tar.gz 를 읽지 못했다"
+    return 1
+  fi
+  if ! LC_ALL=C awk '!/^-/ { bad = 1 } END { exit bad }' "$dir/types"; then
+    sp_msg "collect.tar.gz 에 일반 파일이 아닌 항목이 있다"
+    return 1
+  fi
+  if ! LC_ALL=C awk -v n="$n" '
+    /^\// || /\/$/ || /[\001-\037\177]/ { bad = 1 }
+    { k = split(tolower($0), c, "/"); for (i = 1; i <= k; i++) if (c[i] == ".." || c[i] == ".git") bad = 1 }
+    END { exit bad || NR != n }' "$dir/names"; then
+    sp_msg "collect.tar.gz 에 쓸 수 없는 경로가 있거나 항목 수가 기록과 다르다"
+    return 1
+  fi
+  sp_child "$dir/files" err tar -xzf "$tar" || return 1
+  if [ "$SP_RC" != 0 ]; then sp_msg "collect.tar.gz 를 풀지 못했다"; return 1; fi
+  if ! sp_git ls-tree -r -z --name-only --full-tree "$commit" > "$dir/tracked" 2>/dev/null; then
+    sp_msg "커밋의 파일 목록을 읽지 못했다"
+    return 1
+  fi
+  sp_child "$SP_TOP" err perl -e "$SP_PLACE_PERL" -- "$dir/files" "$n" "$SP_TOP" "$dir/tracked" "$SP_UMASK" || return 1
+  case "$SP_RC" in 0) return 0 ;; 2) return 2 ;; esac
+  return 1
+}
+
 sp_cmd_run() {
-  local top="" id="" verdict="" vdir base req imp mac c2 code
+  local top="" id="" verdict="" vdir base req imp mac c2 code place
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --top) [ "$#" -ge 2 ] || sp_usage; top=$2; shift 2 ;;
@@ -1266,6 +1788,20 @@ sp_cmd_run() {
     sp_fail "$SP_CHECK" "$SP_EV_START" "$SP_EV_COST"
   fi
   code=$SP_R_EXIT
+  if [ -n "$SP_R_COLLECT" ]; then
+    sp_collect_place
+    place=$?
+    rm -rf "$SP_RUN/collect"
+    [ -z "$SP_SIG" ] || sp_fail 중단
+    case "$place" in
+      0) rm -f "$SP_RUN/result/collect.tar.gz" ;;
+      2)
+        if [ -f "$SP_RUN/result/collect.tar.gz" ]; then sp_msg "받은 파일은 $SP_RUN/result/collect.tar.gz 에 있다"; fi
+        sp_finish 돌았음 1 - "$SP_R_STARTED" "$SP_EV_COST"
+        ;;
+      *) sp_fail 결과거부 "$SP_EV_START" "$SP_EV_COST" ;;
+    esac
+  fi
   if [ -n "$imp" ]; then
     mac=$(sp_req_value mac_share) || mac=없음
     if [ "$mac" = 있음 ]; then
