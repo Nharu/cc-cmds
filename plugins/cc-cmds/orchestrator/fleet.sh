@@ -3638,7 +3638,10 @@ fleet_master_event_repair() {
             st="정지"
           elif [ -n "$done_e" ]; then
             if [ "$settled" = 1 ] && [ "$round" -gt "${done_e:-0}" ]; then
-              st="띄울 수 없음"; reason="수리 런이 해소 없이 끝남 ($(fleet_master_end_token "$ledger"))"
+              st="띄울 수 없음"
+              n=$(printf '%s' "$rec" | jq -r '.start_failed_rc // empty')
+              if [ -n "$n" ]; then reason="수리 런이 교대를 시작하지 못함 (rc=$n)"
+              else reason="수리 런이 해소 없이 끝남 ($(fleet_master_end_token "$ledger"))"; fi
             else
               st="띄움"
             fi
@@ -4020,6 +4023,16 @@ fleet_repair_claim() {
   return 0
 }
 
+fleet_run_never_started() {
+  # fleet_run_never_started <rc> <run dir> <ledger> — true when a returned
+  # `run.sh` started no shift: it exited 1 to 128 (above that a signal ended
+  # it), the run directory has no `done` of its own, and the ledger has neither
+  # a `segment` row nor an end row. A ledger that is not there has no row.
+  [ "$1" -ge 1 ] && [ "$1" -le 128 ] || return 1
+  [ ! -s "$2/done" ] || return 1
+  ! grep -qE '^- `segment` \||^- `자율 승인` .*결정=종료' "$3" 2>/dev/null
+}
+
 fleet_run_record() {
   # fleet_run_record <lane> <home> <original line> <dispatched line>
   # <manifest> <run id> <origin worktree> <lending 0|1> — the run of one
@@ -4040,7 +4053,7 @@ fleet_run_record() {
   # never wrote — the watcher's silence arm fired on a healthy run. A path that
   # is not a git worktree keeps the worktree-relative ledger.
   local lane="$1" home="$2" orig="$3" line="$4" manifest="$5" run_id="$6" wt="$7" lend="$8"
-  local run_dir lbase="" ledger rc=0 line2 id iso
+  local run_dir lbase="" ledger rc=0 line2 id iso never=0
   # THE LAUNCH VALUES of this run alone, for the snapshot and for `run.sh`: a
   # backlog run is `무인` and waited since its record was authorized; a repair run
   # carries no launch record, so its deadline is the one its manifest names.
@@ -4062,7 +4075,14 @@ fleet_run_record() {
     mkdir -p "$(dirname "$ledger")"
     printf '# 파이프라인 런 %s\n\n런 id: %s · 파견 레인: %s · 파견 시각: %s\n' "$run_id" "$run_id" "$lane" "$iso" > "$ledger"
   fi
-  fleet_start_watch "$home" "$FLEET_DIR" "$manifest" "$run_dir" "$ledger"
+  # THE RUN'S PROCESSES START IN ITS ORIGIN WORKTREE. launchd runs this job in
+  # `/`, and both the snapshot's and `run.sh`'s manifest check refuse a current
+  # directory outside the declared repositories. Each start moves in a subshell
+  # of its own, so the launcher stays where it was. The watchers start even when
+  # the move fails; `run.sh` does not, and that counts as a run that never
+  # started.
+  ( [ -z "$wt" ] || cd -- "$wt" 2>/dev/null || :
+    fleet_start_watch "$home" "$FLEET_DIR" "$manifest" "$run_dir" "$ledger" )
   # `host-started` BEFORE `run.sh`: the follow-up judgment of a run this host
   # started never waits on a seat, even when the session that queued it is still
   # open. The run directory exists by now — `fleet_start_watch` made it.
@@ -4079,11 +4099,22 @@ fleet_run_record() {
     return 0
   fi
   fleet_log "run $lane: $id 기동 — run $run_id (매니페스트 $manifest)"
-  CC_RUN_LAUNCH_RUN_ID="$FLEET_LAUNCH_RUN_ID" CC_RUN_LAUNCH_AUTHORIZED_AT="$FLEET_LAUNCH_AT" CC_RUN_LAUNCH_CLASS="$FLEET_LAUNCH_CLASS" \
-  CLAUDE_CONFIG_DIR="$home" bash "$FLEET_DIR/run.sh" --manifest "$manifest" || rc=$?
-  line2=$(printf '%s' "$line" | jq -c '.status = "done"')
+  ( [ -z "$wt" ] || cd -- "$wt" || exit 1
+    CC_RUN_LAUNCH_RUN_ID="$FLEET_LAUNCH_RUN_ID" CC_RUN_LAUNCH_AUTHORIZED_AT="$FLEET_LAUNCH_AT" CC_RUN_LAUNCH_CLASS="$FLEET_LAUNCH_CLASS" \
+    CLAUDE_CONFIG_DIR="$home" bash "$FLEET_DIR/run.sh" --manifest "$manifest" ) || rc=$?
+  # A RUN THAT NEVER STARTED A SHIFT leaves no end of its own, and the watchers
+  # started above wait for one. So its `done` is written here, and the record
+  # carries the exit code for the repair event's reason.
+  if fleet_run_never_started "$rc" "$run_dir" "$ledger"; then
+    never=1
+    printf '%s 종단 — 교대를 시작하지 못함 (rc=%s)\n' "$(fleet_iso "$(fleet_now)")" "$rc" | fleet_write_atomic "$run_dir/done" \
+      || fleet_log "run $lane: $id 의 done 표지를 쓰지 못했다 — 감시자가 남을 수 있다"
+  fi
+  line2=$(printf '%s' "$line" | jq -c --argjson rc "$rc" --argjson never "$never" \
+            '.status = "done" | if $never == 1 then .start_failed_rc = $rc else . end')
   fleet_backlog_rewrite_locked "$line" "$line2" || fleet_log "run $lane: $id 의 done 재작성이 실패했다 (rc=$?) — 레코드는 dispatched 로 남는다"
   fleet_log "run $lane: $id 종료 rc=$rc"
+  [ "$never" = 0 ] || fleet_log "run $lane: $id 는 교대를 시작하지 못했다 (rc=$rc)"
   return 0
 }
 
