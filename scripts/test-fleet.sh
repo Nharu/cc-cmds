@@ -69,6 +69,11 @@
 #           memory-pressure and switch refusals, an unrecognized record parked, the
 #           observer child's launch while the lane's run goes on, one run under
 #           a claim race, and the reading kept fresh
+#   launch directory: a backlog and a repair run dispatched in `/` pass the real
+#           driver's manifest check, which refuses `/` itself
+#   failed start: a run that started no shift gets its `done`, its exit code in
+#           the record and a reason of its own; a run with an end of its own, a
+#           ledger row, exit 0 or a signal keeps the reason every end has
 #   source greps              — one detach call, no notifier, one watcher line,
 #                               one run.sh / repair-run / master-watch launch,
 #                               no write credential, none of the removed seat names
@@ -137,10 +142,14 @@ printf 'cc-fleet-census v1\t%s\n' "$now"
 [ ! -r "${TEST_CENSUS:-/nonexistent}" ] || cat "$TEST_CENSUS"
 EOF
 
+# With TEST_GATE_RM_WT set the snapshot removes that worktree, so the launcher
+# that called it can no longer move there.
 cat > "$FX/gate.sh" <<'EOF'
 #!/usr/bin/env bash
 printf 'gate %s CLAUDE_CONFIG_DIR=%s\n' "$*" "${CLAUDE_CONFIG_DIR:-}" >> "$TEST_LOG_DIR/gate.log"
 printf 'gate %s|%s|%s\n' "${CC_RUN_LAUNCH_RUN_ID:-}" "${CC_RUN_LAUNCH_AUTHORIZED_AT:-}" "${CC_RUN_LAUNCH_CLASS:-}" >> "$TEST_LOG_DIR/launch.log"
+printf 'gate %s %s\n' "${CC_RUN_LAUNCH_RUN_ID:-}" "$(pwd -P)" >> "$TEST_LOG_DIR/cwd.log"
+[ -z "${TEST_GATE_RM_WT:-}" ] || rm -rf "$TEST_GATE_RM_WT"
 exit 0
 EOF
 cat > "$FX/watch.sh" <<'EOF'
@@ -158,6 +167,7 @@ cat > "$FX/run.sh" <<'EOF'
 printf 'run %s CLAUDE_CONFIG_DIR=%s\n' "$*" "${CLAUDE_CONFIG_DIR:-}" >> "$TEST_LOG_DIR/run.log"
 printf 'run %s|%s|%s\n' "${CC_RUN_LAUNCH_RUN_ID:-}" "${CC_RUN_LAUNCH_AUTHORIZED_AT:-}" "${CC_RUN_LAUNCH_CLASS:-}" >> "$TEST_LOG_DIR/launch.log"
 printf 'run %s|%s|%s\n' "${CC_OBSERVER_PID:-}" "${CLAUDE_CODE_SESSION_ID:-}" "${TMUX_PANE:-}" >> "$TEST_LOG_DIR/session.log"
+printf 'run %s %s\n' "${CC_RUN_LAUNCH_RUN_ID:-}" "$(pwd -P)" >> "$TEST_LOG_DIR/cwd.log"
 # The run markers as they stand while the driver is going, one line per marker:
 # its name, whether its first two lines name a live process, then lines 3 to 5.
 # The dispatch job drops its own marker and ends while this loop runs, so a
@@ -198,7 +208,25 @@ if [ -n "${TEST_RUN_STEAL:-}" ]; then
   sed 's/"dispatched"/"stolen"/' "$FLEET_PACE_ROOT/backlog.jsonl" > "$FLEET_PACE_ROOT/backlog.jsonl.new"
   mv -f "$FLEET_PACE_ROOT/backlog.jsonl.new" "$FLEET_PACE_ROOT/backlog.jsonl"
 fi
-exit 0
+# With TEST_RUN_REAL set to the caller of the real driver, the manifest goes
+# through the real kickoff checks from the directory this stub was started in.
+[ -z "${TEST_RUN_REAL:-}" ] || "$TEST_RUN_REAL" "${2:-}"
+# TEST_RUN_DONE is the line the run leaves as its own `done`, and TEST_RUN_RC the
+# exit code.
+[ -z "${TEST_RUN_DONE:-}" ] || printf '%s\n' "$TEST_RUN_DONE" > "$XDG_STATE_HOME/cc-cmds/run/$rid/done"
+exit "${TEST_RUN_RC:-0}"
+EOF
+# The caller of the real driver: `--preflight` of one manifest, from the current
+# directory and in an environment of its own. Its standard error and exit code go
+# to the logs real.log and real-rc.log.
+cat > "$WORK/bin/real-preflight" <<EOF
+#!/usr/bin/env bash
+mkdir -p "$WORK/real-home" "$WORK/real-state"
+rc=0
+env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$WORK/real-home" XDG_STATE_HOME="$WORK/real-state" \\
+  CC_CMDS_ORCH_HOST_OS=Darwin /usr/bin/env bash "$ORCH/run.sh" --manifest "\$1" --preflight \\
+  >/dev/null 2>>"\$TEST_LOG_DIR/real.log" || rc=\$?
+printf '%s\\n' "\$rc" >> "\$TEST_LOG_DIR/real-rc.log"
 EOF
 # The signature extractor is copied for real, so a reading's signatures are the
 # ones the gate's match act would compute. The fixture repository is not
@@ -2691,6 +2719,7 @@ chmod 755 "$RUNDIR"
 check "고정 기록을 못 쓰면 기동하지 않는다" "$(count_lines "$TEST_LOG_DIR/run.log")" "0"
 check "고정 기록을 못 쓰면 레코드는 pending 으로 돌아간다" "$(backlog_status lp1)" "pending"
 check "고정 기록 실패는 로그에 남는다" "$(grep -c '대여 좌석 고정 기록을 쓰지 못했다' "$WORK/l-pinfail.err" || true)" "1"
+[ ! -e "$RUNDIR/done" ] && ok "고정 기록을 못 써 되돌린 런에는 done 이 생기지 않는다" || bad "고정 기록을 못 써 되돌린 런에는 done 이 생기지 않는다" "$(cat "$RUNDIR/done")"
 
 # --- dispatch: the lending reasons, before the lock -----------------------------------
 l_case() {
@@ -3435,6 +3464,113 @@ set_backlog "$(backlog_record mr-x '.kind = "master-repair" | .event_id = "abcde
 fleet dispatch u1 >/dev/null 2>&1
 check "수리 사건 행이 없는 매니페스트의 수리 레코드는 park repair-unrecognized" \
   "$(backlog_field mr-x '.status + " " + .park_reason')/$(count_lines "$TEST_LOG_DIR/run.log")" "parked repair-unrecognized/0"
+
+# --- a dispatch started in `/`: the run passes the real driver's manifest check ----
+# launchd starts the dispatch job in `/`, and the driver refuses a current
+# directory outside the repositories the manifest declares. The stub driver hands
+# the manifest to the real one's kickoff checks from wherever it was started.
+WT_P=$(cd "$WT" && pwd -P)
+k_manifest() {
+  # k_manifest <file> <run id> [<event id>] — a manifest the real driver's kickoff
+  # checks accept, for the remoteless $WT; with an event id, a repair run's.
+  local trow tdig
+  trow="- \`target\` | 별칭=home | 메인 워크트리=$WT | 공통 git 디렉터리=$WT_MAIN/.git | 베이스 브랜치=$(cd "$WT" && git symbolic-ref --short HEAD) | 홈=예 | 원격 슬러그=$SLUG | 절단점=커밋 | 말단 행위 상한=없음"
+  tdig=$(printf '%s\n' "$trow" | sed 's/[[:space:]]\{1,\}/ /g' | sort | shasum -a 256 | cut -d' ' -f1)
+  {
+    printf '# 파이프라인 런 매니페스트 — %s\n' "$2"
+    printf '<!-- cc-run-manifest v1; writer=autopilot; reader=orchestrator; run-id=%s;\n' "$2"
+    printf '     anchor-kind=repo; anchor-key=%s;\n' "$SLUG"
+    printf '     owner-doc=(없음); origin-worktree=%s; -->\n\n' "$WT"
+    printf '**설계 문서 전체 sha256**: (해당 없음)\n\n'
+    printf '## 런 정체\n**킥오프 일시**: 2026-08-25T00:00:00Z\n**런 id**: %s\n' "$2"
+    printf '**앵커 종류**: repo\n**앵커 키**: %s\n**사용자 확인 문면**: 돌려라\n\n' "$SLUG"
+    printf '## 대상\n**대상 맵 다이제스트**: %s\n%s\n\n' "$tdig" "$trow"
+    printf '## 요소\n**설계 문서**: (없음)\n**적용 주체**: (해당 없음)\n\n'
+    printf '## 실행 계획\n**승인 문면**: 진행\n```json\n{ "steps": ["audit", "implement"] }\n```\n\n'
+    printf '## 인가\n**런 최대 절단점**: 커밋\n**종료 지점**: 커밋\n'
+    printf '**벽시계 마감**: 2026-08-26T09:00:00Z\n**시각 정합 마커**: 없음\n'
+    printf '**사다리 가용 단 수**: 2\n**미선언 상황 처분**: park\n'
+    printf -- '- `종료 절` | id=C1 | 문면=커밋됐다 | 근거 처분=런 안 사실\n'
+    [ -z "${3:-}" ] || printf -- '- `수리 사건` | %s | master | %s | %064d\n' "$SLUG" "$3" 0
+  } > "$1"
+}
+k_real() { printf '%s/%s' "$(grep -c '매니페스트 검사 통과' "$TEST_LOG_DIR/real.log" 2>/dev/null || true)" "$(tr '\n' ' ' < "$TEST_LOG_DIR/real-rc.log" 2>/dev/null)"; }
+k_cwds() { sed -n "s/^$1 $2 //p" "$TEST_LOG_DIR/cwd.log" 2>/dev/null | sort -u; }
+k_from_root() {
+  # k_from_root <manifest> — the real checks called in `/` with nothing between:
+  # how many lines stop on the current directory, and the exit code.
+  rm -f "$TEST_LOG_DIR/real.log" "$TEST_LOG_DIR/real-rc.log"
+  ( cd / && "$WORK/bin/real-preflight" "$1" )
+  printf '%s/%s' "$(grep -c '현재 디렉터리가 매니페스트에 선언된 어느 대상의 레포도 아닙니다: / ' "$TEST_LOG_DIR/real.log" || true)" "$(cat "$TEST_LOG_DIR/real-rc.log")"
+}
+K_RID=20260825-deadbeef; K_MAN="$WORK/$K_RID.plan.md"; k_manifest "$K_MAN" "$K_RID"
+k_backlog() { backlog_record "$1" ".manifest_path = \"$K_MAN\" | .doc_sha256 = \"(해당 없음)\""; }
+d_fresh k-root k1; set_backlog "$(k_backlog k1)"; rm -rf "$WORK/xdg/cc-cmds/run/$K_RID"
+( cd / && TEST_RUN_REAL="$WORK/bin/real-preflight" fleet dispatch u1 ) >/dev/null 2>"$WORK/k-root.err"
+check "/ 에서 디스패치한 무인 백로그 런은 실제 run.sh 의 매니페스트 검사를 통과하고 종료 코드 0 이다" "$(k_real)" "1/0 "
+check "/ 에서 디스패치한 무인 백로그 런의 스냅샷은 origin-worktree 에서 돈다" "$(k_cwds gate "$K_RID")" "$WT_P"
+check "같은 백로그 매니페스트로 실제 run.sh 를 / 에서 바로 부르면 현재 디렉터리에서 멈춘다" "$(k_from_root "$K_MAN")" "1/1"
+r_fresh k-root-repair only; k_manifest "$TEST_REPAIR_DIR/rr-$E1.plan.md" "rr-$E1" "$E1"
+( cd / && TEST_RUN_REAL="$WORK/bin/real-preflight" fleet dispatch u1 ) >/dev/null 2>"$WORK/k-root-repair.err"
+check "/ 에서 디스패치한 수리 런은 실제 run.sh 의 매니페스트 검사를 통과하고 종료 코드 0 이다" "$(k_real)" "1/0 "
+check "/ 에서 디스패치한 수리 런의 스냅샷은 origin-worktree 에서 돈다" "$(k_cwds gate "rr-$E1")" "$WT_P"
+check "같은 수리 매니페스트로 실제 run.sh 를 / 에서 바로 부르면 현재 디렉터리에서 멈춘다" \
+  "$(k_from_root "$TEST_REPAIR_DIR/rr-$E1.plan.md")" "1/1"
+
+# --- a run that never started a shift ----------------------------------------------
+K_RD="$WORK/xdg/cc-cmds/run/rr-$E1"; K_LEDGER="$WT_MAIN/docs/pipeline-run/rr-$E1.md"
+k_reason() {
+  # k_reason — the next round's repair state and reason. `done` is dated back, so
+  # the round comes after the end. An ordinary pending record names the pair: an
+  # ended run alone leaves it unwatched.
+  [ ! -e "$K_RD/done" ] || touch -t 202001010000 "$K_RD/done"
+  backlog_record m1 ".manifest_path = \"$MMAN\"" >> "$PACE/backlog.jsonl"
+  m_round; mf '.events[0].repair | .state + "/" + .reason'
+}
+r_fresh k-never only; rm -f "$K_LEDGER"
+TEST_RUN_RC=1 fleet dispatch u1 >/dev/null 2>"$WORK/k-never.err"
+check "시작하지 못한 수리 런: 레코드는 done 이고 종료 코드를 숫자로 싣는다" \
+  "$(backlog_field "mr-$E1" '.status + "/" + (.start_failed_rc | type) + "/" + (.start_failed_rc | tostring)')" "done/number/1"
+check "시작하지 못한 수리 런: done 한 줄의 첫 낱말은 시각이다" "$(cat "$K_RD/done" 2>/dev/null)" "$(iso "$NOW") 종단 — 교대를 시작하지 못함 (rc=1)"
+check "시작하지 못한 수리 런: 종료 줄 바로 뒤에 까닭이 로그로 남는다" \
+  "$(grep -A 1 "mr-$E1 종료 rc=1" "$WORK/k-never.err" | grep -c "run u1: mr-$E1 는 교대를 시작하지 못했다 (rc=1)" || true)" "1"
+check "시작하지 못한 수리 런: 원장에 종료 행을 쓰지 않는다" "$(grep -c '결정=종료' "$K_LEDGER" || true)" "0"
+check "시작하지 못한 수리 런 → 띄울 수 없음, 사유는 시작하지 못함과 종료 코드" "$(k_reason)" "띄울 수 없음/수리 런이 교대를 시작하지 못함 (rc=1)"
+check "시작하지 못한 수리 런의 사건에는 레코드가 하나뿐이다" "$(repair_recs)" "1"
+
+k_keep() {
+  # k_keep <name> <expected done> — a repair run that is not a failed start: no
+  # exit code in the record, `done` as the run left it, the reason as for any end.
+  TEST_RUN_RC="$K_RC" TEST_RUN_DONE="$2" fleet dispatch u1 >/dev/null 2>&1
+  check "$1: 시작 실패로 적지 않고 done 도 건드리지 않는다" \
+    "$(backlog_field "mr-$E1" '.status + "/" + (.start_failed_rc | tostring)')/$(cat "$K_RD/done" 2>/dev/null)" "done/null/$2"
+  check "$1: 사유 문면은 그대로다" "$(k_reason)" "띄울 수 없음/수리 런이 해소 없이 끝남 (-)"
+}
+r_fresh k-own-done only; rm -f "$K_LEDGER"
+K_RC=1 k_keep "종료 코드 1 에 자기 done 이 있는 수리 런" "2026-08-25T01:00:00Z 종단 — 시험"
+r_fresh k-segment only; printf -- '- `segment` | S1 | 계획됨\n' > "$K_LEDGER"
+K_RC=1 k_keep "원장에 segment 행이 있는 수리 런" ""
+r_fresh k-end-row only; printf -- '- `자율 승인` | 교대=1 | 결정=종료 | 근거=시험\n' > "$K_LEDGER"
+K_RC=1 k_keep "원장에 종료 행이 있는 수리 런" ""
+r_fresh k-zero only; rm -f "$K_LEDGER"
+K_RC=0 k_keep "종료 코드 0 인 수리 런" ""
+r_fresh k-signal only; rm -f "$K_LEDGER"
+K_RC=143 k_keep "신호로 끝난 수리 런" ""
+rm -f "$K_LEDGER"
+
+# A worktree that goes away after the record was claimed: the snapshot removes it.
+K_GONE="$WORK/wt-gone"
+( cd "$WT" && git worktree add -q "$K_GONE" -b gone ) >/dev/null 2>&1
+printf '<!-- cc-run-manifest v1; run-id=KG; owner-doc=docs/x.md; origin-worktree=%s; -->\n\n**설계 문서 전체 sha256**: %s\n' "$K_GONE" "$DOC_SHA" > "$WORK/KG.plan.md"
+d_fresh k-gone kg1; set_backlog "$(backlog_record kg1 ".manifest_path = \"$WORK/KG.plan.md\"")"; rm -rf "$WORK/xdg/cc-cmds/run/KG"
+TEST_GATE_RM_WT="$K_GONE" fleet dispatch u1 >/dev/null 2>&1
+check "origin-worktree 로 옮기지 못하면 run.sh 를 부르지 않고 시작하지 못한 것으로 적는다" \
+  "$(count_lines "$TEST_LOG_DIR/gate.log")/$(count_lines "$TEST_LOG_DIR/run.log")/$(backlog_field kg1 '.status + "/" + (.start_failed_rc | tostring)')/$(cat "$WORK/xdg/cc-cmds/run/KG/done" 2>/dev/null)" \
+  "1/0/done/1/$(iso "$NOW") 종단 — 교대를 시작하지 못함 (rc=1)"
+( cd "$WT" && git worktree prune ) >/dev/null 2>&1
+mkdir -p "$WORK/k-empty"
+fx_call "$WORK/xdg" fleet_run_never_started 1 "$WORK/k-empty" "$WORK/k-empty/none.md"; rc=$?
+check "원장이 없는 런도 시작하지 못한 것으로 가린다" "$rc" "0"
 
 # --- the observer child: a repair run while every lane's own run is going ---------
 # Both lanes hold a run; a repair record appended meanwhile is taken by one of
