@@ -36,7 +36,10 @@
 # reflection paragraph, and that
 # paragraph's identity across the two copies. The read rule block (6e-5c) adds
 # seven: two for each review skill and one for the identity of the paragraph
-# across the three. The first-copy reader block
+# across the three. The member reading block (6e-5c-2) adds ten: the one line of
+# the unattended skill that names the rule file, the file's five rules and its
+# byte bound, and its absence from the two other review skills and from the
+# reviewer package. The first-copy reader block
 # (6e-9) adds three: that the scan finds the sites at all, that every site is
 # listed, and that a fixture with unlisted sites is caught. Every other assertion here is one
 # a source suite used to make.
@@ -2350,6 +2353,36 @@ for arm in review review-lite review-unattended; do
   { [ -n "$rr_lines" ] && [ "$rr_lines" = "$rr_first" ]; } || rr_same=아니오
 done
 check "읽기 규칙 문단이 세 리뷰 스킬에서 바이트까지 같다" "$rr_same" "예"
+
+# ---------------------------------------------------------------------------
+# 6e-5c-2. Unattended reviewers get one file that says where to start reading
+#
+# The file goes to every reviewer of every round, so its size is paid once per
+# dispatch and is bounded. The unattended skill names it on one line of its
+# shared member file list. The interactive and the light review and the
+# reviewer package they share never name it, because those reviews do not hand
+# it over. Each absence check also requires the file to be readable, so a moved
+# file fails instead of passing as empty.
+# ---------------------------------------------------------------------------
+MR_RULES="$PLUGIN_ROOT/skills/review-unattended/references/member-reading.md"
+check "무인 리뷰 스킬에서 member-reading.md 를 이름하는 줄은 하나다" \
+  "$(grep -c -F 'member-reading.md' "$RU_SKILL" | tr -d ' ')" "1"
+for lit in \
+  '**Always read these.**' \
+  '**Start narrow.**' \
+  '**Widen whenever a judgment needs it.**' \
+  '**Do not open again what you already hold.**' \
+  '**When your prompt names earlier witnesses of your role, start from them.**'; do
+  check "구성원 읽기 규칙 파일에 「${lit}」 이 한 번 있다" \
+    "$(mo_count "$(cat "$MR_RULES")" "$lit")" "1"
+done
+mr_bytes=$(wc -c < "$MR_RULES" | tr -d ' ')
+check "구성원 읽기 규칙 파일은 2,500 바이트 이하다 (${mr_bytes:-없음})" \
+  "$([ "${mr_bytes:-0}" -gt 0 ] && [ "$mr_bytes" -le 2500 ] && echo 예 || echo 아니오)" "예"
+for file in "$PLUGIN_ROOT/skills/review/SKILL.md" "$PLUGIN_ROOT/skills/review-lite/SKILL.md" "$RV_PKG"; do
+  check "${file#"$PLUGIN_ROOT/skills/"} 는 member-reading.md 를 이름하지 않는다" \
+    "$([ -s "$file" ] && ! grep -q -F 'member-reading.md' "$file" && echo 예 || echo 아니오)" "예"
+done
 
 # ---------------------------------------------------------------------------
 # 6e-5d. A review lead that compacted between rounds gets the round rules back
