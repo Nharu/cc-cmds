@@ -3,10 +3,21 @@
 # session-permission-notify.sh — the permission prompt seat.
 #
 # WHAT IT IS FOR. A permission dialog stops the session until a person answers,
-# and today it raises no banner. This seat leaves a `permission` attention
-# event — the tool name and a readable summary of its input, uncut — so the
-# remote side can show what is waiting. It raises NO local banner and calls no
-# notifier: what the person sees at the machine stays exactly as it was.
+# so this seat leaves a `permission` attention event — the tool name and a
+# readable summary of its input, uncut — and the remote side can show what is
+# waiting. It raises a local banner for ONE dialog only, the one that asks to
+# read every canvas comment (`read_all_comments`); for every other dialog it
+# calls no notifier, and what the person sees at the machine is the dialog.
+#
+# THE COMMENT READ BANNER. Its token is `session-comment-read`, one slot per
+# session, and its body is a fixed sentence: no comment text and no tool input
+# goes into it. `banner.<fp>` marks a dialog whose banner was raised. The
+# detached job raises it after the event and after the move to `open.<fp>`,
+# waits for the notifier, and looks at `open.<fp>` again: a dialog that closed
+# meanwhile has its banner taken down there. Every closing role takes the banner
+# down only when it removed a `banner.*` file itself and none is left, so a
+# dialog that raised none never reaches the notifier, and of two open dialogs
+# the first to close leaves the banner up.
 #
 # ONE SCRIPT, SEVEN ROLES, NINE hooks.json ENTRIES. The role is the first
 # argument, so the cheap path is chosen before any payload is parsed:
@@ -81,7 +92,8 @@ base="${base%/}/cc-cmds-permission"
 
 # The cheap path. Every tool call of every session reaches `settle`, so when no
 # dialog is open anywhere one glob is the whole cost: no jq, no sourcing, and
-# stdin is left unread.
+# stdin is left unread. A `banner.*` left without its `open.*` counts as open, so
+# the turn end or the return still takes that banner down.
 any_exists() {
   local f
   for f in "$@"; do
@@ -91,7 +103,7 @@ any_exists() {
 }
 case "$role" in
   settle|stop|prompt)
-    if ! any_exists "$base"/*/open.* "$base"/*/pending.*; then exit 0; fi
+    if ! any_exists "$base"/*/open.* "$base"/*/pending.* "$base"/*/banner.*; then exit 0; fi
     ;;
 esac
 
@@ -359,14 +371,54 @@ mark_exact() {
   return 0
 }
 
-# The detached half of `request`: the event, then pending → open. A failed move
-# means a settle signal took the pending file meanwhile, so the exact marker is
-# written here, after the event.
+# comment_read_dialog — whether the dialog asks to read every canvas comment:
+# the tool is `read_all_comments` (an MCP server's prefix allowed), or it is
+# `ArtifactComments` and a top-level string of its input is `read_all_comments`.
+# A nested value is not looked at, and an unreadable input is not such a dialog.
+comment_read_dialog() {
+  case "${tool:-}" in
+    read_all_comments|*__read_all_comments) return 0 ;;
+    ArtifactComments)
+      printf '%s' "$input" | jq -e \
+        '(.tool_input | type) == "object" and any(.tool_input[]; . == "read_all_comments")' >/dev/null 2>&1 ;;
+    *) return 1 ;;
+  esac
+}
+
+clear_comment_banner() {
+  if any_exists "$dir"/banner.*; then return 0; fi
+  CC_NOTIFY_SESSION_ID="$sid" cc_notify_clear session-comment-read >/dev/null 2>&1
+  return 0
+}
+
+# raise_comment_banner <fp> — the mark, the banner, then a second look at the
+# dialog. The notifier is a child of this shell, so `wait` ends only after the
+# banner is up; without it the removal below could run before the raising.
+raise_comment_banner() {
+  local title
+  : > "$dir/banner.$1" 2>/dev/null || return 0
+  title=$(cc_notify_session_title_read "$sid" 2>/dev/null) || title=""
+  CC_NOTIFY_SESSION_ID="$sid" CC_NOTIFY_SESSION_TITLE="$title" \
+    cc_notify_fire session-comment-read "캔버스 코멘트를 모두 읽으려고 허락을 기다립니다" >/dev/null 2>&1
+  wait
+  if [ ! -e "$dir/open.$1" ]; then
+    rm -f "$dir/banner.$1" 2>/dev/null
+    clear_comment_banner
+  fi
+  return 0
+}
+
+# The detached half of `request`: the event, then pending → open, then the
+# banner of a comment read. A failed move means a settle signal took the pending
+# file meanwhile, so the exact marker is written here, after the event, and no
+# banner is raised for a dialog that is already closed.
 emit_request() {
   local fp="$1" act="$2" slot="$slot_prefix$1"
   write_event "$slot" "$request_prog" "$act" || { rm -f "$dir/pending.$fp" 2>/dev/null; return 0; }
   if ! mv "$dir/pending.$fp" "$dir/open.$fp" 2>/dev/null; then
     mark_exact "$slot"
+  elif comment_read_dialog; then
+    raise_comment_banner "$fp"
   fi
   return 0
 }
@@ -413,6 +465,7 @@ case "$role" in
     elif rm "$dir/open.$fp" 2>/dev/null; then
       mark_exact "$slot_prefix$fp"
     fi
+    if rm "$dir/banner.$fp" 2>/dev/null; then clear_comment_banner; fi
     ;;
   stop|prompt)
     [ -z "$agent_id" ] || exit 0
@@ -431,6 +484,11 @@ case "$role" in
         cc_attention_handled "$slot_prefix" "$cause" prefix
       fi
     fi
+    found=0
+    for f in "$dir"/banner.*; do
+      if [ -e "$f" ] && rm "$f" 2>/dev/null; then found=1; fi
+    done
+    if [ "$found" = 1 ]; then clear_comment_banner; fi
     ;;
   notification)
     nt=$(printf '%s' "$input" | jq -r '.notification_type // empty' 2>/dev/null)

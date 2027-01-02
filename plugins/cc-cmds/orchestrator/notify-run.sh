@@ -237,7 +237,7 @@ cc_notify_scope_enabled() {
   # choosing it: with the autopilot banners off there was no first banner to
   # rewrite, and the seat raises `session-ask` instead.
   case "$1" in
-    session-ask|session-turn|approval-ask) cc_notify_session_enabled ;;
+    session-ask|session-turn|session-comment-read|approval-ask) cc_notify_session_enabled ;;
     focus-guide)              return 0 ;;
     *)                        cc_notify_enabled ;;
   esac
@@ -897,7 +897,7 @@ cc_notify_title() {
   # THE TITLE CARRIES THE ACTION. The previous vocabulary had five tokens sharing
   # three strings, so the pairs that demand different actions — answer a question,
   # versus go and do something by hand, versus open a fresh run — arrived wearing
-  # the same words once the prefix was removed. Ten tokens is not the cost it
+  # the same words once the prefix was removed. Twelve tokens is not the cost it
   # looks like: a call site's typo surface is "picked the wrong token" whatever
   # the count, and the real protection is the closed set below plus the refusal of
   # an unknown token. Collapsing them is what would hurt — three different
@@ -924,7 +924,7 @@ cc_notify_title() {
   # `Terminal`, so the title is the only marker of origin, and a value starting
   # with `c` was measured safe against the swallowing set above.
   #
-  # THE TWO SESSION ARMS CARRY THE SESSION TITLE BETWEEN ORIGIN AND ACTION when
+  # THE THREE SESSION ARMS CARRY THE SESSION TITLE BETWEEN ORIGIN AND ACTION when
   # the seat handed one over in `CC_NOTIFY_SESSION_TITLE` (see
   # `cc_notify_session_title_read`). The action stays last and the title is cut
   # to 24 columns before it arrives, so a banner cut at its end loses title
@@ -940,7 +940,8 @@ cc_notify_title() {
   # summary, and its body already says the run is waiting.
   #
   # `approval-ask` IS IMPERATIVE for the reason `session-ask` is: it is raised
-  # while the seat's dialog for that approval is open.
+  # while the seat's dialog for that approval is open. `session-comment-read` is
+  # imperative for the same reason: the permission dialog it names is open.
   case "$1" in
     answer)
       if [ -n "${CC_NOTIFY_RUN_LABEL:-}" ]; then
@@ -971,6 +972,12 @@ cc_notify_title() {
         printf 'cc-cmds · %s · 차례가 넘어왔습니다' "$CC_NOTIFY_SESSION_TITLE"
       else
         printf 'cc-cmds · 차례가 넘어왔습니다'
+      fi ;;
+    session-comment-read)
+      if [ -n "${CC_NOTIFY_SESSION_TITLE:-}" ]; then
+        printf 'cc-cmds · %s · 코멘트 읽기를 허용하세요' "$CC_NOTIFY_SESSION_TITLE"
+      else
+        printf 'cc-cmds · 코멘트 읽기를 허용하세요'
       fi ;;
     focus-guide)  printf 'cc-cmds · 배너 클릭 설정이 필요합니다' ;;
   esac
@@ -1031,6 +1038,10 @@ cc_notify_group() {
   # group, so a run shows at most one of them (see `cc_notify_wait_link` and the
   # waiting-list functions). The seat sets `RUN_ID` to the run it linked the
   # question to; the item key is not part of the group.
+  #
+  # `session-comment-read` HAS A SLOT OF ITS OWN beside the session's. It is
+  # taken down when its permission dialog closes, and in the shared slot that
+  # removal would take a question's or a turn's banner with it.
   local rid="${RUN_ID:-미상}"
   local sid="${CC_NOTIFY_SESSION_ID:-}"
   case "$1" in
@@ -1038,6 +1049,7 @@ cc_notify_group() {
     answer-run|approval-ask) printf 'cc-cmds-autopilot-%s-답' "$rid" ;;
     overflow)     printf 'cc-cmds-autopilot-%s-대기' "$rid" ;;
     session-ask|session-turn) printf 'cc-cmds-session-%s' "$sid" ;;
+    session-comment-read) printf 'cc-cmds-session-%s-comment-read' "$sid" ;;
     focus-guide)  printf 'cc-cmds-notify-focus-guide' ;;
     *)            printf 'cc-cmds-autopilot-%s' "$rid" ;;
   esac
@@ -1411,7 +1423,7 @@ cc_notify_click() {
     focus-guide)
       printf ':'
       return 0 ;;
-    session-ask|session-turn|approval-ask)
+    session-ask|session-turn|session-comment-read|approval-ask)
       v=$(/bin/bash "$CC_NOTIFY_FOCUS" exec-arg 2>/dev/null) || v=':' ;;
     *)
       v=$(/bin/bash "$CC_NOTIFY_FOCUS" exec-arg --seat-file "${RUN_DIR:-}/notify.seat" 2>/dev/null) || v=':' ;;
@@ -1516,7 +1528,7 @@ cc_notify_session_adopt() {
 cc_notify_fire() {
   # cc_notify_fire <token> <message> [item-key]
   #
-  # The token is one of eleven and the set is closed: an unrecognized one raises
+  # The token is one of twelve and the set is closed: an unrecognized one raises
   # nothing and says so. Falling back to the quietest token would be the
   # characteristic failure of a table like this — an unclassified condition
   # would reach the user as a status report, or not at all.
@@ -1535,7 +1547,7 @@ cc_notify_fire() {
   local CC_NOTIFY_RUN_LABEL="${CC_NOTIFY_RUN_LABEL:-}"
   case "$token" in
     answer|answer-run|overflow|hands|resume|rekick|ended) : ;;
-    session-ask|session-turn|focus-guide|approval-ask) : ;;
+    session-ask|session-turn|session-comment-read|focus-guide|approval-ask) : ;;
     *)
       printf 'notify: 알 수 없는 부류 토큰 「%s」 — 배너를 올리지 않습니다\n' "$token" >&2
       cc_attention_detail_drop "$detail"
@@ -1771,7 +1783,7 @@ cc_notify_clear() {
   local token="${1:-}" key="${2:-}" group
   case "$token" in
     answer|answer-run|overflow|hands|resume|rekick|ended) : ;;
-    session-ask|session-turn|focus-guide|approval-ask) : ;;
+    session-ask|session-turn|session-comment-read|focus-guide|approval-ask) : ;;
     *)
       printf 'notify: 알 수 없는 부류 토큰 「%s」 — 배너를 지우지 않습니다\n' "$token" >&2
       return 0 ;;
@@ -1791,7 +1803,10 @@ cc_notify_clear() {
   # group, and above the notifier check, so a host without the notifier records
   # the clearing as it records the raising. The cause follows the token: the
   # session tokens are a return to the session, `answer` is cleared only where an
-  # approval closes, and anything else is a plain clear. The session group is
+  # approval closes, and anything else is a plain clear. `session-comment-read`
+  # leaves no marker: it raises no event of its own, and the `permission` event
+  # of the same dialog is closed by the permission hook's own marker when the
+  # dialog settles. The session group is
   # one per session whatever the key, so one clearing closes that session's
   # question and turn events together. `approval-ask` is cleared when the seat's
   # answer returns, so it is a return too, in the run's waiting slot. The tap
@@ -1800,6 +1815,7 @@ cc_notify_clear() {
   case "$token" in
     session-ask|session-turn|focus-guide|approval-ask) cc_notify_attention_tap cc_attention_handled "$group" return || true ;;
     answer) cc_notify_attention_tap cc_attention_handled "$group" approval-closed || true ;;
+    session-comment-read) : ;;
     *) cc_notify_attention_tap cc_attention_handled "$group" clear || true ;;
   esac
 

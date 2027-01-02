@@ -1,9 +1,10 @@
 # The general-session banner seats
 
-Two hooks in this directory raise a desktop banner when a general Claude Code
-session needs the person back. They are a different system from the unattended
+Three hooks in this directory raise a desktop banner when a general Claude Code
+session needs the person back: two seats that do nothing else, and the
+permission hook for one dialog. They are a different system from the unattended
 pipeline's banners, they are switched independently, and this file is the
-contract both of them are written against.
+contract all of them are written against.
 
 It lives here, beside the scripts, for three reasons: an implementer looking for
 the seats finds it without being told where to look; it ships with the plugin,
@@ -17,7 +18,8 @@ described under "The active-notify self-approve hook" below),
 `session-return-dismiss.sh` closes a session's banners when the person comes
 back to it, `session-title.sh` names a session after the slash command it is
 running, `session-permission-notify.sh` leaves a remote attention event when a
-permission dialog opens, `stage-rules-edit.sh` shows the stage rules status after an
+permission dialog opens (and raises one banner, for the dialog that asks to read
+every canvas comment), `stage-rules-edit.sh` shows the stage rules status after an
 edit of the user-scope `CLAUDE.md`, `stage-values-sessionstart.sh` hands an
 unattended stage its pipeline values at session start,
 `session-status-snapshot.sh` leaves each session's state and recent output in
@@ -29,9 +31,10 @@ processes by name when it would reach processes of others, and
 `stage-cache-keepalive.sh` wakes a waiting implementation lead so that its
 prompt cache stays alive; the last ten have their
 contracts in later sections of this file. `autopilot-status.tsx` is not a command hook at all but a plugin
-module, listed under `"modules"`; its section is the last one. None of the twelve
-raises a session banner, and the
-rules below are written for the two seats alone. The question form under
+module, listed under `"modules"`; its section is the last one. Of the twelve only
+`session-permission-notify.sh` raises a session banner, and only for that one
+dialog; its rules are in "The permission prompt seat" below, and the
+rules from here to there are written for the two seats alone. The question form under
 `question-form/` is a sub-mod: `autopilot-status.tsx` is the one entry listed
 under `"modules"`, and its `register` hands `register(on, options)` on to the
 form as well. The form raises no banner of its own and reaches seat 1 instead,
@@ -47,12 +50,20 @@ with the hook. A hook copy whose directory lacks the classifier refuses every
 edit, because a path it cannot classify is not one it may allow. Neither file
 raises a banner.
 
-## The two seats, and there are only two
+## The hooks that raise a banner, and there are only three
 
-| Seat | Event | Matcher | What it reads | Token |
+| Hook | Event | Matcher | What it reads | Token |
 |---|---|---|---|---|
-| 1 | `PreToolUse` | literal `AskUserQuestion` | all of `.tool_input.questions[]` | `session-ask` |
-| 2 | `Stop` | (none) | the marker line in `.last_assistant_message` | `session-turn` |
+| seat 1 | `PreToolUse` | literal `AskUserQuestion` | all of `.tool_input.questions[]` | `session-ask` |
+| seat 2 | `Stop` | (none) | the marker line in `.last_assistant_message` | `session-turn` |
+| the permission hook | `PermissionRequest` | (none) | `.tool_name`, and for `ArtifactComments` the top-level strings of `.tool_input` | `session-comment-read` |
+
+The third is not a new seat. It is the permission hook that already leaves a
+remote event for every dialog, and it raises a banner on one condition: the
+dialog asks to read every canvas comment (`read_all_comments`). Any other
+permission dialog raises none. "The permission prompt seat" below holds the
+condition and the order of raising and removing. "The two seats" in this file
+are seats 1 and 2.
 
 Seat 1 has a second caller that is not a hook entry. The question form's mod
 (`question-form/`) runs the same `session-ask-notify.sh` through `$.process.run`
@@ -874,8 +885,9 @@ block is applied by a person, not by this plugin.
 
 `session-permission-notify.sh` leaves a `permission` attention event — the
 tool name and an uncut summary of its input — when a permission dialog opens,
-so the remote side can show what the session is waiting for. It raises no
-local banner, calls no notifier and answers no dialog: every path exits 0 with
+so the remote side can show what the session is waiting for. It raises a local
+banner for the `read_all_comments` dialog alone and calls no notifier for any
+other. It answers no dialog: every path exits 0 with
 nothing on stdout or stderr, so a `PermissionRequest` gets no decision object
 and the permission flow is unchanged. The permission mode is not read; a
 dialog in bypass mode is recorded like any other.
@@ -901,8 +913,8 @@ element may sit in that array; `*` and no matcher mean the same. The hooks of
 one event run in parallel, so nothing depends on the order of the siblings.
 
 **The gates, in order.** For `settle`, `stop` and `prompt` a cheap path comes
-first: when no `open.*` or `pending.*` file exists under any session's state
-directory, one shell glob ends the call before stdin is read, `jq` runs or the
+first: when no `open.*`, `pending.*` or `banner.*` file exists under any
+session's state directory, one shell glob ends the call before stdin is read, `jq` runs or the
 emitter is sourced — every tool call of every session passes here. Then a
 missing `jq` exits, the emitter is sourced, `cc_notify_session_enabled` (the
 session banner switch `CC_CMDS_SESSION_NOTIFY`) and `cc_caller_is_router`
@@ -922,6 +934,7 @@ written, when the tool is `AskUserQuestion`.
   `<fp> <normalized key>`, by which the decision helper finds its dialog;
 - `open.<fp>`, `open.notification` — a dialog whose event is written and not
   yet closed;
+- `banner.<fp>` — an empty mark: this dialog raised the comment read banner;
 - `agent.<agent_id>` — a running subagent.
 
 `request` removes state files older than 24 hours. A stale `agent.*` only holds
@@ -947,6 +960,31 @@ event. Then `pending.<fp>` moves to `open.<fp>`; when that move fails, a settle
 signal took the pending file meanwhile, and the exact marker is written there,
 after the event. The dialog appears only once the hook has returned, which is
 why the heavy part is detached.
+
+**The comment read banner.** A dialog asks to read every canvas comment when
+`tool_name` is `read_all_comments` or ends with `__read_all_comments`, or when
+it is `ArtifactComments` and a top-level string value of `tool_input` is
+`read_all_comments`. For that dialog the detached job goes on after the move to
+`open.<fp>`: it makes `banner.<fp>` and raises the token `session-comment-read`
+through `cc_notify_fire`. A failed event or a failed move raises nothing.
+
+| Field | `session-comment-read` |
+|---|---|
+| Group | `cc-cmds-session-<sid>-comment-read`, a slot of its own beside the session's |
+| Sound | `default` |
+| Click | like `session-ask` |
+| Title | `cc-cmds · <session title> · 코멘트 읽기를 허용하세요`, or `cc-cmds · 코멘트 읽기를 허용하세요` without a title |
+| Body | `캔버스 코멘트를 모두 읽으려고 허락을 기다립니다`, never a comment's text |
+| Switch | the session switch |
+| Attention | none: the dialog's `permission` event is already out, and its marker closes it |
+
+The job waits for the notifier to end and then looks at `open.<fp>` again. When
+it is gone, the dialog closed meanwhile, so the job removes `banner.<fp>` and,
+with no `banner.*` left in the session, the banner. `settle` removes the banner
+only when it removed its own `banner.<fp>` and none is left; `stop` and `prompt`
+only when they removed at least one. So whichever side ends first, a closed
+dialog leaves no banner, one of two open dialogs closing keeps it, and a dialog
+that raised none never calls the notifier.
 
 **Answerable or not.** The request's event carries `actionable: true` and
 `accepts: ["permission-decision"]` only when the remote decision switch
