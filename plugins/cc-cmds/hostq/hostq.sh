@@ -126,8 +126,10 @@
 # ever removed here.
 #
 # The reasons: `맥-macos`; `맥-남김:<why>`, a run that stays, for the reason
-# spot.sh gives or `자리만` for an `acquire`; `맥-한가`, a linux run that found
-# room on this host; `맥-스팟불가:<why>`, one spot.sh could not take;
+# spot.sh gives, `자리만` for an `acquire`, `레포밖` for a run started outside a
+# git work tree, or `설정오류` when there is no spot.sh or its answer cannot be
+# had or read; `맥-한가`, a linux run that found room on this host;
+# `맥-스팟불가:<why>`, one spot.sh could not take;
 # `맥-복귀:<why>`, one that came back from it without a result; `스팟-넘침`, one
 # sent after waiting HOSTQ_SPOT_AFTER_SECS; `스팟-macos`, one sent because a
 # macos run was there or waiting.
@@ -1466,13 +1468,18 @@ hq_spot_ready() {
 
 # Sets HQ_CLASS and HQ_REASON to spot.sh's answer for command "$@", with the
 # names of --front given as empty assignments of `env`. An answer that cannot be
-# had or read is stay.
+# had or read is stay, and so is a run outside a git work tree, which spot.sh is
+# not asked about.
 hq_spot_class() {
   local out cls repo why n tab=$'\t'
   local -a ask=()
   HQ_CLASS=stay
   HQ_REASON=맥-남김:설정오류
-  [ -f "$HQ_SELF_DIR/spot.sh" ] && [ -n "$HQ_TOP_RAW" ] || return 0
+  [ -f "$HQ_SELF_DIR/spot.sh" ] || return 0
+  if [ -z "$HQ_TOP_RAW" ]; then
+    HQ_REASON=맥-남김:레포밖
+    return 0
+  fi
   if [ "${#O_FRONT[@]}" -gt 0 ]; then
     ask=(env)
     for n in "${O_FRONT[@]}"; do ask+=("$n="); done

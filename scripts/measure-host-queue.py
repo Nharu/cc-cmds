@@ -52,6 +52,10 @@ file read has the same request time, key, kind and repository; the last line
 says how the request ended. Only a 포기 is left out, never a 시작, and never a
 line whose key is `-`, which says nothing of the run.
 
+Unregistered runs: the heavy 시작 lines whose reason is exactly `맥-남김:미등록`
+over all heavy 시작 lines, of every repository. Other reasons of a run that
+stayed, `맥-남김:레포밖` among them, are only in the denominator.
+
 Runs kept on the Mac by the monthly cap: the heavy 시작 lines whose reason is
 exactly `맥-스팟불가:상한` (known before sending) or `맥-복귀:상한` (met while
 reserving), shown by themselves as well as in the heavy table. The reason `상한`
@@ -103,6 +107,7 @@ EPOCH_RE = re.compile(r"^\d{1,12}$", re.ASCII)
 HEAVY, CI, LIGHT = "무거운 실행", "CI 잡", "가벼운 실행"
 NONE = "없음"
 CAP_REASONS = ("맥-스팟불가:상한", "맥-복귀:상한")
+UNREGISTERED = "맥-남김:미등록"
 
 # One line of a spot usage record, its newline included: v1, run id, repository,
 # instance id, type, launch time, end time, USD per hour, reserved USD, final USD,
@@ -171,10 +176,16 @@ def fmt_med_p90(values):
     return "%s / %s" % (fmt_wait(median(values)), fmt_wait(p90(values)))
 
 
+def fmt_percent(num, den):
+    if den == 0:
+        return NONE
+    return "%d%%" % int(math.floor(100.0 * num / den + 0.5))
+
+
 def fmt_ratio(num, den):
     if den == 0:
         return NONE
-    return "%d%% (%d/%d)" % (int(math.floor(100.0 * num / den + 0.5)), num, den)
+    return "%s (%d/%d)" % (fmt_percent(num, den), num, den)
 
 
 # ---- records ----------------------------------------------------------------
@@ -280,6 +291,12 @@ def cap_cells(rows):
     return "%d | %s | %s" % (len(waits), fmt_ratio(sum(w <= LIMIT for w in waits), len(waits)), fmt_med_p90(waits))
 
 
+def unregistered_line(rows):
+    reasons = [r.reason for r in rows if r.group == HEAVY and r.event == START]
+    num, den = reasons.count(UNREGISTERED), len(reasons)
+    return "미등록 비율: %d/%d (%s)" % (num, den, fmt_percent(num, den))
+
+
 def fmt_cost(cost):
     if cost is None:
         return NONE
@@ -314,7 +331,7 @@ def render(rows, unknown, malformed, cost, stamps, args, since, until, now):
                 out.append("| %s | %s | %s | %d |" % (scope, label, value.replace("|", "\\|"), counts[value]))
             if not counts:
                 out.append("| %s | %s | %s | 0 |" % (scope, label, NONE))
-    out.append("")
+    out += ["", unregistered_line(rows), ""]
 
     out += ["### 세지 않은 것",
             "- 모르는 버전 %d줄 · 형식이 맞지 않는 줄 %d줄" % (unknown, malformed),
