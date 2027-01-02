@@ -549,6 +549,7 @@ LINT_TESTS := \
 	scripts/test-measure-wait-rewrite.sh \
 	scripts/test-measure-bookkeeping.sh \
 	scripts/test-measure-read-chains.sh \
+	scripts/test-measure-review-member-reads.sh \
 	scripts/test-measure-check-push.sh \
 	scripts/test-measure-host-queue.sh \
 	scripts/test-replay-check-push-derive.sh \
