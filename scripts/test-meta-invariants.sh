@@ -1147,6 +1147,12 @@ for lit in \
   '「옛 캔버스 <URL> 의 코멘트를 읽지 못했습니다. 답을 받을 세션의 계정에 이 캔버스를 공유하고 `수정 요청` 으로 답하거나, 고칠 내용을 메모에 적습니다」' \
   'whether its line reads `코멘트 보낸 것 없음` or `코멘트 못 읽음`, every `시각-판정` record that asks about that screen carries' \
   'the attachment has a scope line of the marker'"'"'s `이전` URL that reads `모든 스레드`**' \
+  '**At least one request item, for any screen** (`contract.md` §8 item 1 — the memo, a comment the attachment carries, a comment this stage read, a comment copy) → do not stop: revise with those items.' \
+  '「옛 캔버스 <URL> 의 코멘트를 읽지 못해, 화면 <화면 id> 는 받은 요청만으로 고쳤습니다」' \
+  'The marker outlives the publish, so the next `수정 요청` tries that read again.' \
+  '**No request item at all** → revise nothing, publish nothing, and halt at `시각-판정`' \
+  'a revision held there, because an earlier canvas could not be read and there is no request item, stops here at `시각-판정`' \
+  '**A revision with an unread earlier canvas and no request item is held.**' \
   '**A `코멘트 보낸 것 없음` marker is removed only when both hold**'; do
   if grep -qF -- "$lit" "$VP_SKILL"; then
     ok "visual-publish-unattended 문면이 첨부의 코멘트를 요청으로 읽는다 — 「${lit}」"
@@ -1189,6 +1195,10 @@ for lit in \
   '- 코멘트 <스레드 id> — 「<위치>」 <문면>' \
   '`화면 <id>: 코멘트 <스레드 id> — <문면>`, one line each, before `## 첨부 결정`' \
   'any scope line reads `일부` or `못 읽음`** — do not call `halt-answer`.' \
+  '- **A current canvas** — the account the record'"'"'s migration notice gives the new canvas' \
+  '- **An earlier canvas, the URL of a 「옛 캔버스 <URL>」 line** — never the account above, which owns the new canvas.' \
+  'only when `visual-config.sh expect <설계 문서> --move` prints `대기 <계정> <이전 주소>`, the record'"'"'s migration notice has that URL on the left of an `이전 URL → 새 URL` line, and the local part of `<계정>` is that of the account the notice gives the new canvas' \
+  '- **Neither gives one** — any other output of either command, a failed one included, or an earlier canvas that misses one of those conditions: leave out the account line and the login way, and ask the person to share the canvas from the account that owns it.' \
   '- `읽은 것만으로 고친다` — ' \
   '- `계정을 맞춘 뒤 다시 읽는다` — ' \
   '- `나중에 답한다` — ' \
