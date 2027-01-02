@@ -122,6 +122,7 @@ has_line "reason, whole, none" "| 전체 | 사유 | - | 6 |"
 has_line "reason, whole, named" "| 전체 | 사유 | 큐 대기 | 1 |"
 has_line "place, ours" "| $OURS | 장소 | 맥 | 4 |"
 has_line "reason, ours" "| $OURS | 사유 | - | 4 |"
+has_line "no unregistered run among the 7 heavy starts" "미등록 비율: 0/7 (0%)"
 
 # ---- not counted ---------------------------------------------------------------
 has_line "not counted" "- 모르는 버전 2줄 · 형식이 맞지 않는 줄 6줄"
@@ -206,6 +207,7 @@ for d in none empty; do
   check "$d: nothing on stderr" "$(cat "$tmp/err.txt")" ""
   has_line "$d: heavy row" "| 전체 | 0 | 없음 | 없음 | 0 | 0 |"
   has_line "$d: place row" "| 전체 | 장소 | 없음 | 0 |"
+  has_line "$d: unregistered runs" "미등록 비율: 0/0 (없음)"
   has_line "$d: not counted" "- 모르는 버전 0줄 · 형식이 맞지 않는 줄 0줄"
 done
 
@@ -312,6 +314,29 @@ rec "$CAP" 포기 $((S + 6)) 700
 heavy_of cap
 has_line "monthly cap, whole" "| 전체 | 3 | 67% (2/3) | 10분 0초 / 10분 1초 |"
 has_line "monthly cap, ours" "| $OURS | 2 | 100% (2/2) | 5분 5초 / 10분 0초 |"
+
+# ---- unregistered runs and runs outside a repository ------------------------------
+# Heavy starts: 3 unregistered (one of another repository), 1 outside a repository,
+# 1 with a settings error, 3 others -> 3 of 8 = 37.5% -> 38%.
+mkdir -p "$tmp/unreg/starts"
+UNREG="$tmp/unreg/starts/202611.tsv"
+rec "$UNREG" 시작 "$S" 5 0 무인 "$OURS" 맥 맥-남김:미등록
+rec "$UNREG" 시작 $((S + 1)) 5 0 무인 "$OURS" 맥 맥-남김:미등록
+rec "$UNREG" 시작 $((S + 2)) 5 0 무인 Acme/app 맥 맥-남김:미등록
+rec "$UNREG" 시작 $((S + 3)) 5 0 무인 - 맥 맥-남김:레포밖
+rec "$UNREG" 시작 $((S + 4)) 5 0 무인 "$OURS" 맥 맥-남김:설정오류
+rec "$UNREG" 시작 $((S + 5)) 5 0 무인 "$OURS" 맥 맥-한가
+rec "$UNREG" 시작 $((S + 6)) 5 0 무인 "$OURS" 스팟 스팟-넘침
+rec "$UNREG" 시작 $((S + 7)) 5 0 무인 "$OURS" 맥 맥-macos
+# In neither number: a CI job, a light run and a 포기.
+rec "$UNREG" 시작 $((S + 8)) 5 0 ci "$OURS" 맥 맥-남김:미등록
+rec "$UNREG" 시작 $((S + 9)) 5 1 무인 "$OURS" 맥 맥-남김:미등록
+rec "$UNREG" 포기 $((S + 10)) 700 0 무인 "$OURS" - 맥-남김:미등록
+heavy_of unreg
+has_line "reason, 미등록" "| 전체 | 사유 | 맥-남김:미등록 | 3 |"
+has_line "reason, 레포밖 by itself" "| 전체 | 사유 | 맥-남김:레포밖 | 1 |"
+has_line "reason, 설정오류 by itself" "| 전체 | 사유 | 맥-남김:설정오류 | 1 |"
+has_line "the ratio of unregistered runs" "미등록 비율: 3/8 (38%)"
 
 # ---- usage errors --------------------------------------------------------------
 for name in --spot-usage-dir --stamp-dir; do

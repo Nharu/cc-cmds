@@ -2925,7 +2925,9 @@ class_of "a light run has none" "- -" bash "$engine" run --weight 1 -- true
 pfresh
 class_of "no spot.sh" "stay 맥-남김:설정오류" bash "$work/plugin0/hostq.sh" run --weight 2 -- true
 pfresh
-class_of "no git top level" "stay 맥-남김:설정오류" in_dir "$work/nogit" bash "$engine" run --weight 2 -- true
+class_of "no git top level" "stay 맥-남김:레포밖" in_dir "$work/nogit" bash "$engine" run --weight 2 -- true
+pfresh
+class_of "neither spot.sh nor a git top level" "stay 맥-남김:설정오류" in_dir "$work/nogit" bash "$work/plugin0/hostq.sh" run --weight 2 -- true
 pfresh
 rm -f "$mk/class"
 class_of "a spot.sh that fails" "stay 맥-남김:설정오류" bash "$engine" run --weight 2 -- true
