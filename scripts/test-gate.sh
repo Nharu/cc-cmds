@@ -63945,7 +63945,7 @@ cb60_foot
 
 # ---------------------------------------------------------------------------
 # 60b-8. CI 수정 원인 밖 기록의 네 답과 병합 거절의 CI 답 — 답이 연 회차, 실패 수용, 상한
-# --- section: 60b-8 | group: sa | covers: act, snapshot, halt-answer, shift-halt, gate_halt_answer_route, gate_ci_next, gate_ci_answer_rerun, gate_ci_unattended_rounds, gate_ci_failure_accepted, gate_check_merge_checks, gate_halt_auto_answer_admit, gate_person_halts, gate_shift_halt_options, gate_halt_answer_superseded, gate_ci_accept_answer_open, gate_decl_cause_path_ok, gate_decl_allowed_causes, gate_segment_allow_cause | anchors: 60b-8: 같은 기록에 실패 수용 뒤 준 실행 전체 다시 돌리기 답이 머지 대신 회차를 열고 머지는 거절된다, 60b-8: 같은 기록에 두 번 준 재실행 답은 마지막 하나만 회차를 연다, 60b-8: 원인 경로 검증기는 디렉터리·글롭·공백·표지 값을 거절하고 워크트리에서는 일반 파일 하나만 받는다, 60b-8: 원인 경로가 디렉터리인 기록의 선언 밖 수정 허용 답은 받혀도 선언을 넓히지 않는다, 60b-8: 원인 밖 기록의 네 라벨이 각자의 경로로 받힌다, 60b-8: 좌석의 네 답은 모두 받히지 않는다, 60b-8: 사람의 실행 전체 다시 돌리기 답이 상한 너머 회차를 연다, 60b-8: 답이 연 회차의 재실행은 실행 전체 경로로 POST 하고 근거를 싣는다, 60b-8: 사람의 실패 수용 뒤 같은 tip 의 머지가 통과하고 수용하지 않은 체크의 실패는 거절된다, 60b-8: head 가 움직인 원인 밖 기록은 답을 받지 않고 대기 목록에서 빠진다, 60b-8: CI 값의 병합 거절 기록만 셋째 선택지를 갖는다, 60b-8: L6 회차가 열린 head 에서 좌석의 재시도는 자동 답 단계에서 거절된다, 60b-8: 사람 회차만 받은 head 에서 좌석의 재시도가 회차를 열고 수가 1 이 된다 ---
+# --- section: 60b-8 | group: sa | covers: act, snapshot, halt-answer, shift-halt, gate_halt_answer_route, gate_ci_next, gate_ci_answer_rerun, gate_ci_answer_rejoin, gate_master_open_events, gate_master_resolved_after, gate_ci_unattended_rounds, gate_ci_failure_accepted, gate_check_merge_checks, gate_halt_auto_answer_admit, gate_person_halts, gate_shift_halt_options, gate_halt_answer_superseded, gate_ci_accept_answer_open, gate_decl_cause_path_ok, gate_decl_allowed_causes, gate_segment_allow_cause | anchors: 60b-8: 같은 기록에 실패 수용 뒤 준 실행 전체 다시 돌리기 답이 머지 대신 회차를 열고 머지는 거절된다, 60b-8: 같은 기록에 두 번 준 재실행 답은 마지막 하나만 회차를 연다, 60b-8: 원인 경로 검증기는 디렉터리·글롭·공백·표지 값을 거절하고 워크트리에서는 일반 파일 하나만 받는다, 60b-8: 원인 경로가 디렉터리인 기록의 선언 밖 수정 허용 답은 받혀도 선언을 넓히지 않는다, 60b-8: 원인 밖 기록의 네 라벨이 각자의 경로로 받힌다, 60b-8: 좌석의 네 답은 모두 받히지 않는다, 60b-8: 사람의 실행 전체 다시 돌리기 답이 상한 너머 회차를 연다, 60b-8: 답이 연 회차의 재실행은 실행 전체 경로로 POST 하고 근거를 싣는다, 60b-8: 사람의 실패 수용 뒤 같은 tip 의 머지가 통과하고 수용하지 않은 체크의 실패는 거절된다, 60b-8: head 가 움직인 원인 밖 기록은 답을 받지 않고 대기 목록에서 빠진다, 60b-8: CI 값의 병합 거절 기록만 셋째 선택지를 갖는다, 60b-8: L6 회차가 열린 head 에서 좌석의 재시도는 자동 답 단계에서 거절된다, 60b-8: 사람 회차만 받은 head 에서 좌석의 재시도가 회차를 열고 수가 1 이 된다, 60b-8: 병합 거절의 재시도는 기본 브랜치의 고침이 HEAD 에 없으면 master 재합류 이고 재실행 행위는 요청 없이 rc 3 이다, 60b-8: 열린 사건이 남았거나 고침이 이미 HEAD 에 있거나 판독이 없으면 병합 거절의 재시도는 CI 재실행 이다, 60b-8: 대조 행이 기다린 사건만 해소됐으면 다른 사건이 열려 있어도 병합 거절의 재시도는 master 재합류 다, 60b-8: 고침이 기본 브랜치에 있어도 실행 전체 다시 돌리기 는 CI 재실행 이다 ---
 #
 # 60b-5 처럼 회차 1 의 실패에서 CI 수정 행위를 지난 뒤 그 스테이지가 원인 밖 기록을 쓰고 멈춘
 # 꼴을 원장과 기록 파일로 심는다. 기록의 이름은 실제 런처럼 `<세그먼트>#<실행 버전>` 이라
@@ -64178,6 +64178,60 @@ cb60_act
 check "60b-8: 사람 회차만 받은 head 에서 좌석의 재시도가 회차를 열고 수가 1 이 된다" \
   "$cb68_u0|$cb68_nx|$rc|$(( $(cb60_posts) - cb68_np ))|$(sa_field "$(cb60_last 'CI 처분')" 근거)|$(cb68_in gate_ci_unattended_rounds CK "$CK60_SHA")" \
   "0|CI 재실행|0|1|중단 답 줄 $cb68_al|1"
+
+# 병합 거절의 재시도와 기본 브랜치의 고침 — 같은 커밋을 다시 돌리는 대신 베이스를 합친다 ---------
+cb68_mf() { printf '%s/cc-cmds/pace/master/t__%s__main.json' "$XDG_STATE_HOME" "$SA_ID"; }
+cb68_ev() {  # cb68_ev <id> <해소 커밋|-> — 판독의 사건 하나
+  jq -nc --arg id "$1" --arg fc "$CK60_SHA" --arg res "$2" \
+    '{id: $id, first_commit: $fc, signatures: ["gate|test-gate.sh|1 가"], repair: {state: (if $res == "-" then "대기" else "해소" end)}}
+     + (if $res == "-" then {} else {resolved_commit: $res} end)'
+}
+cb68_rd() {  # cb68_rd <사건 JSON…> — 초록 판독 파일 하나, 관측은 지금
+  local f; f=$(cb68_mf); mkdir -p "${f%/*}"
+  printf '%s\n' "$@" | jq -s --arg tip "$CK60_SHA" --arg obs "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    '{schema: "cc-master-state v1", tip: $tip, state: "초록", precision: "단언", observed_at: $obs, signatures: [], events: .}' > "$f"
+}
+cb68_fix() {  # 세그먼트 HEAD 의 조상이 아닌 커밋 하나 — 브랜치는 움직이지 않는다
+  ( cd "$SA_REPO" && git commit-tree 'main^{tree}' -p main -m fix )
+}
+cb60_new "병합 거절 — 기본 브랜치의 고침"
+printf 'gate\tfailure\n' > "$CB60_S/base"
+cb60_act
+cb60_line 실패 1 0
+mkdir -p "$SA_RUN/halt/shift"
+cb68_sr=$(cb68_shalt)
+cb68_x=$(cb68_fix)
+cb68_rd "$(cb68_ev aaaaaaaaaaaa "$cb68_x")"
+cb68_ans "$cb68_sr" 재시도; cb68_r1=$rc
+cb68_nx=$(cb60_next)
+cb68_np=$(cb60_posts)
+cb60_act
+check "60b-8: 병합 거절의 재시도는 기본 브랜치의 고침이 HEAD 에 없으면 master 재합류 이고 재실행 행위는 요청 없이 rc 3 이다" \
+  "$cb68_r1|$cb68_nx|$rc|$(( $(cb60_posts) - cb68_np ))" "0|master 재합류|3|0"
+cb68_rd "$(cb68_ev aaaaaaaaaaaa "$cb68_x")" "$(cb68_ev bbbbbbbbbbbb -)"
+cb68_in gate_master_row_if_changed >/dev/null 2>&1
+cb68_n1=$(cb60_next)
+cp "$SA_LEDGER" "$SA_LEDGER.keep"
+printf -- '- `CI 처분` | 세그먼트=CK | head sha=%s | 처분=대조 | 상태=대조 | 회차=1 | 결과=부분집합 | 사건=aaaaaaaaaaaa\n' \
+  "$CK60_SHA" >> "$SA_LEDGER"
+cb68_n2=$(cb60_next)
+cp "$SA_LEDGER.keep" "$SA_LEDGER"; rm -f "$SA_LEDGER.keep"
+cb68_rd "$(cb68_ev aaaaaaaaaaaa "$(cd "$SA_REPO" && git rev-parse main)")"
+cb68_in gate_master_row_if_changed >/dev/null 2>&1
+cb68_n3=$(cb60_next)
+rm -f "$(cb68_mf)"
+cb68_in gate_master_row_if_changed >/dev/null 2>&1
+check "60b-8: 열린 사건이 남았거나 고침이 이미 HEAD 에 있거나 판독이 없으면 병합 거절의 재시도는 CI 재실행 이다" \
+  "$cb68_n1|$cb68_n3|$(sa_field "$(cb60_last 'master 판독')" 상태)|$(cb60_next)" "CI 재실행|CI 재실행|(미상)|CI 재실행"
+check "60b-8: 대조 행이 기다린 사건만 해소됐으면 다른 사건이 열려 있어도 병합 거절의 재시도는 master 재합류 다" \
+  "$cb68_n2" "master 재합류"
+
+cb68_new "CI 수정 원인 밖 — 기본 브랜치의 고침"
+cb68_rd "$(cb68_ev aaaaaaaaaaaa "$(cb68_fix)")"
+cb68_ans "$CB68_REC" '실행 전체 다시 돌리기'
+check "60b-8: 고침이 기본 브랜치에 있어도 실행 전체 다시 돌리기 는 CI 재실행 이다" \
+  "$rc|$(sa_field "$(cb60_last 'master 판독')" 상태)|$(cb60_next)" "0|초록|CI 재실행"
+rm -f "$(cb68_mf)"
 cb60_foot
 
 # ---------------------------------------------------------------------------
@@ -77934,7 +77988,7 @@ check "88d: CI 처분 아닌 계열의 수정 낱말은 L0 을 세우지 않는�
 
 # ---------------------------------------------------------------------------
 # 88h. 기본 브랜치 판독과 CI 대조 — 판독 전사, 대조 행위, LM 처분, 머지 검사, 중계 깨움, 수리 인가
-# --- section: 88h | group: ledger_series | covers: gate_master_reading, gate_master_row_one, gate_master_row_if_changed, gate_perform_ci_match, gate_ci_master_next, gate_master_resolved_after, gate_master_open_events, gate_check_ci_match, gate_master_claim, gate_ci_repair_pass, gate_check_merge_checks, gate_snapshot_review_next_json, gate_relay_master_segments, gate_relay_master_wake, gate_check_repair_grant, gate_shift_halt_site_table, gate_ci_match_gh, gate_ci_match_checks_passed, gate_ci_match_reading_mark, gate_ci_match_mark_key, gate_master_claim_publish, gate_master_claim_run_ended, gate_base_head_matched, gate_snapshot_master_keys_json, gate_repair_preauth_subset, gate_repair_put_outside | anchors: 88h: master 재합류 원소는 베이스·판정을 싣고 일치 판정 뒤 다음은 L7 이다, 88h: 대표 표지는 새로 잡고 살아 있는 런에는 양보하며 done·사라진 런과 오래 빈 표지는 넘겨받는다, 88h: 관측만 다른 판독은 수리 통과를 지키고 팁이 다르거나 낡은 판독은 머지 검사가 거절한다, 88h: 사건의 체크가 성공으로 끝나지 않았거나 사건 지문이 다르면 수리 통과가 아니라 판정 불가 다, 88h: 머지 검사는 낡은 판독 행을 먼저 갱신하고 움직인 판독으로 수리 통과를 거절한다, 88h: 낯선 결론의 체크도 실패로 세어 그 서명이 초과 를 만든다, 88h: 한도를 넘긴 gh 읽기는 판정 불가 이다, 88h: 형태가 없는 사전 인가 행은 수리 런 인가를 막지 않는다, 88h: 수리 런의 PUT 은 repos/<slug>/pulls/<n>/merge 만 열고 다른 경로·저장소·비숫자 번호는 밖이다, 88h: 판독 파일이 없으면 판독 행이 없고 회차 1 의 정착 실패는 CI 기존 실패 다, 88h: 빨강 판독은 행 하나로 전사되고 같은 판독은 다시 쓰지 않는다, 88h: 어휘 밖 판독은 부재로 읽히고 쥔 판독은 (미상) 이 되어 L7 로 돌아간다, 88h: 대조 행이 없는 빨강 판독의 다음은 CI 대조 이고 머지 검사가 거절한다, 88h: 부분집합은 master 대기 이고 회차를 세지 않는다, 88h: 초과는 L7 을 건너뛰어 CI 수정 이다, 88h: 읽지 못한 대조는 판정 불가 이고 master 대기 다, 88h: 베이스 뒤에 해소된 사건의 서명만 겹치면 재합류 필요 이고 master 재합류 다, 88h: 띄울 수 없는 사건의 대표는 master 수리 불가 이고 둘째 세그먼트는 대표를 잡지 못한다, 88h: 수리 런의 단언 부분집합은 수리 통과 이고 머지 검사를 지난다, 88h: 판독이 움직이면 수리 통과는 다시 대조된다, 88h: 대기 인계의 master 대기 칸을 중계가 읽고 판독이 바뀔 때만 깬다, 88h: 수리 런 인가는 동의 문면·절단점·사전 인가 형태를 묶고 사람 인가는 그대로다, 88h: master 수리 불가 정지 자리의 추천은 없음 이다, 88h: master 대기 의 교대는 판독이 초록으로 바뀔 때 깨고 다음은 master 재합류 다, 88h: 저장소에 없는 해소 커밋은 베이스 뒤이고 다음은 master 재합류 다, 88h: 대기 뒤 띄울 수 없음 으로 바뀐 사건은 다시 대조되어 master 수리 불가 다, 88h: 대기 뒤 팁만 움직인 판독은 대기를 지키고 서명 지문이 움직이면 다시 대조한다, 88h: 열린 사건을 실은 진행 중·판정 불가 판독 동안 대기는 master 대기 를 지키고 대조 행위는 rc 3 이며 초록 뒤 master 재합류 다, 88h: 대조 행이 없는 진행 중 판독은 열린 사건이 있으면 master 대기 이고 사건이 없는 진행 중·초록 판독은 CI 기존 실패 다, 88h: 진행 중 판독 동안 수리 통과 는 머지 가 아니라 master 대기 이고 머지 검사가 거절한다, 88h: 수리 런의 PUT 좁히기는 앞쪽 플래그·-X=PUT·묶은 짧은 플래그 철자도 읽고 질의 붙은 머지는 안이다, 88h: 대표가 쥔 띄울 수 없음 사건도 진행 중 판독 동안은 master 대기 이고 정착한 빨강에서 다시 master 수리 불가 다 ---
+# --- section: 88h | group: ledger_series | covers: gate_master_reading, gate_master_row_one, gate_master_row_if_changed, gate_perform_ci_match, gate_ci_master_next, gate_master_resolved_after, gate_master_open_events, gate_check_ci_match, gate_master_claim, gate_ci_repair_pass, gate_check_merge_checks, gate_snapshot_review_next_json, gate_relay_master_segments, gate_relay_master_wake, gate_check_repair_grant, gate_shift_halt_site_table, gate_ci_match_gh, gate_ci_match_checks_passed, gate_ci_match_reading_mark, gate_ci_match_mark_key, gate_master_claim_publish, gate_master_claim_run_ended, gate_base_head_matched, gate_ci_match_same_reading, gate_ci_fix_attempt, gate_snapshot_master_keys_json, gate_repair_preauth_subset, gate_repair_put_outside | anchors: 88h: master 재합류 원소는 베이스·판정을 싣고 일치 판정 뒤 다음은 L7 이다, 88h: 대표 표지는 새로 잡고 살아 있는 런에는 양보하며 done·사라진 런과 오래 빈 표지는 넘겨받는다, 88h: 관측만 다른 판독은 수리 통과를 지키고 팁이 다르거나 낡은 판독은 머지 검사가 거절한다, 88h: 사건의 체크가 성공으로 끝나지 않았거나 사건 지문이 다르면 수리 통과가 아니라 판정 불가 다, 88h: 머지 검사는 낡은 판독 행을 먼저 갱신하고 움직인 판독으로 수리 통과를 거절한다, 88h: 낯선 결론의 체크도 실패로 세어 그 서명이 초과 를 만든다, 88h: 한도를 넘긴 gh 읽기는 판정 불가 이다, 88h: 형태가 없는 사전 인가 행은 수리 런 인가를 막지 않는다, 88h: 수리 런의 PUT 은 repos/<slug>/pulls/<n>/merge 만 열고 다른 경로·저장소·비숫자 번호는 밖이다, 88h: 판독 파일이 없으면 판독 행이 없고 회차 1 의 정착 실패는 CI 기존 실패 다, 88h: 빨강 판독은 행 하나로 전사되고 같은 판독은 다시 쓰지 않는다, 88h: 어휘 밖 판독은 부재로 읽히고 쥔 판독은 (미상) 이 되어 L7 로 돌아간다, 88h: 대조 행이 없는 빨강 판독의 다음은 CI 대조 이고 머지 검사가 거절한다, 88h: 부분집합은 master 대기 이고 회차를 세지 않는다, 88h: 초과는 L7 을 건너뛰어 CI 수정 이다, 88h: 읽지 못한 대조는 판정 불가 이고 master 대기 다, 88h: 베이스 뒤에 해소된 사건의 서명만 겹치면 재합류 필요 이고 master 재합류 다, 88h: 띄울 수 없는 사건의 대표는 master 수리 불가 이고 둘째 세그먼트는 대표를 잡지 못한다, 88h: 수리 런의 단언 부분집합은 수리 통과 이고 머지 검사를 지난다, 88h: 판독이 움직이면 수리 통과는 다시 대조된다, 88h: 대기 인계의 master 대기 칸을 중계가 읽고 판독이 바뀔 때만 깬다, 88h: 수리 런 인가는 동의 문면·절단점·사전 인가 형태를 묶고 사람 인가는 그대로다, 88h: master 수리 불가 정지 자리의 추천은 없음 이다, 88h: master 대기 의 교대는 판독이 초록으로 바뀔 때 깨고 다음은 master 재합류 다, 88h: 저장소에 없는 해소 커밋은 베이스 뒤이고 다음은 master 재합류 다, 88h: 대기 뒤 띄울 수 없음 으로 바뀐 사건은 다시 대조되어 master 수리 불가 다, 88h: 대기 뒤 팁만 움직인 판독은 대기를 지키고 서명 지문이 움직이면 다시 대조한다, 88h: 열린 사건을 실은 진행 중·판정 불가 판독 동안 대기는 master 대기 를 지키고 대조 행위는 rc 3 이며 초록 뒤 master 재합류 다, 88h: 대조 행이 없는 진행 중 판독은 열린 사건이 있으면 master 대기 이고 사건이 없는 진행 중·초록 판독은 CI 기존 실패 다, 88h: 진행 중 판독 동안 수리 통과 는 머지 가 아니라 master 대기 이고 머지 검사가 거절한다, 88h: 수리 런의 PUT 좁히기는 앞쪽 플래그·-X=PUT·묶은 짧은 플래그 철자도 읽고 질의 붙은 머지는 안이다, 88h: 대표가 쥔 띄울 수 없음 사건도 진행 중 판독 동안은 master 대기 이고 정착한 빨강에서 다시 master 수리 불가 다, 88h: 낡은 판독에 열린 사건이 있으면 대조 행이 없을 때도 부분집합 뒤에도 master 대기 이고 대조 행위와 머지 검사는 rc 3 이다, 88h: 낡은 빨강 판독에 기다릴 사건이 없으면 CI 기존 실패 다, 88h: 낡은 판독에서도 베이스 뒤에 해소된 사건의 재합류 필요 는 master 재합류 다, 88h: 부분집합 뒤의 낡은 초록 판독은 해소된 사건이 있을 때만 master 재합류 이고 열린 사건뿐이면 master 대기 다, 88h: 초과 뒤 판독이 바뀌면 다시 대조해 master 재합류 로 가고 같은 판독의 초과는 CI 수정 에 머문다, 88h: 초과 뒤 판독이 열린 사건을 실은 진행 중으로 바뀌면 master 대기 이고 답 없는 중단이 있으면 CI 수정 중단 이다, 88h: 중계는 낡은 판독에 열린 사건이 있으면 깨지 않고 낡은 채 인계한 판독이 신선해지면 한 번만 깬다, 88h: 중계는 기다릴 사건이 없는 낡은 판독에는 깨고 신선할 때 인계한 뒤 행만 오래된 판독에는 깨지 않는다, 88h: 인계 뒤 다른 게이트 호출이 바뀐 판독을 원장에 먼저 적어도 중계는 깬다 ---
 #
 # 판정표가 머지 를 내는 세그먼트 위에 회차 1 의 정착 실패를 두고(회차의 요청이 기본
 # 브랜치 실패를 보았다 — L7 의 자리), 기본 브랜치 판독 파일을 이 절의 pace 루트 아래에
@@ -78340,6 +78394,103 @@ tr88h "$L88HX"
 check "88h: 대표가 쥔 띄울 수 없음 사건도 진행 중 판독 동안은 master 대기 이고 정착한 빨강에서 다시 master 수리 불가 다" \
   "$(lsr_last_fields "$L88HX" 'CI 처분' 대표)|$n88h_x1|$n88h_x2|$(n88h "$L88HX")" \
   "예|master 수리 불가|master 대기|master 수리 불가"
+
+# 낡은 판독 — 호스트가 판독을 새로 적지 못해 관측만 오래된 경우. 기다리던 사건은 낡았다고
+# 풀리지 않고, 낡은 판독으로 대조하거나 머지하지도 않는다.
+age88h() {  # 판독 파일의 관측만 옛 시각으로
+  local f="$P88H/master/Nharu__cc-cmds__main.json"
+  jq '.observed_at = "2026-01-01T00:00:00Z"' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+}
+old88h() {  # old88h <원장> — 마지막 판독 행을 관측만 옛 시각으로 다시 적는다
+  local r; r=$( { grep '^- `master 판독` ' "$1" || true; } | tail -1)
+  printf '%s\n' "$r" | sed 's/| 관측=[^|]*|/| 관측=2026-01-01T00:00:00Z |/' >> "$1"
+}
+ho88h() {  # ho88h <원장> [기록 시각] — 대기 인계 행 하나
+  printf -- '- `handoff` | 교대=1 | 사유=대기 | master 대기=S | 기록 시각=%s | prev=x\n' \
+    "${2:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" >> "$1"
+}
+E9_88H=121212121212; E10_88H=343434343434; E11_88H=565656565656; E12_88H=787878787878
+mf88h 빨강 "$(sg88h "$S1_88H")" "[$(ev88h "$E9_88H" - 대기 - "$S1_88H")]"
+L88HA=$(l88h stale-match); tr88h "$L88HA"; lg88h '1 가'
+pm88h "$L88HA" >/dev/null; old88h "$L88HA"
+age88h; L88HB=$(l88h stale-nomatch); tr88h "$L88HB"
+check "88h: 낡은 판독에 열린 사건이 있으면 대조 행이 없을 때도 부분집합 뒤에도 master 대기 이고 대조 행위와 머지 검사는 rc 3 이다" \
+  "$(n88h "$L88HB")|$(cm88h "$L88HB")|$(mc88h "$L88HB")|$(lsr_last_fields "$L88HA" 'CI 처분' 결과)|$(n88h "$L88HA")|$(cm88h "$L88HA")|$(mc88h "$L88HA")" \
+  "master 대기|3|3|-|부분집합|master 대기|3|3|-"
+
+mf88h 빨강 "$(sg88h "$S1_88H")"; age88h
+L88HD=$(l88h stale-noevent); tr88h "$L88HD"
+check "88h: 낡은 빨강 판독에 기다릴 사건이 없으면 CI 기존 실패 다" \
+  "$(nm88h "$L88HD")|$(n88h "$L88HD")" "1|CI 기존 실패"
+
+mf88h 초록 '[]' "[$(ev88h "$E9_88H" "$X88H" 해소 - "$S3_88H")]"
+L88HY=$(l88h stale-rejoin); tr88h "$L88HY"; lg88h '3 다'
+pm88h "$L88HY" >/dev/null; old88h "$L88HY"
+check "88h: 낡은 판독에서도 베이스 뒤에 해소된 사건의 재합류 필요 는 master 재합류 다" \
+  "$(lsr_last_fields "$L88HY" 'CI 처분' 결과)|$(n88h "$L88HY")" "재합류 필요|master 재합류"
+# 부분집합 뒤의 낡은 초록 — 해소된 사건이 있어야 재합류이고, 열린 사건뿐이면 기다린다.
+mf88h 초록 '[]' "[$(ev88h "$E9_88H" "$X88H" 해소 - "$S1_88H")]"; age88h
+cp "$L88HA" "$L88HA.fix"; tr88h "$L88HA.fix"
+mf88h 초록 '[]' "[$(ev88h "$E9_88H" - 대기 - "$S1_88H")]"; age88h
+cp "$L88HA" "$L88HA.open"; tr88h "$L88HA.open"
+check "88h: 부분집합 뒤의 낡은 초록 판독은 해소된 사건이 있을 때만 master 재합류 이고 열린 사건뿐이면 master 대기 다" \
+  "$(n88h "$L88HA.fix")|$(n88h "$L88HA.open")" "master 재합류|master 대기"
+
+# 초과 는 그 대조가 읽은 판독에 묶인다 — 판독이 바뀌면 다시 대조하고, 같은 판독에서는 한 번뿐이다.
+# 사건의 서명 목록은 id 하나에 한 번만 적히므로, 첫 판독에 없던 실패는 새 사건으로 해소된다.
+mf88h 빨강 "$(sg88h "$S1_88H")" "[$(ev88h "$E10_88H" - 대기 - "$S1_88H")]"
+L88HZ=$(l88h exceed-moved); tr88h "$L88HZ"; lg88h '1 가' '3 다'
+pm88h "$L88HZ" >/dev/null
+n88h_z1=$(n88h "$L88HZ")
+mf88h 초록 '[]' "[$(ev88h "$E10_88H" "$X88H" 해소 - "$S1_88H"),$(ev88h "$E12_88H" "$X88H" 해소 - "$S3_88H")]"
+tr88h "$L88HZ"; n88h_z2=$(n88h "$L88HZ")
+pm88h "$L88HZ" >/dev/null
+n88h_z3="$(lsr_last_fields "$L88HZ" 'CI 처분' 결과):$(n88h "$L88HZ")"
+lg88h '1 가' '2 나'; pm88h "$L88HZ" >/dev/null
+tr88h "$L88HZ"
+check "88h: 초과 뒤 판독이 바뀌면 다시 대조해 master 재합류 로 가고 같은 판독의 초과는 CI 수정 에 머문다" \
+  "$n88h_z1|$n88h_z2|$n88h_z3|$(lsr_last_fields "$L88HZ" 'CI 처분' 결과):$(n88h "$L88HZ")" \
+  "CI 수정|CI 대조|재합류 필요:master 재합류|초과:CI 수정"
+
+mf88h 빨강 "$(sg88h "$S1_88H")"
+L88HM=$(l88h exceed-unsettled); tr88h "$L88HM"; lg88h '1 가' '3 다'
+pm88h "$L88HM" >/dev/null
+n88h_m1=$(n88h "$L88HM")
+TIP88H="$X88H" mf88h '진행 중' "$(sg88h "$S1_88H")" "[$(ev88h "$E11_88H" - 대기 - "$S1_88H")]"
+tr88h "$L88HM"; n88h_m2=$(n88h "$L88HM")
+# 이 머리의 CI 수정이 원인 밖 기록으로 멈추고 답을 기다린다.
+printf -- '- `CI 처분` | 교대=1 | 세그먼트=S | PR=Nharu/cc-cmds#5 | head sha=%s | 처분=수정 | 상태=- | 회차=- | 관측=%s | prev=x\n' \
+  "$R88H" "$now88h" >> "$L88HM"
+printf -- '- `stage-result` | 교대=1 | 세그먼트=S | 스테이지=S | 종류=implement | 종료 코드=0 | 실행 버전=3 | 종단 부류=의도된 park | 실패 서명=implement/의도된 park/S#3/%s | prev=x\n' \
+  "${R88H:0:8}" >> "$L88HM"
+check "88h: 초과 뒤 판독이 열린 사건을 실은 진행 중으로 바뀌면 master 대기 이고 답 없는 중단이 있으면 CI 수정 중단 이다" \
+  "$n88h_m1|$n88h_m2|$(n88h "$L88HM")" "CI 수정|master 대기|CI 수정 중단"
+
+# 중계 — 다음이 달라질 때만 깬다. 기준은 마지막 교대가 본 판독 행이다.
+mf88h 빨강 "$(sg88h "$S1_88H")" "[$(ev88h "$E9_88H" - 대기 - "$S1_88H")]"; age88h
+L88HR1=$(l88h relay-stale); tr88h "$L88HR1"; ho88h "$L88HR1"
+rw88h_r1=$(rw88h "$L88HR1")
+mf88h 빨강 "$(sg88h "$S1_88H")" "[$(ev88h "$E9_88H" - 대기 - "$S1_88H")]"
+rw88h_r2=$(rw88h "$L88HR1")
+tr88h "$L88HR1"
+printf -- '- `교대 기동` | 교대=2 | 기록 시각=%s | prev=x\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$L88HR1"
+ho88h "$L88HR1"
+check "88h: 중계는 낡은 판독에 열린 사건이 있으면 깨지 않고 낡은 채 인계한 판독이 신선해지면 한 번만 깬다" \
+  "$rw88h_r1|$rw88h_r2|$(nm88h "$L88HR1")|$(rw88h "$L88HR1")" "1|0|2|1"
+# 신선할 때 인계한 뒤 원장의 행만 오래됐다 — 파일은 계속 새로 관측된다.
+L88HR2=$(l88h relay-aged); tr88h "$L88HR2"; old88h "$L88HR2"; ho88h "$L88HR2" 2026-01-01T00:05:00Z
+mf88h 빨강 "$(sg88h "$S1_88H")"; age88h
+L88HR3=$(l88h relay-noevent); tr88h "$L88HR3"; ho88h "$L88HR3"
+rw88h_r3=$(rw88h "$L88HR3")
+mf88h 빨강 "$(sg88h "$S1_88H")" "[$(ev88h "$E9_88H" - 대기 - "$S1_88H")]"
+check "88h: 중계는 기다릴 사건이 없는 낡은 판독에는 깨고 신선할 때 인계한 뒤 행만 오래된 판독에는 깨지 않는다" \
+  "$rw88h_r3|$(rw88h "$L88HR2")" "0|1"
+# 인계 뒤 다른 게이트 호출이 바뀐 판독을 원장에 먼저 적는다 — 그 행을 본 교대는 아직 없다.
+L88HR4=$(l88h relay-other); tr88h "$L88HR4"; ho88h "$L88HR4"
+rw88h_r4=$(rw88h "$L88HR4")
+mf88h 초록 '[]' "[$(ev88h "$E9_88H" "$X88H" 해소 - "$S1_88H")]"; tr88h "$L88HR4"
+check "88h: 인계 뒤 다른 게이트 호출이 바뀐 판독을 원장에 먼저 적어도 중계는 깬다" \
+  "$rw88h_r4|$(nm88h "$L88HR4")|$(rw88h "$L88HR4")" "1|2|0"
 
 # ---------------------------------------------------------------------------
 # 88h-2. master 재합류 입장 — 대조 행위의 등급, 이동 판정에서만 받는 재합류 파견, 병합 뒤 해소 리뷰
@@ -91938,7 +92089,7 @@ unset u119_id u119_rd u119_rk u119_warn r119_world r119_ls g119 c119 n119
 
 # ---------------------------------------------------------------------------
 # 120. 두 대기 루프와 진행 채널이 관측 데몬의 깨움 FIFO 에서 잔다
-# --- section: 120 | group: ledger_series | covers: gate_wake_usable, gate_wake_open, gate_wake_wait, gate_wake_close, gate_verb_wake_timeout, gate_verb_wait, gate_relay_wake_timeout, gate_relay_ci_time_arms, gate_relay_pause, gate_relay_wait, gate_relay_resolve, gate_relay_signature, gate_relay_deadlines, gate_relay_must_check, gate_relay_sample_next, gate_relay_push_next, gate_relay_push_poll, gate_relay_put, gate_relay_turn_end, feed | anchors: 120: 데몬 pid·작업·깨움 디렉터리 중 하나라도 없으면 FIFO 를 열지 않고 잠으로 돌아간다, 120: 대조 — 셋이 다 있으면 FIFO 를 열고 시한에 1 을 돌려준다, 120: 한 바이트를 쓰면 1초 안에 0 으로 깬다, 120: 쓰지 않으면 시한에 1 이고 닫은 뒤 FIFO 가 남지 않는다, 120: 0 아닌 read 값은 시한으로 읽는다, 120: 지워진 FIFO 는 시한에 닫고 이름을 남긴다, 120: wait 의 시한은 마감·다음 박동·30초 중 가까운 것이고 지난 기한은 빼며 최소 1이다, 120: 교대 대기의 시한은 기한마다 그 기한까지의 초이고 없으면 30이다, 120: 깨움 바퀴는 feed_cycle 을 늘리지 않는다, 120: 깨움 바퀴가 새 행을 곧장 낸다, 120: 깨움 바퀴의 줄은 --once 의 줄과 같다, 120: 끝난 진행 채널은 FIFO 를 남기지 않는다, 120: feed.sh 와 gate.sh 의 깨움 헬퍼는 함수 머리말만 다르다, 120: 헬퍼 밖에서 fd 7 을 쓰는 줄이 없다, 120: 대조 — 같은 패턴이 헬퍼 안의 fd 7 줄을 찾는다, 120: 깨움 — 스테이지가 끝나면 다음 바퀴에 돌아온다, 120: 깨움 — 감독자가 죽으면 다음 바퀴에 돌아온다, 120: 깨움 — 대기 표지의 보유자가 죽으면 다음 바퀴에 돌아온다, 120: 깨움 — 파견 기록이 정산 중 이름으로 바뀌면 다음 바퀴에 돌아온다, 120: 깨움 — stage-result 행이 붙으면 다음 바퀴에 돌아온다, 120: 깨움 — CI 판정 줄이 붙으면 다음 바퀴에 돌아온다, 120: 깨움 — CI 대기 세그먼트의 낱개 ref 커밋에 다음 바퀴가 돌아온다, 120: 깨움 — CI 대기 세그먼트의 packed-refs 커밋에 다음 바퀴가 돌아온다, 120: 깨움 — 재검사 세그먼트의 낱개 ref 커밋에 다음 바퀴가 돌아온다, 120: 깨움 — 재검사 세그먼트의 packed-refs 커밋에 다음 바퀴가 돌아온다, 120: 깨움 — 리뷰 중 세그먼트의 낱개 ref 커밋에 다음 바퀴가 돌아온다, 120: 깨움 — 리뷰 중 세그먼트의 packed-refs 커밋에 다음 바퀴가 돌아온다, 120: 깨움 — routing-guard 가 생기면 다음 바퀴에 돌아온다, 120: 깨움 — ci-layer 가 생기면 다음 바퀴에 돌아온다, 120: 깨움 — fixed-graph 가 생기면 다음 바퀴에 돌아온다, 120: 깨움 — CI 폴러가 죽으면 다음 바퀴에 거둔다, 120: 깨움 — 한도 해제 행이 붙으면 다음 바퀴에 돌아온다, 120: 깨움 — 베이스 판독이 바뀌면 다음 바퀴에 돌아온다, 120: 확인 세그먼트의 워크트리가 지워지면 다음 바퀴가 검사하고 계속 기다린다, 120: 깨움 — 확인 세그먼트의 워크트리가 지워진 뒤에는 제 주기에 메인 워크트리에서 확인하고 일치에 거둔다, 120: 깨움 — done 이 생기면 다음 바퀴에 거둔다, 120: 깨움 — 다른 런이 머지 차례를 놓으면 다음 바퀴에 돌아온다, 120: 깨움 — 머지 차례 보유자의 런이 끝나면 다음 바퀴에 돌아온다, 120: 깨움 — 다른 런이 push 차례를 주면 다음 바퀴에 돌아온다, 120: 깨움 — 다른 런이 작업 수만 새로 적어도 다음 바퀴에 차례를 주고 돌아온다, 120: 깨움 — CI 미등록 유예가 지나면 한 바퀴 안에 돌아온다, 120: 깨움 — 한도 리셋 시각이 지나면 한 바퀴 안에 돌아온다, 120: 깨움 — 이월 마감이 지나면 한 바퀴 안에 돌아온다, 120: 깨움 — 계정 이전의 재개 시각이 지나면 한 바퀴 안에 돌아온다, 120: 깨움 — 베이스 판독이 낡으면 한 바퀴 안에 돌아온다, 120: 깨움 — 해소 확인 주기가 되면 명령을 돌리고 일치에 거둔다, 120: 깨움 — 낮은 부하가 이어지면 셋째 샘플에 돌아온다, 120: 깨움 — 쓰이지 않은 기동 토큰이 묵으면 한 바퀴 안에 돌아온다, 120: 깨움 — 좌석 호출의 대기 상한이 지나면 한 바퀴 안에 거둔다, 120: 깨움 — 죽은 보유자의 유예가 지나면 한 바퀴 안에 돌아온다, 120: 깨움 — 작업 수의 수명이 지나면 다시 세어 차례를 주고 돌아온다, 120: 깨움 — 작업 수를 읽지 못해도 차례를 주고 돌아온다, 120: 깨움 — push 보류 상한이 지나면 한 바퀴 안에 돌아온다, 120: 조용한 바퀴는 relay.live 의 refreshed 만 바꾼다, 120: 관측 시각만 새로 적힌 베이스 판독은 재검사를 부르지 않는다, 120: 다른 런의 relay.live 새로 고침은 재검사를 부르지 않는다, 120: 해소 확인은 조용한 바퀴를 지나도 제 주기를 지킨다, 120: 부하 샘플은 조용한 바퀴를 지나도 제 간격을 지킨다, 120: 기한마다 1초 전 바퀴는 검사하지 않고 그때와 1초 뒤의 바퀴는 검사하며 읽은 기한은 남지 않는다, 120: 없는 파일은 서명을 비우지 않고 생김과 사라짐과 원장 행은 서명을 바꾼다, 120: push 차례는 새 작업 수에 곧장 주고 그 밖에는 그 수명 끝이나 예약 끝에 주며 계정을 기다리는 동안은 주지 않는다, 120: 머지 차례를 기다리는 동안의 잠은 많아야 한 폴링 주기다, 120: 작업 수를 세는 앞뒤로 relay.live 를 새로 쓴다, 120: 실제 관측기가 런을 입양하고 교대 대기가 FIFO 를 연다, 120: R2 깨움 행 덧붙임에서 교대 대기가 3초 안에 돌아온다, 120: R2 스테이지 pid 종료에서 교대 대기가 3초 안에 돌아온다, 120: R2 짧은 보유 상한의 반환은 기존 경로와 1초 안에서 같다, 120: R4 checks.observed 의 CI 판정 줄에서 교대 대기가 32초 안에 돌아온다, 120: R4 감독자 pid 의 파일 변화 없는 종료에서 교대 대기가 32초 안에 돌아온다, 120: R4 그 사이 중계 실효 판정은 실효 없음을 내지 않는다, 120: 위임 중 게이트의 heartbeat 나이 판독이 관측기가 갱신한 mtime 으로 양성이다 ---
+# --- section: 120 | group: ledger_series | covers: gate_wake_usable, gate_wake_open, gate_wake_wait, gate_wake_close, gate_verb_wake_timeout, gate_verb_wait, gate_relay_wake_timeout, gate_relay_ci_time_arms, gate_relay_pause, gate_relay_wait, gate_relay_resolve, gate_relay_signature, gate_relay_deadlines, gate_relay_must_check, gate_relay_sample_next, gate_relay_push_next, gate_relay_push_poll, gate_relay_put, gate_relay_turn_end, feed | anchors: 120: 데몬 pid·작업·깨움 디렉터리 중 하나라도 없으면 FIFO 를 열지 않고 잠으로 돌아간다, 120: 대조 — 셋이 다 있으면 FIFO 를 열고 시한에 1 을 돌려준다, 120: 한 바이트를 쓰면 1초 안에 0 으로 깬다, 120: 쓰지 않으면 시한에 1 이고 닫은 뒤 FIFO 가 남지 않는다, 120: 0 아닌 read 값은 시한으로 읽는다, 120: 지워진 FIFO 는 시한에 닫고 이름을 남긴다, 120: wait 의 시한은 마감·다음 박동·30초 중 가까운 것이고 지난 기한은 빼며 최소 1이다, 120: 교대 대기의 시한은 기한마다 그 기한까지의 초이고 없으면 30이다, 120: 깨움 바퀴는 feed_cycle 을 늘리지 않는다, 120: 깨움 바퀴가 새 행을 곧장 낸다, 120: 깨움 바퀴의 줄은 --once 의 줄과 같다, 120: 끝난 진행 채널은 FIFO 를 남기지 않는다, 120: feed.sh 와 gate.sh 의 깨움 헬퍼는 함수 머리말만 다르다, 120: 헬퍼 밖에서 fd 7 을 쓰는 줄이 없다, 120: 대조 — 같은 패턴이 헬퍼 안의 fd 7 줄을 찾는다, 120: 깨움 — 스테이지가 끝나면 다음 바퀴에 돌아온다, 120: 깨움 — 감독자가 죽으면 다음 바퀴에 돌아온다, 120: 깨움 — 대기 표지의 보유자가 죽으면 다음 바퀴에 돌아온다, 120: 깨움 — 파견 기록이 정산 중 이름으로 바뀌면 다음 바퀴에 돌아온다, 120: 깨움 — stage-result 행이 붙으면 다음 바퀴에 돌아온다, 120: 깨움 — CI 판정 줄이 붙으면 다음 바퀴에 돌아온다, 120: 깨움 — CI 대기 세그먼트의 낱개 ref 커밋에 다음 바퀴가 돌아온다, 120: 깨움 — CI 대기 세그먼트의 packed-refs 커밋에 다음 바퀴가 돌아온다, 120: 깨움 — 재검사 세그먼트의 낱개 ref 커밋에 다음 바퀴가 돌아온다, 120: 깨움 — 재검사 세그먼트의 packed-refs 커밋에 다음 바퀴가 돌아온다, 120: 깨움 — 리뷰 중 세그먼트의 낱개 ref 커밋에 다음 바퀴가 돌아온다, 120: 깨움 — 리뷰 중 세그먼트의 packed-refs 커밋에 다음 바퀴가 돌아온다, 120: 깨움 — routing-guard 가 생기면 다음 바퀴에 돌아온다, 120: 깨움 — ci-layer 가 생기면 다음 바퀴에 돌아온다, 120: 깨움 — fixed-graph 가 생기면 다음 바퀴에 돌아온다, 120: 깨움 — CI 폴러가 죽으면 다음 바퀴에 거둔다, 120: 깨움 — 한도 해제 행이 붙으면 다음 바퀴에 돌아온다, 120: 깨움 — 베이스 판독이 바뀌면 다음 바퀴에 돌아온다, 120: 깨움 — 낡은 채 인계한 베이스 판독이 같은 내용으로 신선해지면 다음 바퀴에 돌아온다, 120: 깨움 — 낡은 베이스 판독의 해소 커밋이 세그먼트 HEAD 에 들어오면 다음 바퀴에 돌아온다, 120: 확인 세그먼트의 워크트리가 지워지면 다음 바퀴가 검사하고 계속 기다린다, 120: 깨움 — 확인 세그먼트의 워크트리가 지워진 뒤에는 제 주기에 메인 워크트리에서 확인하고 일치에 거둔다, 120: 깨움 — done 이 생기면 다음 바퀴에 거둔다, 120: 깨움 — 다른 런이 머지 차례를 놓으면 다음 바퀴에 돌아온다, 120: 깨움 — 머지 차례 보유자의 런이 끝나면 다음 바퀴에 돌아온다, 120: 깨움 — 다른 런이 push 차례를 주면 다음 바퀴에 돌아온다, 120: 깨움 — 다른 런이 작업 수만 새로 적어도 다음 바퀴에 차례를 주고 돌아온다, 120: 깨움 — CI 미등록 유예가 지나면 한 바퀴 안에 돌아온다, 120: 깨움 — 한도 리셋 시각이 지나면 한 바퀴 안에 돌아온다, 120: 깨움 — 이월 마감이 지나면 한 바퀴 안에 돌아온다, 120: 깨움 — 계정 이전의 재개 시각이 지나면 한 바퀴 안에 돌아온다, 120: 깨움 — 베이스 판독이 낡으면 한 바퀴 안에 돌아온다, 120: 깨움 — 해소 확인 주기가 되면 명령을 돌리고 일치에 거둔다, 120: 깨움 — 낮은 부하가 이어지면 셋째 샘플에 돌아온다, 120: 깨움 — 쓰이지 않은 기동 토큰이 묵으면 한 바퀴 안에 돌아온다, 120: 깨움 — 좌석 호출의 대기 상한이 지나면 한 바퀴 안에 거둔다, 120: 깨움 — 죽은 보유자의 유예가 지나면 한 바퀴 안에 돌아온다, 120: 깨움 — 작업 수의 수명이 지나면 다시 세어 차례를 주고 돌아온다, 120: 깨움 — 작업 수를 읽지 못해도 차례를 주고 돌아온다, 120: 깨움 — push 보류 상한이 지나면 한 바퀴 안에 돌아온다, 120: 조용한 바퀴는 relay.live 의 refreshed 만 바꾼다, 120: 관측 시각만 새로 적힌 베이스 판독은 재검사를 부르지 않는다, 120: 다른 런의 relay.live 새로 고침은 재검사를 부르지 않는다, 120: 해소 확인은 조용한 바퀴를 지나도 제 주기를 지킨다, 120: 부하 샘플은 조용한 바퀴를 지나도 제 간격을 지킨다, 120: 기한마다 1초 전 바퀴는 검사하지 않고 그때와 1초 뒤의 바퀴는 검사하며 읽은 기한은 남지 않는다, 120: 없는 파일은 서명을 비우지 않고 생김과 사라짐과 원장 행은 서명을 바꾼다, 120: push 차례는 새 작업 수에 곧장 주고 그 밖에는 그 수명 끝이나 예약 끝에 주며 계정을 기다리는 동안은 주지 않는다, 120: 머지 차례를 기다리는 동안의 잠은 많아야 한 폴링 주기다, 120: 작업 수를 세는 앞뒤로 relay.live 를 새로 쓴다, 120: 실제 관측기가 런을 입양하고 교대 대기가 FIFO 를 연다, 120: R2 깨움 행 덧붙임에서 교대 대기가 3초 안에 돌아온다, 120: R2 스테이지 pid 종료에서 교대 대기가 3초 안에 돌아온다, 120: R2 짧은 보유 상한의 반환은 기존 경로와 1초 안에서 같다, 120: R4 checks.observed 의 CI 판정 줄에서 교대 대기가 32초 안에 돌아온다, 120: R4 감독자 pid 의 파일 변화 없는 종료에서 교대 대기가 32초 안에 돌아온다, 120: R4 그 사이 중계 실효 판정은 실효 없음을 내지 않는다, 120: 위임 중 게이트의 heartbeat 나이 판독이 관측기가 갱신한 mtime 으로 양성이다 ---
 #
 # 관측 데몬이 런을 입양하면 런 디렉터리의 `observer.wake.d/` 에 대기자마다 FIFO 하나를
 # 두고, 데몬이 지켜보는 입력이 바뀌면 그 FIFO 에 줄 하나를 써 대기자를 곧장 깨운다.
@@ -92194,11 +92345,15 @@ t120_wk_mtime() { perl -e 'utime $ARGV[1], $ARGV[1], $ARGV[0] or die' "$1" "$2";
 t120_wk_verdict() {  # t120_wk_verdict <sha> <상태> <관측 epoch>
   printf '%s\tS1\t1\t%s\t%s\t-\t-\n' "$(t120_wk_iso "$3")" "$1" "$2" >> "$RUN_DIR/checks.observed"
 }
-t120_wk_base() {  # t120_wk_base <상태> <관측 epoch> — 베이스 브랜치의 판독 파일
+t120_wk_base() {  # t120_wk_base <상태> <관측 epoch> [해소 커밋|-] — 베이스 브랜치의 판독 파일, 셋째 인자가 있으면 사건 하나
   mkdir -p "$GATE_PACE_ROOT/master"
-  jq -n --arg st "$1" --argjson ep "$2" --arg tip "$tk_a" \
+  jq -n --arg st "$1" --argjson ep "$2" --arg tip "$tk_a" --arg res "${3:-}" \
     '{schema: "cc-master-state v1", observed_at: ($ep | todate), observed_at_epoch: $ep, tip: $tip, state: $st,
-      precision: "단언", signatures: [], failed_runs: [], events: []}' > "$GATE_PACE_ROOT/master/.new"
+      precision: "단언", signatures: [], failed_runs: [],
+      events: (if $res == "" then [] else
+        [{id: "aaaaaaaaaaaa", first_commit: $tip, signatures: ["gate|test-gate.sh|1 가"],
+          repair: {state: (if $res == "-" then "대기" else "해소" end)}}
+         + (if $res == "-" then {} else {resolved_commit: $res} end)] end)}' > "$GATE_PACE_ROOT/master/.new"
   mv -f "$GATE_PACE_ROOT/master/.new" "$GATE_PACE_ROOT/master/t__front__main.json"
 }
 t120_wk_halt() {  # t120_wk_halt <스텝> <나머지 줄> — S1 의 첫 시도가 남긴 중단 기록과 그 정산 행
@@ -92223,7 +92378,7 @@ t120_wk_event() {  # 사건 원인마다 그 사건 하나
     result) t120_wk_row '`stage-result` | 교대=1 | 스테이지=S1 | 세그먼트=S1 | 종류=implement | 실행 버전=1 | 종료 코드=0 | 종단 부류=정상 완료 | 기록자=게이트' ;;
     settling) mv "$RUN_DIR/S1.pid" "$RUN_DIR/S1.pid.settling.1" ;;
     verdict) t120_wk_verdict "$tk_a" 통과 "$tk_now" ;;
-    ci-loose|recheck-loose|review-loose) ( cd "$tk_wt" && git update-ref refs/heads/work "$tk_b" ) ;;
+    ci-loose|recheck-loose|review-loose|base-head) ( cd "$tk_wt" && git update-ref refs/heads/work "$tk_b" ) ;;
     ci-packed|recheck-packed|review-packed)
       awk -v b="$tk_b" '$2 == "refs/heads/work" { $1 = b } { print }' "$tk_wt/.git/packed-refs" > "$tk_wt/.git/packed-refs.new"
       mv -f "$tk_wt/.git/packed-refs.new" "$tk_wt/.git/packed-refs" ;;
@@ -92233,6 +92388,7 @@ t120_wk_event() {  # 사건 원인마다 그 사건 하나
     cleared) t120_wk_row "\`한도 해제\` | 교대=1 | 기록 시각=$(t120_wk_iso "$tk_now")" ;;
     base) t120_wk_base 빨강 "$tk_now" ;;
     base-time) t120_wk_base 초록 "$((tk_now + 60))" ;;
+    base-fresh) t120_wk_base 초록 "$(date -u +%s)" - ;;
     tree|tree-hit) mv "$tk_wt" "$tk_wt.gone" ;;
     done) : > "$RUN_DIR/done" ;;
     turn-free) rm -f "$tk_turn/holder" "$tk_turn/q/R2.S1" ;;
@@ -92289,9 +92445,14 @@ t120_wk_setup() {  # 원인마다 기다리는 집합과 기한
     account)
       t120_wk_handoff - - - - - -
       t120_wk_row "\`계정 이전\` | 교대=1 | 결과=대기 | 재개 시각=$(t120_wk_iso "$((tk_due - 1))") | 근거=측정" ;;
-    base|base-time|base-stale)
-      tk_s=$tk_now; [ "$tk" != base-stale ] || tk_s=$((tk_now + t120_wl - 601))
-      t120_wk_base 초록 "$tk_s"
+    base|base-time|base-stale|base-fresh|base-head)
+      # 뒤의 둘은 낡은 판독에서 시작한다 — 열린 사건이나 HEAD 에 아직 없는 해소 커밋이 잠을 지킨다.
+      case "$tk" in
+        base-stale) t120_wk_base 초록 "$((tk_now + t120_wl - 601))" ;;
+        base-fresh) t120_wk_base 초록 "$((tk_now - 700))" - ;;
+        base-head) t120_wk_base 초록 "$((tk_now - 700))" "$tk_b" ;;
+        *) t120_wk_base 초록 "$tk_now" ;;
+      esac
       t120_wk_row "\`master 판독\` | 교대=1 | 대상=t$(gate_master_reading "$(gate_master_state t/front main)" | awk -F'\t' '{ printf " | %s=%s", $1, $2 }')"
       t120_wk_handoff - - S1 - - - ;;
     recheck-loose|recheck-packed|graph|load|load-gap)
@@ -92326,7 +92487,11 @@ t120_wk_setup() {  # 원인마다 기다리는 집합과 기한
       mkdir -p "$tk_queue/queue" "$XDG_CONFIG_HOME/cc-cmds"
       printf 'standard\t1\nrepos\tt/front\n' > "$XDG_CONFIG_HOME/cc-cmds/ci-budget"
       tk_s=$tk_now
-      case "$tk" in push-read|push-blind) tk_s=$((tk_now + t120_wl - 120)) ;; esac
+      # 작업 수는 초 단위 시각으로 견주므로, 사건이 같은 초에 적혀도 처음 것과 다르게 한다.
+      case "$tk" in
+        push-read|push-blind) tk_s=$((tk_now + t120_wl - 120)) ;;
+        push-count) tk_s=$((tk_now - 60)) ;;
+      esac
       printf '%s\t1\t0\n' "$tk_s" > "$tk_queue/count"
       tk_s=$tk_now; [ "$tk" != push-cap ] || tk_s=$((tk_now + t120_wl - 3601))
       t120_wk_push 기다림 "$tk_s" -
@@ -92471,7 +92636,9 @@ layer|e|0|깨움 조건이 섰다|120: 깨움 — ci-layer 가 생기면 다음 
 graph|e|0|세그먼트 S1 의 재검사 원소가 닫혔다|120: 깨움 — fixed-graph 가 생기면 다음 바퀴에 돌아온다
 poller|e|1|CI 를 기다리는데 checks 폴러가 살아 있지 않다|120: 깨움 — CI 폴러가 죽으면 다음 바퀴에 거둔다
 cleared|e|0|깨움 조건이 섰다|120: 깨움 — 한도 해제 행이 붙으면 다음 바퀴에 돌아온다
-base|e|0|master 판독이 바뀌었거나 낡았다|120: 깨움 — 베이스 판독이 바뀌면 다음 바퀴에 돌아온다
+base|e|0|master 판독이 바뀌어 처분이 달라질 수 있다|120: 깨움 — 베이스 판독이 바뀌면 다음 바퀴에 돌아온다
+base-fresh|e|0|master 판독이 바뀌어 처분이 달라질 수 있다|120: 깨움 — 낡은 채 인계한 베이스 판독이 같은 내용으로 신선해지면 다음 바퀴에 돌아온다
+base-head|e|0|master 판독이 바뀌어 처분이 달라질 수 있다|120: 깨움 — 낡은 베이스 판독의 해소 커밋이 세그먼트 HEAD 에 들어오면 다음 바퀴에 돌아온다
 tree|r|1|런이 끝났다|120: 확인 세그먼트의 워크트리가 지워지면 다음 바퀴가 검사하고 계속 기다린다
 tree-hit|t|1|해소 확인 일치|120: 깨움 — 확인 세그먼트의 워크트리가 지워진 뒤에는 제 주기에 메인 워크트리에서 확인하고 일치에 거둔다
 done|e|1|런이 끝났다|120: 깨움 — done 이 생기면 다음 바퀴에 거둔다
@@ -92483,7 +92650,7 @@ ci-clock|t|0|깨움 조건이 섰다|120: 깨움 — CI 미등록 유예가 지�
 reset|t|0|깨움 조건이 섰다|120: 깨움 — 한도 리셋 시각이 지나면 한 바퀴 안에 돌아온다
 defer|t|0|깨움 조건이 섰다|120: 깨움 — 이월 마감이 지나면 한 바퀴 안에 돌아온다
 account|t|0|깨움 조건이 섰다|120: 깨움 — 계정 이전의 재개 시각이 지나면 한 바퀴 안에 돌아온다
-base-stale|t|0|master 판독이 바뀌었거나 낡았다|120: 깨움 — 베이스 판독이 낡으면 한 바퀴 안에 돌아온다
+base-stale|t|0|master 판독이 바뀌어 처분이 달라질 수 있다|120: 깨움 — 베이스 판독이 낡으면 한 바퀴 안에 돌아온다
 confirm|t|1|해소 확인 일치|120: 깨움 — 해소 확인 주기가 되면 명령을 돌리고 일치에 거둔다
 load|t|0|낮은 부하가 3번 이어졌다 (S1)|120: 깨움 — 낮은 부하가 이어지면 셋째 샘플에 돌아온다
 launch|t|0|깨움 조건이 섰다|120: 깨움 — 쓰이지 않은 기동 토큰이 묵으면 한 바퀴 안에 돌아온다
