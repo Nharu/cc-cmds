@@ -29,9 +29,12 @@
 #     tool, and `sources-now` the files that lack the three constants the tool
 #     has a value for without them, with their sums in `want-now`. Each judged
 #     state has its own `증가분 <state>` line. The caps are held at their edge:
-#     a sum equal to its cap passes and one 1/1000 above it does not. Anywhere
-#     but on Darwin one line says the sums are skipped. Whether this tree's own
-#     increment is within the caps is not asserted here.
+#     a sum equal to its cap passes and one 1/1000 above it does not. Then the
+#     same states are judged on this tree, its units measured and its intervals
+#     read: `--increment` must end 0, and each state has its own
+#     `이 트리의 증가분 <state>` line. A run that `--units` narrows leaves the
+#     tree's sums out, and says so in one line. Anywhere but on Darwin one line
+#     says the sums are skipped.
 #   - Then, still with `--runs`, the RUN count. It depends on the host, so it is asserted
 #     only when the measuring conditions the baseline records equal the present
 #     ones. A different `uname -s` or bash version is another host, and so is a
@@ -110,9 +113,9 @@
 # bound is judged without measuring again.
 #
 #   - THE VERDICT ON EVERY UNIT is `--runs --round <name>` exiting 0 with a
-#     scope line that reads `판정 62/62`. Exit 0 alone says only that what this
+#     scope line that reads `판정 69/69`. Exit 0 alone says only that what this
 #     run selected passed; a host whose conditions differ also exits 0, with
-#     `판정 0/62`.
+#     `판정 0/69`.
 #   - AN INDEPENDENT MEASUREMENT NEEDS A NEW ROUND NAME. The same name on the
 #     same tree reads back what it kept and measures nothing.
 #   - A round no run has used for 14 days is removed by the next `--round` run.
@@ -143,7 +146,7 @@ MEASURE="$script_dir/measure-spawn-count.sh"
 FIX="$repo_root/tests/fixtures/measure-spawn-count"
 BASELINE="$FIX/baseline.tsv"
 BOUNDS_DIR="$FIX/bounds"
-UNITS="U1 U2 U3 U4 U5 U6 U7 U8 U9 U10 U11 U12 U13 U14 U15 U16 U17 U18 U19 U20 U21 U22 U23 U24 U25 U26 U27 U28 U29 U30 U31 U32 U33 U34 U35 U36 U37 U38 U39 U40 U41 U42 U43 U44 U45 U46 U47 U48 U49 U50 U51 U52 U53 U54 U55 U56 U57 U58 U59 U60 U61 U62"
+UNITS="U1 U2 U3 U4 U5 U6 U7 U8 U9 U10 U11 U12 U13 U14 U15 U16 U17 U18 U19 U20 U21 U22 U23 U24 U25 U26 U27 U28 U29 U30 U31 U32 U33 U34 U35 U36 U37 U38 U39 U40 U41 U42 U43 U44 U45 U46 U47 U48 U49 U50 U51 U52 U53 U54 U55 U56 U57 U58 U59 U60 U61 U62 U63 U64 U65 U66 U67 U68 U69"
 WAIT_LOOPS="$FIX/wait-loops.tsv"
 GATE_SUITE="$script_dir/test-gate.sh"
 # The unit that runs each target which rewrites PATH: `<target> <unit>` lines.
@@ -721,6 +724,11 @@ else
     > "$WORK/inc-unread/plugins/cc-cmds/orchestrator/gate.sh"
   increment unread "$INC/counts" "$WORK/inc-unread"
   check "간격을 읽지 못하면 종료 2" "$INC_RC $(grep -c '^increment\.' "$WORK/inc.unread")" "2 0"
+  cp -R "$INC/sources" "$WORK/inc-uncounted"
+  grep -v '^CC_CI_BUDGET_CACHE_SECONDS=' "$INC/sources/plugins/cc-cmds/orchestrator/ci-budget.sh" \
+    > "$WORK/inc-uncounted/plugins/cc-cmds/orchestrator/ci-budget.sh"
+  increment uncounted "$INC/counts" "$WORK/inc-uncounted"
+  check "작업 수를 읽는 간격을 읽지 못하면 종료 2" "$INC_RC $(grep -c '^increment\.' "$WORK/inc.uncounted")" "2 0"
   mkdir -p "$WORK/elsewhere" "$WORK/bash5"
   printf '#!/bin/sh\necho Linux\n' > "$WORK/elsewhere/uname"
   chmod +x "$WORK/elsewhere/uname"
@@ -746,6 +754,25 @@ EOF
   increment bash5 "$INC/counts" "$INC/sources" "$WORK/bash5"
   check "PATH 맨 앞의 bash 가 버전 5 여도 /bin/bash 로 다시 띄워 같은 줄을 낸다" \
     "$INC_RC $(diff "$WORK/inc.fixed" "$WORK/inc.bash5")" "0 "
+
+  # This tree, its own units measured. The same states as above are judged, so a
+  # state the tool stopped printing fails here too.
+  if [ -n "${picked:-}" ]; then
+    printf '이 트리의 증가분 건너뜀 — 고른 단위만 잰다\n'
+  else
+    bash "$MEASURE" --increment > "$WORK/inc.tree" 2>"$WORK/inc.tree.err"
+    INC_RC=$?
+    check "이 트리의 증가분이 모두 상한 안이면 종료 0" \
+      "$INC_RC $(over tree)$([ "$INC_RC" = 0 ] || tail -n 3 "$WORK/inc.tree.err" | tr '\n' ' ')" "0 "
+    while IFS="$(printf '\t')" read -r s _ c; do
+      [ "$c" != - ] || continue
+      line=$(grep -F -- "increment.$s=" "$WORK/inc.tree")
+      case "$line" in
+        "increment.$s="[0-9]*" cap=$c") line=${line#*=}; ok "이 트리의 증가분 $s — 초당 ${line% *} ≤ $c" ;;
+        *) bad "이 트리의 증가분 $s" "got '$line', want 'increment.$s=<상한 이하> cap=$c'" ;;
+      esac
+    done < "$INC/want"
+  fi
 fi
 
 # ---------------------------------------------------------------------------

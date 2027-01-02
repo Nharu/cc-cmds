@@ -1274,6 +1274,12 @@ readonly GATE_WAIT_GRACE_SECONDS=10
 # GATE_WAIT_POLL_SECONDS.
 readonly GATE_WAKE_MAX_SECONDS=30
 
+# THE LONGEST THE RELAY GOES WITHOUT A FULL CHECK OF ITS WAIT SET. A turn on
+# which no input file, no watched process and no deadline moved runs none of the
+# checks (`gate_relay_wait`), so an input its signature does not name would
+# never be seen. 300 bounds that miss at five minutes.
+readonly GATE_RELAY_DERIVE_MAX_SECONDS=300
+
 # THE RELAY'S HOLD — how long one seat call may wait out of turn before it hands
 # the turn back. The seat call stays open for this plus one shift's life, and
 # 3600 is the literal "one shift lives an hour" (the longest measured was 3612.6
@@ -85687,9 +85693,10 @@ gate_shift_return_banner() {
 #
 # A SHIFT THAT HAS NOTHING LEFT BUT WAITING ENDS WITH `handoff 사유=대기`, and
 # the seat call that launched it — this process, blocked in `gate_launch_shift`
-# — does the waiting in the shell: it polls the wait set every
-# `GATE_WAIT_POLL_SECONDS` and launches a fresh successor when a condition
-# wakes it. No `claude` process lives while it waits, so a two-hour stage costs
+# — does the waiting in the shell: a turn every `GATE_WAIT_POLL_SECONDS`, or on
+# the observer's wake, looks whether anything the wait set is judged from moved,
+# judges the set again only then, and launches a fresh successor when a
+# condition wakes it. No `claude` process lives while it waits, so a two-hour stage costs
 # no shift turns at all, where a foreground `gate.sh wait` inside the shift kept
 # a whole session open for it.
 #
@@ -85717,6 +85724,52 @@ GATE_RELAY_CONFIRM_HIT=""
 GATE_RELAY_W_STAGES=""
 GATE_RELAY_W_CI=""
 GATE_RELAY_W_RESET=""
+GATE_RELAY_W_MERGE=""
+GATE_RELAY_W_RECHECK_ENDS=""
+# The clocks `relay.live` last carried in `defer=` and `resume=`; a turn that
+# checks nothing writes them again as they stand.
+GATE_RELAY_W_DEFER=""
+GATE_RELAY_W_RESUME=""
+# `1` while the run waits for an account: no other member is read then.
+GATE_RELAY_W_ACCOUNT=""
+# What the wait set is judged from (`gate_relay_resolve`): files that may or may
+# not be there, worktrees whose presence counts, base readings, merge turn
+# directories and the segments whose attempt streams count.
+GATE_RELAY_FILES=()
+GATE_RELAY_TREES=()
+GATE_RELAY_BASES=()
+GATE_RELAY_TURNS=()
+GATE_RELAY_STREAMS=()
+# `<segment>|<alias>|<slug>|<base branch>` lines of the `master 대기` segments,
+# and the merge turn directories already named, `<alias>|<slug>|<worktree>=<dir>`.
+GATE_RELAY_MASTER=""
+GATE_RELAY_TURN_MEMO=""
+# The signature of this turn and the one the last checks were run on
+# (`gate_relay_signature`), the `stat` spelling this host takes, the pids read.
+GATE_RELAY_SIG=""
+GATE_RELAY_SEEN=""
+GATE_RELAY_STAT=""
+GATE_RELAY_PIDS=""
+# When the checks last started, the nearest time they are due again, and the
+# same for the base readings, whose time moves with every observation.
+GATE_RELAY_CHECKED=0
+GATE_RELAY_DUE=""
+GATE_RELAY_BASE_DUE=""
+GATE_RELAY_BASE_ISO=""
+GATE_RELAY_HOLD=""
+# The epoch at which bash's SECONDS read 0, so `date` is asked once per wait.
+GATE_RELAY_CLOCK=0
+# The load's samples (`gate_relay_recheck_wake`) and a push's job count
+# (`gate_relay_push_next`): each has its own time and runs alone.
+GATE_RELAY_LOAD_AT=""
+GATE_RELAY_LOAD_LOW=""
+GATE_RELAY_SAMPLE_GAP=""
+GATE_RELAY_SAMPLE_AT=""
+GATE_RELAY_PUSH_QUEUES=()
+GATE_RELAY_PUSH_TURNS=""
+GATE_RELAY_COUNT_AT=""
+GATE_RELAY_COUNT_SEEN=""
+GATE_RELAY_POLLED=0
 GATE_CONFIRM_CMD=""
 GATE_CONFIRM_WANT=""
 GATE_CONFIRM_REFUSAL=""
@@ -86109,7 +86162,7 @@ gate_relay_confirm_set() {
   # left for the count cap — the branch is exhausted, and the relay hands the
   # turn back rather than launching a shift that would find the same records.
   local n out='' spent=1 any=''
-  for n in $(printf '%s' "$1" | tr ',' ' '); do
+  for n in ${1//,/ }; do
     any=1
     if gate_confirm_eligible "$n"; then
       out="${out:+$out,}$n"; spent=0
@@ -86129,7 +86182,7 @@ gate_relay_confirm_due() {
   # runs. 0 on the first match (its match record is written), 1 otherwise.
   local n c last now poll
   poll=$(gate_confirm_test_value "$GATE_CONFIRM_POLL_SECONDS" "${CC_GATE_CONFIRM_POLL_TEST_SECONDS:-}")
-  for n in $(printf '%s' "$1" | tr ',' ' '); do
+  for n in ${1//,/ }; do
     c=$(gate_confirm_count "$n"); last=${c#* }
     now=$(date -u +%s)
     [ $((now - last)) -ge "$poll" ] || continue
@@ -86174,14 +86227,20 @@ gate_relay_master_wake() {
   #
   # The ledger is read from the file, not the row memo, as the relay's other
   # readers do: other processes append while it polls.
-  local segs=$1 s al slug br st rd out last bound ep lep at now
+  #
+  # A segment's target is the one the wait resolved (`gate_relay_resolve`), and
+  # is resolved here for a caller outside the wait.
+  local s al slug br st rd out last bound ep lep at now k v w_st w_fp w_ev tab=$'\t'
   now=$(date -u +%s)
-  for s in $(printf '%s' "$segs" | tr ',' ' '); do
-    al=$(gate_segment_target_alias "$s")
-    [ -n "$al" ] || continue
-    slug=$(target_field "$al" '원격 슬러그' 2>/dev/null || true)
-    br=$(base_branch "$al" 2>/dev/null || true)
-    { [ -n "$slug" ] && [ -n "$br" ]; } || continue
+  for s in ${1//,/ }; do
+    al=${GATE_RELAY_MASTER#*$'\n'"$s|"}
+    if [ "$al" = "$GATE_RELAY_MASTER" ]; then
+      gate_relay_base_into al "$s" "$(gate_segment_target_alias "$s")"
+    else
+      al=${al%%$'\n'*}
+    fi
+    IFS='|' read -r al slug br <<< "$al"
+    { [ -n "$al" ] && [ -n "$slug" ] && [ -n "$br" ]; } || continue
     # Two lines, the reference row and the boundary row, either of them empty.
     out=$(LC_ALL=C awk -v tgt="| 대상=$al |" '
       /^- `master 판독` / { if (index($0, tgt)) cur = $0; next }
@@ -86194,15 +86253,27 @@ gate_relay_master_wake() {
     rd=""
     [ -z "$st" ] || rd=$(gate_master_reading "$st") || rd=""
     [ -n "$rd" ] || return 0
-    [ "$(gate_row_field "$last" '상태')" = "$(printf '%s\n' "$rd" | awk -F'\t' '$1 == "상태" { print $2 }')" ] || return 0
-    [ "$(gate_row_field "$last" '서명 지문')" = "$(printf '%s\n' "$rd" | awk -F'\t' '$1 == "서명 지문" { print $2 }')" ] || return 0
-    [ "$(gate_row_field "$last" '사건')" = "$(printf '%s\n' "$rd" | awk -F'\t' '$1 == "사건" { print $2 }')" ] || return 0
-    # Every poll of the relay reaches here, so the stamps are converted without
-    # a fork.
-    cc_iso_to_epoch_into ep "$(printf '%s\n' "$rd" | awk -F'\t' '$1 == "관측" { print $2 }')"
+    w_st='' w_fp='' w_ev='' ep=''
+    while IFS= read -r k; do
+      v=${k#*"$tab"}
+      case "${k%%"$tab"*}" in
+        상태) w_st=$v ;;
+        '서명 지문') w_fp=$v ;;
+        사건) w_ev=$v ;;
+        관측) cc_iso_to_epoch_into ep "$v" ;;
+      esac
+    done <<< "$rd"
+    gate_row_field_into v "$last" '상태' || v=''
+    [ "$v" = "$w_st" ] || return 0
+    gate_row_field_into v "$last" '서명 지문' || v=''
+    [ "$v" = "$w_fp" ] || return 0
+    gate_row_field_into v "$last" '사건' || v=''
+    [ "$v" = "$w_ev" ] || return 0
     if [ -n "$ep" ] && [ $((now - ep)) -le "$GATE_MASTER_STALE_SECONDS" ]; then
-      cc_iso_to_epoch_into lep "$(gate_row_field "$last" '관측')"
-      cc_iso_to_epoch_into at "$(gate_row_field "$bound" '기록 시각')"
+      gate_row_field_into v "$last" '관측' || v=''
+      cc_iso_to_epoch_into lep "$v"
+      gate_row_field_into v "$bound" '기록 시각' || v=''
+      cc_iso_to_epoch_into at "$v"
       if [ -n "$lep" ] && [ -n "$at" ] && [ $((at - lep)) -gt "$GATE_MASTER_STALE_SECONDS" ]; then return 0; fi
     elif [ -z "$(gate_master_open_events "$al" "$last")" ] \
          && [ -z "$(gate_master_resolved_after "$s" "$al" "$last")" ]; then
@@ -86210,6 +86281,20 @@ gate_relay_master_wake() {
     fi
   done
   return 1
+}
+
+gate_relay_base_into() {
+  # gate_relay_base_into <var> <segment> <alias> — `<alias>|<slug>|<base
+  # branch>` of the target a `master 대기` segment waits on, empty pieces for
+  # what it does not have. `base_branch` derives a branch only when the target's
+  # row declares none.
+  local __grb_s='' __grb_b=''
+  if [ -n "$3" ]; then
+    target_field_into __grb_s "$3" '원격 슬러그' 2>/dev/null || __grb_s=''
+    target_field_into __grb_b "$3" '베이스 브랜치' 2>/dev/null || __grb_b=''
+    case "$__grb_b" in ''|'(없음)') __grb_b=$(base_branch "$3" 2>/dev/null || true) ;; esac
+  fi
+  printf -v "$1" '%s|%s|%s' "$3" "$__grb_s" "$__grb_b"
 }
 
 gate_cut_reset_at() {
@@ -86366,15 +86451,26 @@ gate_relay_write() {
   # resume time of the run's current failover wait (`gate_relay_resume_clock`),
   # and `-` with none. It is that time itself, not the earlier of it and the
   # hold; the hold is counted by the poll on its own.
-  local t="$RUN_DIR/relay.live.tmp.$$" defer resume
+  #
+  # BOTH CLOCKS STAY IN GATE_RELAY_W_DEFER AND GATE_RELAY_W_RESUME, so a turn
+  # of the wait that checked nothing writes the file with them as they stand
+  # (`gate_relay_put`).
+  GATE_RELAY_W_DEFER=$(gate_relay_defer_clock)
+  GATE_RELAY_W_RESUME=$(gate_relay_resume_clock)
+  gate_relay_put "$(date -u +%s)" "$1" "$2" "$3" "${4:-}"
+}
+
+gate_relay_put() {
+  # gate_relay_put <refreshed> <stages> <ci> <reset> [<handback>] — the file
+  # `gate_relay_write` publishes, with the `이월` and `계정 이전` clocks last
+  # derived. One `mv` and no other process once the fingerprint is known.
+  local t="$RUN_DIR/relay.live.tmp.$$"
   [ -n "$GATE_RELAY_FP" ] || GATE_RELAY_FP=$(cc_proc_fingerprint "$$")
-  defer=$(gate_relay_defer_clock)
-  resume=$(gate_relay_resume_clock)
   {
     printf '%s\n%s\n' "$$" "$GATE_RELAY_FP"
     printf 'refreshed=%s\nstarted=%s\nstages=%s\nci=%s\nreset=%s\ndefer=%s\nresume=%s\n' \
-      "$(date -u +%s)" "$GATE_RELAY_STARTED" "${1:--}" "${2:--}" "${3:--}" "${defer:--}" "${resume:--}"
-    [ -z "${4:-}" ] || printf 'handback=%s\n' "$4"
+      "$1" "$GATE_RELAY_STARTED" "${2:--}" "${3:--}" "${4:--}" "${GATE_RELAY_W_DEFER:--}" "${GATE_RELAY_W_RESUME:--}"
+    [ -z "${5:-}" ] || printf 'handback=%s\n' "$5"
   } > "$t" 2>/dev/null && mv -f "$t" "$RUN_DIR/relay.live" 2>/dev/null || {
     rm -f "$t" 2>/dev/null
     warn "could not write relay.live — the watcher will not see this relay"
@@ -86384,9 +86480,11 @@ gate_relay_write() {
 
 gate_relay_poller_live() {
   # The `checks` poller writes a bare pid, so a bare existence test is all its
-  # record can answer.
-  local p
-  p=$( { cat "$RUN_DIR/checks.pid" 2>/dev/null || true; } | tr -d '[:space:]')
+  # record can answer. Read with the builtin: the wait asks on every turn. A
+  # record that is missing, empty or not a number is no live poller.
+  local p=""
+  { IFS= read -r p; } 2>/dev/null < "$RUN_DIR/checks.pid" || :
+  p=${p//[[:space:]]/}
   case "$p" in ''|*[!0-9]*) return 1 ;; esac
   cc_pid_exists "$p"
 }
@@ -86497,87 +86595,500 @@ gate_relay_ci_time_arms() {
   return 0
 }
 
-gate_relay_wake_timeout() {
-  # gate_relay_wake_timeout <now> — how long the relay may sleep on the
-  # observer's wake FIFO: seconds to the earliest deadline still ahead of
-  # <now>, at most GATE_WAKE_MAX_SECONDS and at least 1. The deadlines are the
-  # ones no file change announces — the seat call's hold, each reset clock plus
-  # the grace, the `이월` clock, a failover wait's resume time, each confirmation
-  # record's next run, each `master 대기` reading going stale, each CI wait's
-  # time arms, for each `재검사 대기` segment its first sample, its forced
-  # re-check and the load's next sample, while a `머지 차례 대기` segment is
-  # waited on one poll period and the hand-off plus
-  # GATE_MERGE_UNKNOWN_WAKE_SECONDS, and each held push's next job count and
-  # its cap. A deadline already past is not counted: a missed wake is caught
-  # by the next round, and counting it would turn the sleep into a busy loop.
-  local now="$1" best="$GATE_WAKE_MAX_SECONDS" d e k n c poll s al slug br st ob
-  local ds=""
-  ds="$((GATE_RELAY_SEAT_START + $(gate_relay_hold)))"
-  for e in ${GATE_RELAY_W_RESET//,/ }; do
-    k=${e##*:}
-    case "$k" in ''|*[!0-9]*) continue ;; esac
-    ds="$ds $((k + $(cc_reset_grace)))"
+gate_relay_resolve() {
+  # gate_relay_resolve <stages> <ci> <reset> <master> <confirm> <recheck>
+  # <merge> — name what the members of the wait set are judged from, for
+  # `gate_relay_signature` to read on every turn: the git files that move with
+  # the head of a CI, recheck or live review segment and of one that waits on
+  # the base branch (`gate_master_resolved_after` asks what its head contains),
+  # the worktrees whose presence counts, the base readings, the merge turn
+  # directories and the attempt streams of a recheck segment and of a limit
+  # member.
+  #
+  # WHERE A SEGMENT WORKS AND WHICH TARGET IT ACTS IN COME FROM THE LEDGER, so
+  # this runs at the start of every turn that checks, after the signature was
+  # taken: a path that moved makes the next signature differ, and the next turn
+  # checks again. One `awk` reads every segment at once, its last `segment` row
+  # for the worktree and its last `자율 승인` row that names a target for the
+  # alias, as `gate_segment_field` and `gate_segment_target_alias` read them.
+  local segs git=",$2,$6,$4," tree=',' base=",$4," turn=",$7," keys='' k v s wt al sole='' slug d c h rows
+  GATE_RELAY_FILES=() GATE_RELAY_TREES=() GATE_RELAY_BASES=() GATE_RELAY_TURNS=() GATE_RELAY_STREAMS=()
+  GATE_RELAY_MASTER=$'\n'
+  # A live review stage is read for an early failure only where the CI layer
+  # stands (`cc_ci_early_condition`).
+  if run_ci_layer; then
+    for k in ${1//,/ }; do
+      case "$k" in apply:*|cx:*) continue ;; esac
+      run_record_flag_into v "$RUN_DIR/$k.kind"
+      [ -n "$v" ] || v=$(cc_stage_kind "$RUN_DIR" "$LEDGER" "$k")
+      [ "$v" != review ] || git="$git$k,"
+    done
+  fi
+  # A confirmation is named by its record, `<key>#<version>`.
+  for k in ${5//,/ }; do tree="$tree${k%#*},"; done
+  for v in ${3//,/ }; do
+    k=${v%:*}
+    case "$k" in
+      교대#*) GATE_RELAY_FILES[${#GATE_RELAY_FILES[@]}]="$RUN_DIR/log/shift-${k#교대#}.json" ;;
+      *) keys="$keys$k," ;;
+    esac
   done
-  d=$(gate_relay_defer_clock); [ -z "$d" ] || ds="$ds $d"
-  d=$(gate_relay_resume_clock); [ -z "$d" ] || ds="$ds $d"
+  for s in ${6//,/ }; do GATE_RELAY_STREAMS[${#GATE_RELAY_STREAMS[@]}]=$s; done
+  segs="$git$tree$base$turn"
+  case "$segs$keys" in *[!,]*) : ;; *) return 0 ;; esac
+  [ -n "${LEDGER:-}" ] && [ -f "$LEDGER" ] || return 0
+  rows=$(export LC_ALL=C GATE_RELAY_SEGS="$segs" GATE_RELAY_KEYS="$keys"; exec awk -F'|' '
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    function val(name,   i, f, r) {
+      r = ""
+      for (i = 2; i <= NF; i++) { f = trim($i); if (index(f, name "=") == 1) r = substr(f, length(name) + 2) }
+      return r
+    }
+    BEGIN {
+      n = split(ENVIRON["GATE_RELAY_SEGS"], a, ","); for (i = 1; i <= n; i++) if (a[i] != "") seg[a[i]] = 1
+      m = split(ENVIRON["GATE_RELAY_KEYS"], b, ","); for (i = 1; i <= m; i++) if (b[i] != "") key[b[i]] = 1
+    }
+    /^- `segment` / { s = val("id"); if (s in seg) wt[s] = val("워크트리"); next }
+    /^- `자율 승인` / { s = val("세그먼트"); if (s in seg) { v = val("대상"); if (v != "" && v != "-") al[s] = v } next }
+    /^- `stage-result` / { s = val("스테이지"); if (s in key) at[s] = val("실행 버전"); next }
+    END {
+      for (i = 1; i <= n; i++) if (a[i] != "" && !(a[i] in done)) { done[a[i]] = 1; print "s|" a[i] "|" wt[a[i]] "|" al[a[i]] }
+      for (i = 1; i <= m; i++) if (b[i] != "") print "k|" b[i] "|" at[b[i]] "|"
+    }' "$LEDGER" 2>/dev/null) || rows=''
+  target_aliases_into sole 2>/dev/null || sole=''
+  case "$sole" in *$'\n'*) sole='' ;; esac
+  while IFS='|' read -r k s wt al; do
+    case "$k" in
+      k) [ -z "$wt" ] || GATE_RELAY_FILES[${#GATE_RELAY_FILES[@]}]="$RUN_DIR/log/$s#$wt.json"
+         continue ;;
+      s) : ;;
+      *) continue ;;
+    esac
+    al=${al:-$sole}
+    case "$git$tree" in *",$s,"*) [ -z "$wt" ] || GATE_RELAY_TREES[${#GATE_RELAY_TREES[@]}]=$wt ;; esac
+    case "$git" in
+      *",$s,"*)
+        if [ -n "$wt" ] && [ -d "$wt" ]; then gate_relay_head_files_add "$wt"; fi ;;
+    esac
+    case "$base" in
+      *",$s,"*)
+        gate_relay_base_into v "$s" "$al"
+        GATE_RELAY_MASTER="$GATE_RELAY_MASTER$s|$v"$'\n'
+        IFS='|' read -r c slug h <<< "$v"
+        if [ -n "$slug" ] && [ -n "$h" ]; then
+          gate_master_file_into d "$slug" "$h"
+          GATE_RELAY_BASES[${#GATE_RELAY_BASES[@]}]=$d
+        fi ;;
+    esac
+    case "$turn" in
+      *",$s,"*)
+        if [ -n "$al" ]; then
+          target_field_into slug "$al" '원격 슬러그' 2>/dev/null || slug=''
+          c="$al|$slug|$wt"
+          d=${GATE_RELAY_TURN_MEMO#*$'\n'"$c="}
+          if [ "$d" = "$GATE_RELAY_TURN_MEMO" ]; then
+            d=$(merge_turn_repo_dir "$slug" "$wt") || d=''
+            [ -z "$d" ] || GATE_RELAY_TURN_MEMO="${GATE_RELAY_TURN_MEMO:-$'\n'}$c=$d"$'\n'
+          else
+            d=${d%%$'\n'*}
+          fi
+          [ -z "$d" ] || GATE_RELAY_TURNS[${#GATE_RELAY_TURNS[@]}]=$d
+        fi ;;
+    esac
+  done <<< "$rows"
+  return 0
+}
+
+gate_relay_head_files_add() {
+  # gate_relay_head_files_add <worktree> — the git files one of which changes
+  # whenever the commit at that worktree's HEAD does: HEAD and its log, the
+  # branch's loose ref, the packed refs and a reftable's list. A file that is
+  # not there yet is named too.
+  local dirs gd cm l='' i=${#GATE_RELAY_FILES[@]}
+  dirs=$( { cd "$1" && exec git --no-optional-locks rev-parse --path-format=absolute --git-dir --git-common-dir; } 2>/dev/null) || return 0
+  gd=${dirs%%$'\n'*}; cm=${dirs#*$'\n'}
+  [ -n "$gd" ] && [ -n "$cm" ] || return 0
+  GATE_RELAY_FILES[i]="$gd/HEAD"
+  GATE_RELAY_FILES[i + 1]="$gd/logs/HEAD"
+  GATE_RELAY_FILES[i + 2]="$cm/packed-refs"
+  GATE_RELAY_FILES[i + 3]="$cm/reftable/tables.list"
+  GATE_RELAY_FILES[i + 4]="$gd/reftable/tables.list"
+  { IFS= read -r l; } 2>/dev/null < "$gd/HEAD" || :
+  case "$l" in 'ref: '*) GATE_RELAY_FILES[i + 5]="$cm/${l#ref: }" ;; esac
+  return 0
+}
+
+gate_relay_pid_add() {
+  # gate_relay_pid_add <text> — one pid into GATE_RELAY_PIDS, when it is one.
+  local p=${1//[[:space:]]/}
+  case "$p" in ''|0*|*[!0-9]*|??????????*) return 0 ;; esac
+  GATE_RELAY_PIDS="${GATE_RELAY_PIDS:+$GATE_RELAY_PIDS,}$p"
+}
+
+gate_relay_pid_files_add() {
+  # gate_relay_pid_files_add <file>… — the pid on the first line of each file
+  # that is there; the watcher's and the poller's own records are left out.
+  local f l
+  for f in "$@"; do
+    case "${f##*/}" in watch.pid|checks.pid) continue ;; esac
+    [ -f "$f" ] || continue
+    l=''
+    { IFS= read -r l; } 2>/dev/null < "$f" || :
+    gate_relay_pid_add "$l"
+  done
+}
+
+gate_relay_signature() {
+  # gate_relay_signature — everything the wait set is judged from, as one
+  # string in GATE_RELAY_SIG: two turns with the same string would judge the
+  # same, apart from what time alone decides. Empty when a file could not be
+  # read, and the turn then checks as if something had moved.
+  #
+  # ONE `stat` AND ONE `ps`, whatever the number of files and processes; the
+  # rest is builtin. A file is named by its inode, size and times, a process by
+  # its pid and start time, so a reused pid does not read as the one before it.
+  # A file that is not there is left out of the `stat` rather than failing it,
+  # so its appearing and its vanishing both change the string.
+  #
+  # LEFT OUT because they move while nothing the relay judges does: `watch.pid`
+  # and `checks.pid` (the poller is asked about on its own), the run
+  # directory's own time, the recheck marks this process writes, another run's
+  # `relay.live` apart from its pid, the jobs' `count` (it has its own time,
+  # `gate_relay_push_next`), names that begin with a dot, and lock directories.
+  # A base reading is observed again every few minutes, so it is compared
+  # without its two observation times, and those become GATE_RELAY_BASE_DUE.
+  # Whether it is fresh or stale by now is kept: a reading that turned fresh
+  # again with the same content can wake the relay (`gate_relay_master_wake`).
+  #
+  # Side products of the same pass: GATE_RELAY_PIDS, GATE_RELAY_PUSH_QUEUES (the
+  # queues a push of this run stands in) and the two GATE_RELAY_BASE_* times.
+  local run=$RUN_DIR f d e l c ep iso flags='' out='' root prev='' tab=$'\t'
+  local st start head at why std mac rdir orun seg slug
+  local files=()
+  GATE_RELAY_SIG='' GATE_RELAY_PIDS='' GATE_RELAY_BASE_DUE='' GATE_RELAY_BASE_ISO=''
+  GATE_RELAY_PUSH_QUEUES=()
+  for f in "$LEDGER" "${MANIFEST:-}" "$run/checks.observed" "$run"/checks.observed.draining.* \
+           "$run/routing-guard" "$run/ci-layer" "$run/fixed-graph" \
+           "$run"/*.pid "$run"/*.pid.settling* "$run"/*.start "$run"/*.sup* "$run"/*.pgid "$run"/*.kind \
+           "$run"/*.waiting "$run"/apply/* "$run"/clause-exec/* "$run"/confirm/* "$run"/halt/* \
+           ${GATE_RELAY_FILES[@]+"${GATE_RELAY_FILES[@]}"}; do
+    case "$f" in "$run/watch.pid"|"$run/checks.pid") continue ;; esac
+    [ ! -e "$f" ] || files[${#files[@]}]=$f
+  done
+  for d in ${GATE_RELAY_STREAMS[@]+"${GATE_RELAY_STREAMS[@]}"}; do
+    for f in "$run/log/$d#"*.json; do [ ! -e "$f" ] || files[${#files[@]}]=$f; done
+  done
+  gate_relay_pid_files_add "$run"/*.pid "$run"/*.sup "$run"/apply/*.sup "$run"/apply/*.sup.self \
+    "$run"/clause-exec/*.sup "$run"/clause-exec/*.sup.self
+  for f in "$run"/*.waiting; do
+    [ -f "$f" ] || continue
+    cc_waiting_field_into l "$f" '보유자'
+    gate_relay_pid_add "$l"
+  done
+  for d in ${GATE_RELAY_TREES[@]+"${GATE_RELAY_TREES[@]}"}; do
+    if [ -d "$d" ]; then flags="$flags+$d"$'\n'; else flags="$flags-$d"$'\n'; fi
+  done
+  for f in ${GATE_RELAY_BASES[@]+"${GATE_RELAY_BASES[@]}"}; do
+    c='' ep='' iso=''
+    while IFS= read -r l || [ -n "$l" ]; do
+      case "$l" in
+        '  "observed_at":'*) iso=$l; continue ;;
+        '  "observed_at_epoch":'*) ep=${l#*:}; ep=${ep//[ ,]/}; continue ;;
+      esac
+      c="$c$l"$'\n'
+    done 2>/dev/null < "$f" || c='-'
+    case "$ep" in
+      ''|*[!0-9]*) c="$c$iso"; GATE_RELAY_BASE_ISO="$GATE_RELAY_BASE_ISO$iso"$'\n' ;;
+      *) ep=$((10#$ep + GATE_MASTER_STALE_SECONDS + 1))
+         if [ $((GATE_RELAY_CLOCK + SECONDS)) -lt "$ep" ]; then c="$c"fresh; else c="$c"stale; fi
+         [ -n "$GATE_RELAY_BASE_DUE" ] && [ "$GATE_RELAY_BASE_DUE" -le "$ep" ] || GATE_RELAY_BASE_DUE=$ep ;;
+    esac
+    flags="$flags$f"$'\n'"$c"$'\n'
+  done
+  # The line of a merge turn and the runs that stand in it: what says whether
+  # one of them still lives is the same set of files and pids as this run's.
+  for d in ${GATE_RELAY_TURNS[@]+"${GATE_RELAY_TURNS[@]}"}; do
+    flags="$flags$d"$'\n'
+    for f in "$d/holder" "$d/seq" "$d"/q/*; do [ ! -e "$f" ] || files[${#files[@]}]=$f; done
+    for f in "$d"/q/*; do
+      [ -e "$f" ] || continue
+      merge_turn__read "$f"
+      [ -n "$MT_RUN_DIR" ] || continue
+      gate_relay_pid_add "$MT_DRIVER_PID"
+      if [ ! -d "$MT_RUN_DIR" ]; then flags="$flags-$MT_RUN_DIR"$'\n'; continue; fi
+      for e in "$MT_RUN_DIR/done" "$MT_RUN_DIR/urgent"; do [ ! -e "$e" ] || files[${#files[@]}]=$e; done
+      gate_relay_pid_files_add "$MT_RUN_DIR"/*.pid "$MT_RUN_DIR"/*.sup "$MT_RUN_DIR/relay.live"
+      l='' e=''
+      { IFS= read -r l; IFS= read -r c; IFS= read -r e; } 2>/dev/null < "$MT_RUN_DIR/shift.live" || :
+      gate_relay_pid_add "$l"
+      gate_relay_pid_add "$e"
+    done
+  done
+  cc_ci_budget_root_into root
+  for f in "$root"/*/queue/"${run##*/}"__*; do
+    [ -f "$f" ] || continue
+    d=${f%/*}
+    [ "$d" != "$prev" ] || continue
+    prev=$d
+    GATE_RELAY_PUSH_QUEUES[${#GATE_RELAY_PUSH_QUEUES[@]}]=$d
+    for e in "$d"/*; do
+      [ -f "$e" ] || continue
+      files[${#files[@]}]=$e
+      rdir=''
+      { IFS="$tab" read -r st start head at why std mac rdir orun seg slug; } 2>/dev/null < "$e" || :
+      [ -n "$rdir" ] || continue
+      if [ ! -d "$rdir" ]; then flags="$flags-$rdir"$'\n'; continue; fi
+      [ ! -e "$rdir/done" ] || files[${#files[@]}]="$rdir/done"
+    done
+  done
+  if [ -n "$prev" ]; then
+    f="${CC_CI_BUDGET_CONFIG:-${XDG_CONFIG_HOME:-${HOME:-}/.config}/cc-cmds/ci-budget}"
+    [ ! -e "$f" ] || files[${#files[@]}]=$f
+  fi
+  [ "${#files[@]}" -gt 0 ] || return 0
+  # BSD AND GNU SPELL `stat` APART, and the one that answered first is the only
+  # one asked afterwards.
+  if [ "$GATE_RELAY_STAT" != gnu ]; then
+    if out=$(exec stat -L -f '%m %i %z %Fm %Fc %N' -- "${files[@]}" 2>/dev/null); then GATE_RELAY_STAT=bsd; else out=''; fi
+  fi
+  if [ "$GATE_RELAY_STAT" != bsd ]; then
+    if out=$(exec stat -L -c '%Y %i %s %y %z %n' -- "${files[@]}" 2>/dev/null); then GATE_RELAY_STAT=gnu; else out=''; fi
+  fi
+  [ -n "$out" ] || return 0
+  l=''
+  if [ -n "$GATE_RELAY_PIDS" ]; then
+    l=$(export LC_ALL=C TZ=UTC0; exec ps -o pid=,lstart= -p "$GATE_RELAY_PIDS" 2>/dev/null) || :
+  fi
+  # The names themselves too: a list resolved again to other files has not been
+  # judged on.
+  f="${GATE_RELAY_FILES[*]:-} ${GATE_RELAY_STREAMS[*]:-}"
+  GATE_RELAY_SIG="$out"$'\n'"ps $GATE_RELAY_PIDS"$'\n'"$l"$'\n'"$flags$f"
+}
+
+gate_relay_deadline_add() {
+  # gate_relay_deadline_add <epoch> — keep <epoch> in GATE_RELAY_DUE when it
+  # comes after the checks that last started and before the one kept.
+  case "$1" in ''|*[!0-9]*) return 0 ;; esac
+  [ "$1" -gt "$GATE_RELAY_CHECKED" ] || return 0
+  [ -n "$GATE_RELAY_DUE" ] && [ "$GATE_RELAY_DUE" -le "$1" ] || GATE_RELAY_DUE=$1
+}
+
+gate_relay_deadlines() {
+  # gate_relay_deadlines <epoch> — after the checks that started at <epoch>,
+  # the nearest time one of them may answer differently though no file moved,
+  # in GATE_RELAY_DUE; and the two clocks `relay.live` carries.
+  #
+  # ONE SECOND IS ADDED TO EVERY TIME A RECORD NAMES, so a comparison that is
+  # strict on either side has turned by then; the `이월` clock already carries
+  # its own. A time at or before <epoch> was read by those checks and is
+  # dropped. The seat call's hold and the base readings' times are judged on
+  # every turn and are not here.
+  local k v n s c d grace poll q f tab=$'\t'
+  local st start head at why std mac rest
+  GATE_RELAY_CHECKED=$1
+  GATE_RELAY_DUE=$(($1 + GATE_RELAY_DERIVE_MAX_SECONDS))
+  GATE_RELAY_W_DEFER=$(gate_relay_defer_clock)
+  GATE_RELAY_W_RESUME=$(gate_relay_resume_clock)
+  gate_relay_deadline_add "$GATE_RELAY_W_DEFER"
+  [ -z "$GATE_RELAY_W_RESUME" ] || gate_relay_deadline_add "$((GATE_RELAY_W_RESUME + 1))"
+  if [ -n "$GATE_RELAY_W_RESET" ]; then
+    grace=$(cc_reset_grace)
+    for v in ${GATE_RELAY_W_RESET//,/ }; do
+      k=${v##*:}
+      case "$k" in ''|*[!0-9]*) continue ;; esac
+      gate_relay_deadline_add "$((k + grace + 1))"
+    done
+  fi
   if [ -n "$GATE_RELAY_CONFIRM_SET" ]; then
     poll=$(gate_confirm_test_value "$GATE_CONFIRM_POLL_SECONDS" "${CC_GATE_CONFIRM_POLL_TEST_SECONDS:-}")
     for n in ${GATE_RELAY_CONFIRM_SET//,/ }; do
-      c=$(gate_confirm_count "$n")
-      ds="$ds $((${c#* } + poll))"
+      c='' k=''
+      { read -r c k _; } 2>/dev/null < "$RUN_DIR/confirm/$n.n" || :
+      case "$k" in ''|*[!0-9]*) k=0 ;; esac
+      gate_relay_deadline_add "$((k + poll + 1))"
     done
   fi
-  for s in $(gate_relay_master_segments | tr ',' ' '); do
-    al=$(gate_segment_target_alias "$s")
-    [ -n "$al" ] || continue
-    slug=$(target_field "$al" '원격 슬러그' 2>/dev/null || true)
-    br=$(base_branch "$al" 2>/dev/null || true)
-    { [ -n "$slug" ] && [ -n "$br" ]; } || continue
-    st=$(gate_master_state "$slug" "$br")
-    [ -n "$st" ] || continue
-    ob=$(cc_iso_to_epoch "$(jq -r '.observed_at // ""' <<<"$st" 2>/dev/null || true)")
-    [ -z "$ob" ] || ds="$ds $((ob + GATE_MASTER_STALE_SECONDS))"
-  done
   for s in ${GATE_RELAY_W_CI//,/ }; do
-    for d in $(gate_relay_ci_time_arms "$s"); do ds="$ds $d"; done
+    for d in $(gate_relay_ci_time_arms "$s"); do gate_relay_deadline_add "$((d + 1))"; done
   done
-  for e in ${GATE_RELAY_W_RECHECK_ENDS:-}; do
-    k=${e##*:}
-    ds="$ds $((k + GATE_LOAD_WAIT_MIN_SECONDS)) $((k + GATE_LOAD_WAIT_MAX_SECONDS))"
+  for v in $GATE_RELAY_W_RECHECK_ENDS; do
+    gate_relay_deadline_add "$((${v##*:} + GATE_LOAD_WAIT_MAX_SECONDS + 1))"
   done
-  if [ -n "${GATE_RELAY_W_RECHECK_ENDS:-}" ] && [ -n "${GATE_RELAY_LOAD_AT:-}" ]; then
-    poll=$(gate_confirm_test_value "$GATE_LOAD_WAIT_SAMPLE_SECONDS" "${CC_GATE_LOAD_WAIT_SAMPLE_TEST_SECONDS:-}")
-    ds="$ds $((GATE_RELAY_LOAD_AT + poll))"
-  fi
-  if [ -n "${GATE_RELAY_W_MERGE:-}" ]; then
-    [ "$best" -le "$GATE_WAIT_POLL_SECONDS" ] || best=$GATE_WAIT_POLL_SECONDS
+  # A base reading with no epoch of its own is timed from its `관측` stamp.
+  while IFS= read -r v; do
+    [ -n "$v" ] || continue
+    cc_iso_to_epoch_into d "${v#*:}"
+    [ -z "$d" ] || gate_relay_deadline_add "$((d + GATE_MASTER_STALE_SECONDS + 1))"
+  done <<< "$GATE_RELAY_BASE_ISO"
+  if [ -n "$GATE_RELAY_W_MERGE" ]; then
     d=$(gate_relay_handoff_epoch)
-    case "$d" in ''|*[!0-9]*) : ;; *) ds="$ds $((d + GATE_MERGE_UNKNOWN_WAKE_SECONDS))" ;; esac
-  fi
-  # A held push: the next count of the account's jobs, and the hold's cap.
-  if cc_ci_budget_run_queued "${RUN_DIR##*/}"; then
-    for d in $(cc_ci_budget_run_members "${RUN_DIR##*/}" "$now" | cut -f3); do
-      ds="$ds $((now + CC_CI_BUDGET_CACHE_SECONDS)) $((d + CC_CI_PUSH_HOLD_CAP_SECONDS))"
+    case "$d" in ''|*[!0-9]*) : ;; *) gate_relay_deadline_add "$((d + GATE_MERGE_UNKNOWN_WAKE_SECONDS + 1))" ;; esac
+    for q in ${GATE_RELAY_TURNS[@]+"${GATE_RELAY_TURNS[@]}"}; do
+      merge_turn__holder "$q" st k at
+      [ -z "$at" ] || gate_relay_deadline_add "$((at + MERGE_TURN_HOLD_MAX_SECONDS + 1))"
+      for f in "$q"/q/*; do
+        merge_turn__read "$f"
+        [ "$MT_STATE" = ok ] || continue
+        [ -z "$MT_DEAD" ] || gate_relay_deadline_add "$((MT_DEAD + MERGE_TURN_DEAD_GRACE_SECONDS + 1))"
+        [ -z "$MT_READY" ] || gate_relay_deadline_add "$((MT_READY + MERGE_TURN_FRONT_IDLE_SECONDS + 1))"
+      done
     done
   fi
-  for d in $ds; do
-    case "$d" in ''|*[!0-9]*) continue ;; esac
-    [ "$d" -ge "$now" ] || continue
-    [ $((d - now)) -ge "$best" ] || best=$((d - now))
+  # A held push of this run: its turn runs out, or its hold reaches the cap.
+  for q in ${GATE_RELAY_PUSH_QUEUES[@]+"${GATE_RELAY_PUSH_QUEUES[@]}"}; do
+    for f in "$q/${RUN_DIR##*/}"__*; do
+      [ -f "$f" ] || continue
+      st='' start='' at=''
+      { IFS="$tab" read -r st start head at why std mac rest; } 2>/dev/null < "$f" || :
+      case "$st" in
+        차례) case "$at" in ''|*[!0-9]*) : ;; *) gate_relay_deadline_add "$((at + CC_CI_BUDGET_TURN_SECONDS + 1))" ;; esac ;;
+        기다림) case "$start" in ''|*[!0-9]*) : ;; *) gate_relay_deadline_add "$((start + CC_CI_PUSH_HOLD_CAP_SECONDS + 1))" ;; esac ;;
+      esac
+    done
   done
-  [ "$best" -ge 1 ] || best=1
-  printf '%s' "$best"
+  # An unused `.launch` reads as a start in progress for 60 seconds. Its time
+  # is the first field of its line in the signature.
+  case "$GATE_RELAY_SIG" in
+    *.launch$'\n'*)
+      while IFS= read -r v; do
+        case "$v" in
+          *"$RUN_DIR"/apply/*.launch|*"$RUN_DIR"/clause-exec/*.launch)
+            d=${v%% *}
+            case "$d" in ''|*[!0-9]*) : ;; *) gate_relay_deadline_add "$((d + 61))" ;; esac ;;
+        esac
+      done <<< "$GATE_RELAY_SIG" ;;
+  esac
+  return 0
+}
+
+gate_relay_must_check() {
+  # gate_relay_must_check <now> — 0 when this turn judges the wait set: the
+  # signature could not be taken or differs from the one last judged on, or a
+  # time the last checks left has come.
+  if [ -z "$GATE_RELAY_SIG" ] || [ "$GATE_RELAY_SIG" != "$GATE_RELAY_SEEN" ]; then return 0; fi
+  if [ -n "$GATE_RELAY_DUE" ] && [ "$1" -ge "$GATE_RELAY_DUE" ]; then return 0; fi
+  [ -n "$GATE_RELAY_BASE_DUE" ] && [ "$GATE_RELAY_BASE_DUE" -gt "$GATE_RELAY_CHECKED" ] \
+    && [ "$1" -ge "$GATE_RELAY_BASE_DUE" ]
+}
+
+gate_relay_sample_next() {
+  # gate_relay_sample_next — when the load is read next for the `재검사 대기`
+  # segments the last checks found waiting, in GATE_RELAY_SAMPLE_AT: once the
+  # first of them is GATE_LOAD_WAIT_MIN_SECONDS past its end, then a spacing
+  # after the last sample. Empty when none waits.
+  local v k first=''
+  GATE_RELAY_SAMPLE_AT=''
+  [ -z "$GATE_RELAY_W_ACCOUNT" ] || return 0
+  for v in $GATE_RELAY_W_RECHECK_ENDS; do
+    k=$((${v##*:} + GATE_LOAD_WAIT_MIN_SECONDS))
+    [ -n "$first" ] && [ "$first" -le "$k" ] || first=$k
+  done
+  [ -n "$first" ] || return 0
+  if [ -n "$GATE_RELAY_LOAD_AT" ]; then
+    k=$((GATE_RELAY_LOAD_AT + ${GATE_RELAY_SAMPLE_GAP:-$GATE_LOAD_WAIT_SAMPLE_SECONDS}))
+    [ "$first" -ge "$k" ] || first=$k
+  fi
+  GATE_RELAY_SAMPLE_AT=$first
+}
+
+gate_relay_push_next() {
+  # gate_relay_push_next — when the turns of the accounts a push of this run
+  # waits on are given out next, in GATE_RELAY_COUNT_AT, and this run's pushes
+  # that have their turn, in GATE_RELAY_PUSH_TURNS. The time is the earliest of
+  #   - at once, when the account's `count` is not the one the last
+  #     `cc_ci_budget_poll` read: another process counted since;
+  #   - the end of that count's life, CC_CI_BUDGET_CACHE_SECONDS after it, or
+  #     after the last call when there is no count that reads;
+  #   - the end of a reservation or of an unused turn in the same queue, which
+  #     leaves room, when the last call came before it.
+  # Empty when no push of this run waits. Builtins only.
+  local q f own mine t x c rest tab=$'\t'
+  local st start head at why std mac
+  GATE_RELAY_COUNT_AT='' GATE_RELAY_PUSH_TURNS=''
+  for q in ${GATE_RELAY_PUSH_QUEUES[@]+"${GATE_RELAY_PUSH_QUEUES[@]}"}; do
+    own="$q/${RUN_DIR##*/}__" mine='' t=''
+    for f in "$q"/*; do
+      [ -f "$f" ] || continue
+      st='' at=''
+      { IFS="$tab" read -r st start head at why std mac rest; } 2>/dev/null < "$f" || :
+      case "$st:$f" in
+        기다림:"$own"*) mine=1 ;;
+        차례:"$own"*) GATE_RELAY_PUSH_TURNS="$GATE_RELAY_PUSH_TURNS $f:$at" ;;
+      esac
+      case "$at" in ''|*[!0-9]*) continue ;; esac
+      case "$st" in
+        통과) x=$((at + CC_CI_BUDGET_RESERVE_SECONDS)) ;;
+        차례) x=$((at + CC_CI_BUDGET_TURN_SECONDS)) ;;
+        *) continue ;;
+      esac
+      [ "$x" -gt "$GATE_RELAY_POLLED" ] || continue
+      [ -n "$t" ] && [ "$t" -le "$x" ] || t=$x
+    done
+    [ -n "$mine" ] && [ -z "$GATE_RELAY_W_ACCOUNT" ] || continue
+    c=''
+    { IFS="$tab" read -r c rest; } 2>/dev/null < "${q%/queue}/count" || :
+    case "$c" in ''|*[!0-9]*) c='' ;; esac
+    case "$GATE_RELAY_COUNT_SEEN" in
+      *";$q=$c;"*)
+        x=$((${c:-$GATE_RELAY_POLLED} + CC_CI_BUDGET_CACHE_SECONDS))
+        [ -n "$t" ] && [ "$t" -le "$x" ] || t=$x ;;
+      *) t=0 ;;
+    esac
+    [ -n "$GATE_RELAY_COUNT_AT" ] && [ "$GATE_RELAY_COUNT_AT" -le "$t" ] || GATE_RELAY_COUNT_AT=$t
+  done
+  return 0
+}
+
+gate_relay_push_poll() {
+  # gate_relay_push_poll <now> — give out the turns there is room for
+  # (`cc_ci_budget_poll`), and keep the time of the call and the `count` each
+  # account had right before it: a count with another time afterwards is one
+  # this call did not read.
+  local q c rest
+  GATE_RELAY_COUNT_SEEN=';'
+  for q in ${GATE_RELAY_PUSH_QUEUES[@]+"${GATE_RELAY_PUSH_QUEUES[@]}"}; do
+    c=''
+    { IFS=$'\t' read -r c rest; } 2>/dev/null < "${q%/queue}/count" || :
+    case "$c" in ''|*[!0-9]*) c='' ;; esac
+    GATE_RELAY_COUNT_SEEN="$GATE_RELAY_COUNT_SEEN$q=$c;"
+  done
+  GATE_RELAY_POLLED=$1
+  cc_ci_budget_poll "${RUN_DIR##*/}" "$1"
+}
+
+gate_relay_wake_timeout() {
+  # gate_relay_wake_timeout <var> <now> — into <var>, how long the relay may
+  # sleep on the observer's wake FIFO: seconds to the nearest time a turn has
+  # something to do though no file changed, at most GATE_WAKE_MAX_SECONDS and at
+  # least 1. Those times are the seat call's hold, the nearest deadline the last
+  # checks left (GATE_RELAY_DUE), a base reading going stale, the load's next
+  # sample and the next giving out of push turns. While a `머지 차례 대기`
+  # segment is waited on it is at most one poll period. A sample or a count
+  # whose time has come and passed waits one poll period, so one that cannot be
+  # taken does not turn the sleep into a busy loop. No process is started.
+  local __gwt_now=$2 __gwt_b=$GATE_WAKE_MAX_SECONDS __gwt_d __gwt_base=''
+  if [ -n "$GATE_RELAY_W_MERGE" ] && [ "$__gwt_b" -gt "$GATE_WAIT_POLL_SECONDS" ]; then __gwt_b=$GATE_WAIT_POLL_SECONDS; fi
+  if [ -n "$GATE_RELAY_BASE_DUE" ] && [ "$GATE_RELAY_BASE_DUE" -gt "$GATE_RELAY_CHECKED" ]; then __gwt_base=$GATE_RELAY_BASE_DUE; fi
+  for __gwt_d in "$((GATE_RELAY_SEAT_START + ${GATE_RELAY_HOLD:-$(gate_relay_hold)}))" $GATE_RELAY_DUE $__gwt_base; do
+    [ $((__gwt_d - __gwt_now)) -ge "$__gwt_b" ] || __gwt_b=$((__gwt_d - __gwt_now))
+  done
+  gate_relay_sample_next
+  gate_relay_push_next
+  for __gwt_d in $GATE_RELAY_SAMPLE_AT $GATE_RELAY_COUNT_AT; do
+    [ "$__gwt_d" -gt "$__gwt_now" ] || __gwt_d=$((__gwt_now + GATE_WAIT_POLL_SECONDS))
+    [ $((__gwt_d - __gwt_now)) -ge "$__gwt_b" ] || __gwt_b=$((__gwt_d - __gwt_now))
+  done
+  [ "$__gwt_b" -ge 1 ] || __gwt_b=1
+  printf -v "$1" '%s' "$__gwt_b"
 }
 
 gate_relay_pause() {
   # gate_relay_pause <now> — one sleep between two polls of the relay: on the
-  # observer's wake FIFO up to the nearest deadline when it is open, and
-  # GATE_WAIT_POLL_SECONDS otherwise. Always 0.
-  if [ -n "$WAKE_FD7_FIFO" ]; then
-    gate_wake_wait "$(gate_relay_wake_timeout "$1")" || true
-  else
-    gate_wake_wait "$GATE_WAIT_POLL_SECONDS" || true
-  fi
+  # observer's wake FIFO up to the nearest time a turn has something to do when
+  # it is open, and GATE_WAIT_POLL_SECONDS otherwise. Always 0.
+  local w=$GATE_WAIT_POLL_SECONDS
+  [ -z "$WAKE_FD7_FIFO" ] || gate_relay_wake_timeout w "$1"
+  gate_wake_wait "$w" || true
   return 0
 }
 
@@ -86618,7 +87129,7 @@ gate_relay_wait() {
   #
   # A RECORD'S CONFIRMATION IS THE SEVENTH, and the one member the relay acts
   # on itself. The `확인 대기` records of the reference row hold the set open,
-  # derived again on every poll (`gate_relay_confirm_set`), and each one's
+  # derived again on every checking turn (`gate_relay_confirm_set`), and each one's
   # command runs once a poll period after its last run. A match hands the turn
   # back, `해소 확인 일치`, for the seat to answer — no shift is launched for it.
   # When the branch is spent by the count cap and nothing else is waited on,
@@ -86628,24 +87139,24 @@ gate_relay_wait() {
   #
   # A PUSH CHECK THAT WAITS FOR THE LOAD IS THE EIGHTH, and the relay is what
   # measures it. The `재검사 대기` segments of the reference row hold the set
-  # open, each one's element read again on every poll, and
-  # `gate_relay_recheck_wake` says when one is the next shift's to act on. No
+  # open, each one's element read again on every checking turn and with every
+  # sample of the load, and `gate_relay_recheck_wake` says when one is the next shift's to act on. No
   # stage and no router session is kept while it waits. The watcher's keys do
   # not carry this member.
   #
   # THE MERGE TURN IS THE NINTH. The `머지 차례 대기` segments of the reference
-  # row hold the set open; on every poll the relay clears the dead entries of
-  # their line and wakes when a turn can be taken or a segment stands outside
+  # row hold the set open; on every checking turn the relay clears the dead
+  # entries of their line and wakes when a turn can be taken or a segment stands outside
   # the line (`gate_relay_merge_wake`). It never takes a turn itself, and
   # `relay.live` and the watcher's keys do not carry this member. Another run
   # letting go of a turn changes no file of this run, so while the set holds
   # one the sleep is at most GATE_WAIT_POLL_SECONDS.
   #
   # A HELD PUSH IS THE TENTH. The pushes of this run the CI job budget holds
-  # keep the set open, read again on every poll from the budget's queue
+  # keep the set open, read again on every checking turn from the budget's queue
   # (`gate_push_hold_members`, which leaves out a `park` or `완료` segment) and
-  # never from the handoff row. Each poll gives out the turns there is room for
-  # (`cc_ci_budget_poll`), and the relay wakes when one of them may leave, its
+  # never from the handoff row. Such a turn, and one whose time for it came,
+  # gives out the turns there is room for (`cc_ci_budget_poll`), and the relay wakes when one of them may leave, its
   # segment has no live stage and no shift was launched since the turn came: one
   # turn wakes one shift. Counting the jobs can take half a minute, so
   # `relay.live` is refreshed on both sides of it, and it comes after the load
@@ -86654,18 +87165,36 @@ gate_relay_wait() {
   # each held push once more right before it hands off to wait. The watcher's
   # keys do not carry this member.
   #
+  # A TURN CHECKS THE SET ONLY WHEN SOMETHING IT IS JUDGED FROM MOVED. A poll
+  # that read every member again cost a hundred processes and more though
+  # nothing had changed, every five seconds, for hours. So each turn first
+  # takes the signature of the inputs (`gate_relay_signature`) — every file the
+  # checks read and the start time of every process they ask about — and runs
+  # the checks above, in their order, when it differs from the one they last
+  # ran on or when a time they left has come (`gate_relay_must_check`): a
+  # deadline of some member, or GATE_RELAY_DERIVE_MAX_SECONDS. Any other turn
+  # starts one `stat`, one `ps` and the `mv` of `relay.live`, which is rewritten
+  # on every turn, so the watcher never reads a quiet relay as a dead one.
+  # THE SIGNATURE IS TAKEN BEFORE THE CHECKS: an input that moves while they
+  # run makes the next turn's differ, and the next turn checks again. A closed
+  # run, the hold and the poller are asked about on every turn, with builtins.
+  #
+  # TWO ACTS HAVE A TIME OF THEIR OWN and run alone on a turn that checks
+  # nothing else: the load's sample for the eighth member
+  # (`gate_relay_sample_next`) and the giving out of push turns for the tenth
+  # (`gate_relay_push_next`), which another process's count of the jobs or a
+  # spent reservation makes due though no file of this run changed.
+  #
   # BETWEEN TWO POLLS THE RELAY SLEEPS ON THE OBSERVER'S WAKE FIFO when the
   # observer can wake this run (`gate_relay_pause`): a ledger row, a stage's or
   # supervisor's end, a `checks` file or a reading file that changes wakes the
-  # next poll at once, and the sleep lasts until the nearest deadline no file
-  # change announces (`gate_relay_wake_timeout`). Without the observer it polls
-  # every GATE_WAIT_POLL_SECONDS as before. The order of the checks and the
-  # refresh of `relay.live` on every round do not change, and every return
-  # closes the FIFO first.
-  local stages ci reset defer resume hold now mw cw rw mt pm ws clock0 clock0_s
+  # next poll at once, and the sleep lasts until the nearest time a turn has
+  # something to do (`gate_relay_wake_timeout`). Without the observer a turn
+  # comes every GATE_WAIT_POLL_SECONDS. Every return closes the FIFO first.
+  local stages ci reset defer resume now mw cw rw mt pm clock0 first=1 sig clocks
   # A detached clause execution whose runner is gone is settled before the
   # wait set is read, so its dead `cx:` key does not hold the relay, and again
-  # on every poll while the set holds one.
+  # on every checking turn while the set holds one.
   gate_clause_exec_reap
   stages=$(cc_relay_wait_stages "$RUN_DIR")
   ci=$(gate_relay_ci_segments)
@@ -86680,12 +87209,16 @@ gate_relay_wait() {
   mt=$(gate_relay_merge_segments)
   GATE_RELAY_W_MERGE=$mt GATE_RELAY_MERGE_WHY=''
   GATE_RELAY_W_STAGES=$stages GATE_RELAY_W_CI=$ci GATE_RELAY_W_RESET=$reset
-  # THE CLOCK IS READ ONCE, as in `gate_verb_wait`: each poll's time is this
-  # reading plus the seconds bash counted since, so a poll forks no `date`.
-  clock0=$(date -u +%s); clock0_s=$SECONDS
+  GATE_RELAY_W_ACCOUNT='' GATE_RELAY_SEEN='' GATE_RELAY_CHECKED=0 GATE_RELAY_DUE=''
+  GATE_RELAY_COUNT_SEEN='' GATE_RELAY_POLLED=0 GATE_RELAY_TURN_MEMO=''
+  GATE_RELAY_SAMPLE_GAP=$(gate_confirm_test_value "$GATE_LOAD_WAIT_SAMPLE_SECONDS" "${CC_GATE_LOAD_WAIT_SAMPLE_TEST_SECONDS:-}")
+  gate_relay_resolve "$stages" "$ci" "$reset" "$mw" "$cw" "$rw" "$mt"
+  # THE CLOCK IS READ ONCE, as in `gate_verb_wait`: each turn's time is this
+  # reading plus the seconds bash counted since, so a turn forks no `date`.
+  clock0=$(date -u +%s); GATE_RELAY_CLOCK=$((clock0 - SECONDS))
   [ -n "$GATE_RELAY_STARTED" ] || GATE_RELAY_STARTED=$clock0
   gate_relay_write "$stages" "$ci" "$reset"
-  hold=$(gate_relay_hold)
+  GATE_RELAY_HOLD=$(gate_relay_hold)
   pm=""
   if cc_ci_budget_run_queued "${RUN_DIR##*/}"; then
     pm=$(gate_push_hold_members "$clock0" | cut -f1 | paste -sd, -)
@@ -86693,15 +87226,15 @@ gate_relay_wait() {
   log "교대 대기 — 스테이지·감독자 ${stages:--} · CI ${ci:--} · 리셋 ${reset:--} · 이월 ${defer:--} · 계정 이전 ${resume:--} · master ${mw:--} · 확인 ${GATE_RELAY_CONFIRM_SET:--} · push 보류 ${pm:--} · 재검사 ${rw:--} · 머지 차례 ${mt:--}"
   gate_wake_open relay
   while :; do
-    ws=$SECONDS; now=$((clock0 + ws - clock0_s))
+    now=$((GATE_RELAY_CLOCK + SECONDS))
     if [ -e "$RUN_DIR/done" ]; then
       gate_wake_close
       gate_relay_hand_back "$stages" "$ci" "$reset" "런이 끝났다"
       return 1
     fi
-    if [ $((now - GATE_RELAY_SEAT_START)) -ge "$hold" ]; then
+    if [ $((now - GATE_RELAY_SEAT_START)) -ge "$GATE_RELAY_HOLD" ]; then
       gate_wake_close
-      gate_relay_hand_back "$stages" "$ci" "$reset" "좌석 호출의 대기 상한 ${hold}초가 지났다"
+      gate_relay_hand_back "$stages" "$ci" "$reset" "좌석 호출의 대기 상한 ${GATE_RELAY_HOLD}초가 지났다"
       return 1
     fi
     if [ -n "$ci" ] && ! gate_relay_poller_live; then
@@ -86709,6 +87242,33 @@ gate_relay_wait() {
       gate_relay_hand_back "$stages" "$ci" "$reset" "CI 를 기다리는데 checks 폴러가 살아 있지 않다"
       return 1
     fi
+    gate_relay_signature
+    if ! gate_relay_must_check "$now"; then
+      gate_relay_sample_next
+      if [ -n "$GATE_RELAY_SAMPLE_AT" ] && [ "$now" -ge "$GATE_RELAY_SAMPLE_AT" ] \
+         && gate_relay_recheck_wake "$rw" "$now"; then
+        gate_wake_close
+        log "교대 대기 끝 — $GATE_RELAY_RECHECK_WHY"
+        return 0
+      fi
+      gate_relay_push_next
+      if [ -n "$GATE_RELAY_COUNT_AT" ] && [ "$now" -ge "$GATE_RELAY_COUNT_AT" ]; then
+        pm=$GATE_RELAY_PUSH_TURNS
+        gate_relay_put "$now" "$stages" "$ci" "$reset"
+        gate_relay_push_poll "$now"
+        gate_relay_put "$((GATE_RELAY_CLOCK + SECONDS))" "$stages" "$ci" "$reset"
+        gate_relay_push_next
+        # A push of this run got its turn just now: the next turn judges it, and
+        # comes at once.
+        if [ "$GATE_RELAY_PUSH_TURNS" != "$pm" ]; then GATE_RELAY_SEEN=''; continue; fi
+      fi
+      gate_relay_pause "$((GATE_RELAY_CLOCK + SECONDS))"
+      gate_relay_put "$((GATE_RELAY_CLOCK + SECONDS))" "$stages" "$ci" "$reset"
+      continue
+    fi
+    sig=$GATE_RELAY_SIG
+    [ -n "$first" ] || gate_relay_resolve "$stages" "$ci" "$reset" "$mw" "$cw" "$rw" "$mt"
+    first=''
     [ -z "$cw" ] || gate_relay_confirm_set "$cw"
     pm=""
     if cc_ci_budget_run_queued "${RUN_DIR##*/}"; then pm=$(gate_push_hold_members "$now"); fi
@@ -86735,9 +87295,11 @@ gate_relay_wait() {
     # and come back on every poll until the resume time or the hold. The
     # return conditions above still apply; at the resume time the keys are read
     # as always, the `fr:` key among them.
+    GATE_RELAY_W_ACCOUNT=''
+    clocks="$GATE_RELAY_W_DEFER $GATE_RELAY_W_RESUME"
     if cc_failover_waiting_now "$LEDGER" "$now"; then
-      gate_relay_pause "$((now + SECONDS - ws))"
-      gate_relay_write "$stages" "$ci" "$reset"
+      GATE_RELAY_W_ACCOUNT=1
+      gate_relay_turn_end "$sig" "$clocks" "$now"
       continue
     fi
     case ",$stages," in *,cx:*) gate_clause_exec_reap ;; esac
@@ -86763,7 +87325,7 @@ gate_relay_wait() {
     fi
     if [ -n "$pm" ]; then
       gate_relay_write "$stages" "$ci" "$reset"
-      cc_ci_budget_poll "${RUN_DIR##*/}" "$now"
+      gate_relay_push_poll "$now"
       gate_relay_write "$stages" "$ci" "$reset"
       pm=$(gate_push_hold_members "$now")
       if gate_relay_push_ready "$pm" "$(cc_relay_wait_stages "$RUN_DIR")"; then
@@ -86772,9 +87334,24 @@ gate_relay_wait() {
         return 0
       fi
     fi
-    gate_relay_pause "$((now + SECONDS - ws))"
-    gate_relay_write "$stages" "$ci" "$reset"
+    gate_relay_turn_end "$sig" "$clocks" "$now"
   done
+}
+
+gate_relay_turn_end() {
+  # gate_relay_turn_end <signature> <clocks> <start> — the end of a turn that
+  # checked from <start> on and woke nothing: keep the signature those checks
+  # ran on and the deadlines they leave, sleep, and refresh `relay.live`.
+  #
+  # THE CHECKS READ THE `이월` AND THE `계정 이전` CLOCK FROM `relay.live`
+  # (`cc_relay_wake_keys`), as <clocks> says it stood then. When the ledger
+  # holds another one now, they have not judged it, so the next turn checks
+  # again, with the file written anew in between.
+  gate_relay_deadlines "$3"
+  GATE_RELAY_SEEN=$1
+  [ "$GATE_RELAY_W_DEFER $GATE_RELAY_W_RESUME" = "$2" ] || GATE_RELAY_SEEN=''
+  gate_relay_pause "$((GATE_RELAY_CLOCK + SECONDS))"
+  gate_relay_put "$((GATE_RELAY_CLOCK + SECONDS))" "$GATE_RELAY_W_STAGES" "$GATE_RELAY_W_CI" "$GATE_RELAY_W_RESET"
 }
 
 gate_relay_hand_back() {

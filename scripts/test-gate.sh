@@ -79245,12 +79245,14 @@ fr_t="$fr_t|$(fr_wake '줄 밖' 300)/$(fr_wake 쥠 300)/$(fr_wake '형식 모름
 check "88fr: 릴레이는 차례 상태와 마지막 판정으로 깨움을 가른다" \
   "$fr_t" "깸/깸/깸/잠/잠/깸|깸/잠/잠/잠|깸/깸/깸/잠/잠"
 fr_wt_in() {  # fr_wt_in <기다리는 세그먼트|""> <인계 뒤 초> — 그 시각의 시한
-  local n=$((1767225600 + $2))
+  local n=$((1767225600 + $2)) w
   GATE_RELAY_W_RESET="" GATE_RELAY_W_CI="" GATE_RELAY_CONFIRM_SET="" GATE_RELAY_SEAT_START=$n GATE_RELAY_W_MERGE=$1
-  gate_relay_wake_timeout "$n"
+  gate_relay_deadlines "$n"
+  gate_relay_wake_timeout w "$n"
+  printf '%s' "$w"
 }
 check "88fr: 머지 차례를 기다리는 동안 시한은 폴링 간격을 넘지 않는다" \
-  "$(fr_in fr_wt_in S 0)|$(fr_in fr_wt_in S 298)|$(fr_in fr_wt_in '' 0)" "5|2|30"
+  "$(fr_in fr_wt_in S 0)|$(fr_in fr_wt_in S 298)|$(fr_in fr_wt_in '' 0)" "5|3|30"
 
 # ---------------------------------------------------------------------------
 # 88c. 릴리스 메타만의 충돌 — 기대 트리, 고정 도우미, 머지 대조의 메타 해소
@@ -91970,8 +91972,8 @@ unset S118 s118_goal s118_pr s118_want s118_files s118_rc
 # 런을 셋 더해도 셈이 같다는 줄도 이름으로 센다. 더한 런을 읽는 양성 대조가 셋만큼 더
 # 센다는 줄도 센다. 단위에는 `plugins/cc-cmds/hooks/stage-cache-keepalive.sh` 의
 # 기다림도 든다. 세션과 런이 하나 더 있을 때 초당 느는 프로세스 수의 판정 줄은 상태마다
-# 이름으로 세는데, 정해 둔 수로 셈하므로 기준선과 다른 호스트에서도 Darwin 이면
-# 모두 있어야 한다. 통과하든 실패하든 단위마다의 셈 줄(`PASS: U<번호> `·`FAIL: U<번호> `
+# 이름으로 센다. 정해 둔 수로 셈한 줄과 이 트리의 단위를 재어 셈한 줄이 상태마다
+# 하나씩이고, 기준선과 다른 호스트에서도 Darwin 이면 모두 있어야 한다. 통과하든 실패하든 단위마다의 셈 줄(`PASS: U<번호> `·`FAIL: U<번호> `
 # 로 시작하는 줄)을 표준 출력, 표준 오류 차례로 `    118m 셈: ` 을 붙여 로그에 낸다.
 # ---------------------------------------------------------------------------
 S118M="$WORK/s118m"; rm -rf "$S118M"; mkdir -p "$S118M"
@@ -91994,8 +91996,9 @@ if grep -q -x -F '증가분 건너뜀 — Darwin 이 아니다' "$S118M/out"; th
   printf '    118m: Darwin 이 아니라 증가분을 단언하지 않는다\n'
 else
   for s118m_s in session.none session.live session.ended session.idle session.account \
-      run.{approval,stage,ci,reset,account,base,recheck,confirm,queue}.{no-fifo,fifo}.{seat,fleet}; do
+      run.{approval,stage,ci,reset,account,base,recheck,confirm,merge,hold,queue}.{no-fifo,fifo}.{seat,fleet}; do
     grep -q -x -F "PASS: 증가분 $s118m_s" "$S118M/out" || s118m_imiss="$s118m_imiss $s118m_s"
+    grep -q -F "PASS: 이 트리의 증가분 $s118m_s — " "$S118M/out" || s118m_imiss="$s118m_imiss 이-트리:$s118m_s"
   done
 fi
 check "118m: 증가분의 모든 상태가 판정 줄을 낸다" "${s118m_imiss:-없음}" "없음"
@@ -92005,7 +92008,7 @@ else
   # The positive control shows the twin can fail: without its line every
   # unit's twin could pass on runs nothing reads.
   grep -q -F "PASS: 런 수 쌍둥이의 양성 대조가 더한 런 셋만큼 더 센다 (" "$S118M/out" || s118m_ctl=없음
-  for s118m_u in U1 U2 U3 U4 U5 U6 U7 U8 U9 U10 U11 U12 U13 U14 U15 U16 U17 U18 U19 U20 U21 U22 U23 U24 U25 U26 U27 U28 U29 U30 U31 U32 U33 U34 U35 U36 U37 U38 U39 U40 U41 U42 U43 U44 U45 U46 U47 U48 U49 U50 U51 U52 U53 U54 U55 U56 U57 U58 U59 U60 U61 U62; do
+  for s118m_u in U1 U2 U3 U4 U5 U6 U7 U8 U9 U10 U11 U12 U13 U14 U15 U16 U17 U18 U19 U20 U21 U22 U23 U24 U25 U26 U27 U28 U29 U30 U31 U32 U33 U34 U35 U36 U37 U38 U39 U40 U41 U42 U43 U44 U45 U46 U47 U48 U49 U50 U51 U52 U53 U54 U55 U56 U57 U58 U59 U60 U61 U62 U63 U64 U65 U66 U67 U68 U69; do
     grep -q -F "PASS: $s118m_u 셈이 상한 이하다 (" "$S118M/out" || s118m_miss="$s118m_miss $s118m_u"
     # A unit whose bound carries no `no-runs-twin` is measured beside three
     # further live runs too, and its count must not change.
@@ -92086,14 +92089,17 @@ unset u119_id u119_rd u119_rk u119_warn r119_world r119_ls g119 c119 n119
 
 # ---------------------------------------------------------------------------
 # 120. 두 대기 루프와 진행 채널이 관측 데몬의 깨움 FIFO 에서 잔다
-# --- section: 120 | group: ledger_series | covers: gate_wake_usable, gate_wake_open, gate_wake_wait, gate_wake_close, gate_verb_wake_timeout, gate_verb_wait, gate_relay_wake_timeout, gate_relay_ci_time_arms, gate_relay_pause, gate_relay_wait, feed | anchors: 120: 데몬 pid·작업·깨움 디렉터리 중 하나라도 없으면 FIFO 를 열지 않고 잠으로 돌아간다, 120: 대조 — 셋이 다 있으면 FIFO 를 열고 시한에 1 을 돌려준다, 120: 한 바이트를 쓰면 1초 안에 0 으로 깬다, 120: 쓰지 않으면 시한에 1 이고 닫은 뒤 FIFO 가 남지 않는다, 120: 0 아닌 read 값은 시한으로 읽는다, 120: 지워진 FIFO 는 시한에 닫고 이름을 남긴다, 120: wait 의 시한은 마감·다음 박동·30초 중 가까운 것이고 지난 기한은 빼며 최소 1이다, 120: 교대 대기의 시한은 기한마다 그 기한까지의 초이고 없으면 30이다, 120: 깨움 바퀴는 feed_cycle 을 늘리지 않는다, 120: 깨움 바퀴가 새 행을 곧장 낸다, 120: 깨움 바퀴의 줄은 --once 의 줄과 같다, 120: 끝난 진행 채널은 FIFO 를 남기지 않는다, 120: feed.sh 와 gate.sh 의 깨움 헬퍼는 함수 머리말만 다르다, 120: 헬퍼 밖에서 fd 7 을 쓰는 줄이 없다, 120: 대조 — 같은 패턴이 헬퍼 안의 fd 7 줄을 찾는다, 120: 실제 관측기가 런을 입양하고 교대 대기가 FIFO 를 연다, 120: R2 깨움 행 덧붙임에서 교대 대기가 3초 안에 돌아온다, 120: R2 스테이지 pid 종료에서 교대 대기가 3초 안에 돌아온다, 120: R2 짧은 보유 상한의 반환은 기존 경로와 1초 안에서 같다, 120: R4 checks.observed 의 CI 판정 줄에서 교대 대기가 32초 안에 돌아온다, 120: R4 감독자 pid 의 파일 변화 없는 종료에서 교대 대기가 32초 안에 돌아온다, 120: R4 그 사이 중계 실효 판정은 실효 없음을 내지 않는다, 120: 위임 중 게이트의 heartbeat 나이 판독이 관측기가 갱신한 mtime 으로 양성이다 ---
+# --- section: 120 | group: ledger_series | covers: gate_wake_usable, gate_wake_open, gate_wake_wait, gate_wake_close, gate_verb_wake_timeout, gate_verb_wait, gate_relay_wake_timeout, gate_relay_ci_time_arms, gate_relay_pause, gate_relay_wait, gate_relay_resolve, gate_relay_signature, gate_relay_deadlines, gate_relay_must_check, gate_relay_sample_next, gate_relay_push_next, gate_relay_push_poll, gate_relay_put, gate_relay_turn_end, feed | anchors: 120: 데몬 pid·작업·깨움 디렉터리 중 하나라도 없으면 FIFO 를 열지 않고 잠으로 돌아간다, 120: 대조 — 셋이 다 있으면 FIFO 를 열고 시한에 1 을 돌려준다, 120: 한 바이트를 쓰면 1초 안에 0 으로 깬다, 120: 쓰지 않으면 시한에 1 이고 닫은 뒤 FIFO 가 남지 않는다, 120: 0 아닌 read 값은 시한으로 읽는다, 120: 지워진 FIFO 는 시한에 닫고 이름을 남긴다, 120: wait 의 시한은 마감·다음 박동·30초 중 가까운 것이고 지난 기한은 빼며 최소 1이다, 120: 교대 대기의 시한은 기한마다 그 기한까지의 초이고 없으면 30이다, 120: 깨움 바퀴는 feed_cycle 을 늘리지 않는다, 120: 깨움 바퀴가 새 행을 곧장 낸다, 120: 깨움 바퀴의 줄은 --once 의 줄과 같다, 120: 끝난 진행 채널은 FIFO 를 남기지 않는다, 120: feed.sh 와 gate.sh 의 깨움 헬퍼는 함수 머리말만 다르다, 120: 헬퍼 밖에서 fd 7 을 쓰는 줄이 없다, 120: 대조 — 같은 패턴이 헬퍼 안의 fd 7 줄을 찾는다, 120: 깨움 — 스테이지가 끝나면 다음 바퀴에 돌아온다, 120: 깨움 — 감독자가 죽으면 다음 바퀴에 돌아온다, 120: 깨움 — 대기 표지의 보유자가 죽으면 다음 바퀴에 돌아온다, 120: 깨움 — 파견 기록이 정산 중 이름으로 바뀌면 다음 바퀴에 돌아온다, 120: 깨움 — stage-result 행이 붙으면 다음 바퀴에 돌아온다, 120: 깨움 — CI 판정 줄이 붙으면 다음 바퀴에 돌아온다, 120: 깨움 — CI 대기 세그먼트의 낱개 ref 커밋에 다음 바퀴가 돌아온다, 120: 깨움 — CI 대기 세그먼트의 packed-refs 커밋에 다음 바퀴가 돌아온다, 120: 깨움 — 재검사 세그먼트의 낱개 ref 커밋에 다음 바퀴가 돌아온다, 120: 깨움 — 재검사 세그먼트의 packed-refs 커밋에 다음 바퀴가 돌아온다, 120: 깨움 — 리뷰 중 세그먼트의 낱개 ref 커밋에 다음 바퀴가 돌아온다, 120: 깨움 — 리뷰 중 세그먼트의 packed-refs 커밋에 다음 바퀴가 돌아온다, 120: 깨움 — routing-guard 가 생기면 다음 바퀴에 돌아온다, 120: 깨움 — ci-layer 가 생기면 다음 바퀴에 돌아온다, 120: 깨움 — fixed-graph 가 생기면 다음 바퀴에 돌아온다, 120: 깨움 — CI 폴러가 죽으면 다음 바퀴에 거둔다, 120: 깨움 — 한도 해제 행이 붙으면 다음 바퀴에 돌아온다, 120: 깨움 — 베이스 판독이 바뀌면 다음 바퀴에 돌아온다, 120: 깨움 — 낡은 채 인계한 베이스 판독이 같은 내용으로 신선해지면 다음 바퀴에 돌아온다, 120: 깨움 — 낡은 베이스 판독의 해소 커밋이 세그먼트 HEAD 에 들어오면 다음 바퀴에 돌아온다, 120: 확인 세그먼트의 워크트리가 지워지면 다음 바퀴가 검사하고 계속 기다린다, 120: 깨움 — 확인 세그먼트의 워크트리가 지워진 뒤에는 제 주기에 메인 워크트리에서 확인하고 일치에 거둔다, 120: 깨움 — done 이 생기면 다음 바퀴에 거둔다, 120: 깨움 — 다른 런이 머지 차례를 놓으면 다음 바퀴에 돌아온다, 120: 깨움 — 머지 차례 보유자의 런이 끝나면 다음 바퀴에 돌아온다, 120: 깨움 — 다른 런이 push 차례를 주면 다음 바퀴에 돌아온다, 120: 깨움 — 다른 런이 작업 수만 새로 적어도 다음 바퀴에 차례를 주고 돌아온다, 120: 깨움 — CI 미등록 유예가 지나면 한 바퀴 안에 돌아온다, 120: 깨움 — 한도 리셋 시각이 지나면 한 바퀴 안에 돌아온다, 120: 깨움 — 이월 마감이 지나면 한 바퀴 안에 돌아온다, 120: 깨움 — 계정 이전의 재개 시각이 지나면 한 바퀴 안에 돌아온다, 120: 깨움 — 베이스 판독이 낡으면 한 바퀴 안에 돌아온다, 120: 깨움 — 해소 확인 주기가 되면 명령을 돌리고 일치에 거둔다, 120: 깨움 — 낮은 부하가 이어지면 셋째 샘플에 돌아온다, 120: 깨움 — 쓰이지 않은 기동 토큰이 묵으면 한 바퀴 안에 돌아온다, 120: 깨움 — 좌석 호출의 대기 상한이 지나면 한 바퀴 안에 거둔다, 120: 깨움 — 죽은 보유자의 유예가 지나면 한 바퀴 안에 돌아온다, 120: 깨움 — 작업 수의 수명이 지나면 다시 세어 차례를 주고 돌아온다, 120: 깨움 — 작업 수를 읽지 못해도 차례를 주고 돌아온다, 120: 깨움 — push 보류 상한이 지나면 한 바퀴 안에 돌아온다, 120: 조용한 바퀴는 relay.live 의 refreshed 만 바꾼다, 120: 관측 시각만 새로 적힌 베이스 판독은 재검사를 부르지 않는다, 120: 다른 런의 relay.live 새로 고침은 재검사를 부르지 않는다, 120: 해소 확인은 조용한 바퀴를 지나도 제 주기를 지킨다, 120: 부하 샘플은 조용한 바퀴를 지나도 제 간격을 지킨다, 120: 기한마다 1초 전 바퀴는 검사하지 않고 그때와 1초 뒤의 바퀴는 검사하며 읽은 기한은 남지 않는다, 120: 없는 파일은 서명을 비우지 않고 생김과 사라짐과 원장 행은 서명을 바꾼다, 120: push 차례는 새 작업 수에 곧장 주고 그 밖에는 그 수명 끝이나 예약 끝에 주며 계정을 기다리는 동안은 주지 않는다, 120: 머지 차례를 기다리는 동안의 잠은 많아야 한 폴링 주기다, 120: 작업 수를 세는 앞뒤로 relay.live 를 새로 쓴다, 120: 실제 관측기가 런을 입양하고 교대 대기가 FIFO 를 연다, 120: R2 깨움 행 덧붙임에서 교대 대기가 3초 안에 돌아온다, 120: R2 스테이지 pid 종료에서 교대 대기가 3초 안에 돌아온다, 120: R2 짧은 보유 상한의 반환은 기존 경로와 1초 안에서 같다, 120: R4 checks.observed 의 CI 판정 줄에서 교대 대기가 32초 안에 돌아온다, 120: R4 감독자 pid 의 파일 변화 없는 종료에서 교대 대기가 32초 안에 돌아온다, 120: R4 그 사이 중계 실효 판정은 실효 없음을 내지 않는다, 120: 위임 중 게이트의 heartbeat 나이 판독이 관측기가 갱신한 mtime 으로 양성이다 ---
 #
 # 관측 데몬이 런을 입양하면 런 디렉터리의 `observer.wake.d/` 에 대기자마다 FIFO 하나를
 # 두고, 데몬이 지켜보는 입력이 바뀌면 그 FIFO 에 줄 하나를 써 대기자를 곧장 깨운다.
 # `gate.sh wait`·교대 대기·`feed.sh` 의 바퀴 사이 잠이 그 FIFO 위의 `read -t` 다. 데몬
 # pid·입양된 작업·깨움 디렉터리 셋 중 하나라도 없으면 지금처럼 정해진 초를 잔다.
 #
-# 앞 일곱 부분은 데몬 없이 돈다. 데몬의 자리는 이 스위트의 잠자는 프로세스 하나가
+# 교대 대기의 바퀴는 아무것도 움직이지 않았으면 검사를 건너뛴다. 기다리는 것마다 그
+# 원인이 생기면 다음 바퀴가 검사를 돌리는지와 기한의 경계를 본다.
+#
+# 마지막 부분을 뺀 모든 부분은 데몬 없이 돈다. 데몬의 자리는 이 스위트의 잠자는 프로세스 하나가
 # pid 파일로 대신한다 — 헬퍼는 그 pid 가 살아 있는지만 읽는다. 마지막 부분(R2·R4)은
 # 임시 `XDG_STATE_HOME` 아래에 이 레포의 orchestrator 사본을 고정해 실제
 # `observer.py` 를 띄우고, 교대 대기가 돌아오는 시각을 잰다. CI 호스트에서는 데몬이
@@ -92201,36 +92207,42 @@ check "120: wait 의 시한은 마감·다음 박동·30초 중 가까운 것이
   "$(lsr_in - "$t120_l" - t120_vt 2>/dev/null)" "30,10,5,30,1"
 # 시한 계산은 넘겨받은 현재 시각만 쓰므로, 시험은 벽시계 대신 고정 시각을 주입한다.
 t120_at=1900000000
+t120_to() {  # 고정 시각에 기한을 다시 모은 뒤의 시한
+  local w
+  gate_relay_deadlines "$t120_at"
+  gate_relay_wake_timeout w "$t120_at"
+  printf '%s' "$w"
+}
 t120_rt() {  # t120_rt <미등록 관측 ISO> <재개 시각 ISO> — 기한을 하나씩만 둔 상태의 시한들
   local o
   GATE_RELAY_W_RESET="" GATE_RELAY_W_CI="" GATE_RELAY_CONFIRM_SET="" GATE_RELAY_SEAT_START=$t120_at
-  o=$(gate_relay_wake_timeout "$t120_at")
+  o=$(t120_to)
   GATE_RELAY_SEAT_START=$((t120_at - 93))
-  o="$o,$(CC_GATE_RELAY_HOLD_TEST_SECONDS=100 gate_relay_wake_timeout "$t120_at")"
+  o="$o,$(CC_GATE_RELAY_HOLD_TEST_SECONDS=100 t120_to)"
   GATE_RELAY_SEAT_START=$t120_at
   GATE_RELAY_W_RESET="S1#1:$((t120_at + 5))"
-  o="$o,$(CC_GATE_RESET_GRACE_TEST_SECONDS=3 gate_relay_wake_timeout "$t120_at")"
+  o="$o,$(CC_GATE_RESET_GRACE_TEST_SECONDS=3 t120_to)"
   GATE_RELAY_W_RESET="S1#1:$((t120_at - 500))"
-  o="$o,$(CC_GATE_RESET_GRACE_TEST_SECONDS=3 gate_relay_wake_timeout "$t120_at")"
+  o="$o,$(CC_GATE_RESET_GRACE_TEST_SECONDS=3 t120_to)"
   GATE_RELAY_W_RESET="S1#1:$t120_at"
-  o="$o,$(CC_GATE_RESET_GRACE_TEST_SECONDS=0 gate_relay_wake_timeout "$t120_at")"
+  o="$o,$(CC_GATE_RESET_GRACE_TEST_SECONDS=0 t120_to)"
   GATE_RELAY_W_RESET=""
   mkdir -p "$RUN_DIR/confirm"; printf '1 %s\n' "$((t120_at - 6))" > "$RUN_DIR/confirm/r1.n"
   GATE_RELAY_CONFIRM_SET=r1
-  o="$o,$(CC_GATE_CONFIRM_POLL_TEST_SECONDS=10 gate_relay_wake_timeout "$t120_at")"
+  o="$o,$(CC_GATE_CONFIRM_POLL_TEST_SECONDS=10 t120_to)"
   GATE_RELAY_CONFIRM_SET=""
   printf '%s\tS2\t1\t%s\t미등록\t-\t-\n' "$1" "0123456789abcdef0123456789abcdef01234567" > "$RUN_DIR/checks.observed"
   GATE_RELAY_W_CI=S2
-  o="$o,$(gate_relay_wake_timeout "$t120_at")"
+  o="$o,$(t120_to)"
   GATE_RELAY_W_CI=""
   printf -- '- `계정 이전` | 결과=대기 | 재개 시각=%s | prev=x\n' "$2" >> "$LEDGER"
-  o="$o,$(gate_relay_wake_timeout "$t120_at")"
+  o="$o,$(t120_to)"
   printf '%s' "$o"
 }
 t120_iso() { python3 -c 'import sys, time; print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(sys.argv[1]))))' "$1"; }
 t120_l=$(lsr_ledger s120-rt)
 t120_r=$(lsr_in - "$t120_l" - t120_rt "$(t120_iso $((t120_at - 290)))" "$(t120_iso $((t120_at + 12)))" 2>/dev/null)
-check "120: 교대 대기의 시한은 기한마다 그 기한까지의 초이고 없으면 30이다" "$t120_r" "30,7,8,30,1,4,10,12"
+check "120: 교대 대기의 시한은 기한마다 그 기한까지의 초이고 없으면 30이다" "$t120_r" "30,7,9,30,1,5,11,13"
 
 # 4. feed — 깨움 바퀴. 강제 읽기는 CC_QUIET_PASS_EVERY 바퀴마다이고, 둘로 줄이면 센
 # 바퀴 둘째마다 원장을 다시 읽어 읽기 표지를 건드린다. 깨움 셋 뒤에도 표지가 그대로면
@@ -92295,6 +92307,491 @@ check "120: 헬퍼 밖에서 fd 7 을 쓰는 줄이 없다" \
   "$(t120_fd7 밖 "$t120_o/gate.sh" "$t120_o/feed.sh" "$t120_o/liveness.sh" | tr '\n' ' ')" ""
 check "120: 대조 — 같은 패턴이 헬퍼 안의 fd 7 줄을 찾는다" \
   "$(t120_fd7 안 "$t120_o/gate.sh" "$t120_o/feed.sh" | wc -l | tr -d ' ')" "6"
+
+# 7·1. 릴레이의 깨움 — 기다리는 것마다, 조용한 바퀴 뒤에 그 원인이 생기면 다음 바퀴가
+# 검사를 돌려 돌아오는지 본다. 사례마다 상태 루트·런 디렉터리·git 레포를 따로 갖고
+# 진짜 `gate_relay_wait` 를 부른다. 바퀴는 잠의 횟수로 센다: 첫 바퀴는 검사하고 잠들고,
+# 둘째 바퀴는 조용해야 하며(검사 수가 그대로 1), 그 바퀴의 잠이 시작할 때 사건을 낸다.
+# 셋째 바퀴가 돌아오지 않고 다시 잠들려 하면 놓친 것이다. 시각 원인은 사건을 내지 않고
+# 기한을 몇 초 앞에 둔다 — 기한 뒤에 시작하는 잠이 많아야 하나여야 한다.
+#
+# 깨움 FIFO 가 있는 형태와 없는 형태를 모두 돈다. FIFO 쪽은 관측기 대신 사례가 FIFO 에
+# 줄 하나를 쓴다. 없는 쪽은 한 폴링 주기의 잠을 1초로 줄인다 — 재는 것은 바퀴 수다.
+#
+# 시각 원인의 기한까지 초(t120_wl)는 8 이다. 부하로 준비가 기한을 넘기면 조용한 바퀴를
+# 볼 수 없어 「준비 늦음」 이고, 그때만 더 먼 기한으로 처음부터 다시 잰다.
+t120_wg="$WORK/s120-wake-repo"  # 커밋 A 에 선 브랜치 work, 그 위의 커밋 B 는 객체로만 있다
+git init -q "$t120_wg" >/dev/null 2>&1
+( cd "$t120_wg" && git symbolic-ref HEAD refs/heads/work && git config core.logAllRefUpdates false \
+    && git config user.name t && git config user.email t@example.invalid \
+    && git commit -q --allow-empty -m a && git branch main \
+    && git rev-parse HEAD > "$WORK/s120-wake.a" \
+    && git commit-tree -p HEAD -m b "HEAD^{tree}" > "$WORK/s120-wake.b" ) >/dev/null 2>&1
+
+t120_wk_live() {  # t120_wk_live <접두사> — 살아 있는 프로세스 하나와 그 pid·시작 시각 기록
+  mkdir -p "${1%/*}"
+  wait_holder >/dev/null 2>&1 &
+  tk_last=$!; tk_pids="$tk_pids $tk_last"
+  printf '%s\n' "$tk_last" > "$1.pid"
+  cc_proc_fingerprint "$tk_last" > "$1.start"
+}
+t120_wk_kill() { kill "$1" 2>/dev/null || true; wait "$1" 2>/dev/null || true; }
+t120_wk_iso() { jq -rn --argjson t "$1" '$t | todate'; }
+t120_wk_row() { printf -- '- %s | prev=x\n' "$1" >> "$LEDGER"; }
+t120_wk_handoff() {  # t120_wk_handoff <CI> <리셋> <master> <확인> <재검사> <머지 차례> [사유]
+  t120_wk_row "\`handoff\` | 교대=1 | 사유=${7:-대기} | CI 대기=$1 | 리셋 대기=$2 | master 대기=$3 | 확인 대기=$4 | 재검사 대기=$5 | 머지 차례 대기=$6 | 기록 시각=$(t120_wk_iso "$tk_now")"
+}
+t120_wk_mtime() { perl -e 'utime $ARGV[1], $ARGV[1], $ARGV[0] or die' "$1" "$2"; }
+t120_wk_verdict() {  # t120_wk_verdict <sha> <상태> <관측 epoch>
+  printf '%s\tS1\t1\t%s\t%s\t-\t-\n' "$(t120_wk_iso "$3")" "$1" "$2" >> "$RUN_DIR/checks.observed"
+}
+t120_wk_base() {  # t120_wk_base <상태> <관측 epoch> [해소 커밋|-] — 베이스 브랜치의 판독 파일, 셋째 인자가 있으면 사건 하나
+  mkdir -p "$GATE_PACE_ROOT/master"
+  jq -n --arg st "$1" --argjson ep "$2" --arg tip "$tk_a" --arg res "${3:-}" \
+    '{schema: "cc-master-state v1", observed_at: ($ep | todate), observed_at_epoch: $ep, tip: $tip, state: $st,
+      precision: "단언", signatures: [], failed_runs: [],
+      events: (if $res == "" then [] else
+        [{id: "aaaaaaaaaaaa", first_commit: $tip, signatures: ["gate|test-gate.sh|1 가"],
+          repair: {state: (if $res == "-" then "대기" else "해소" end)}}
+         + (if $res == "-" then {} else {resolved_commit: $res} end)] end)}' > "$GATE_PACE_ROOT/master/.new"
+  mv -f "$GATE_PACE_ROOT/master/.new" "$GATE_PACE_ROOT/master/t__front__main.json"
+}
+t120_wk_halt() {  # t120_wk_halt <스텝> <나머지 줄> — S1 의 첫 시도가 남긴 중단 기록과 그 정산 행
+  mkdir -p "$RUN_DIR/halt" "$RUN_DIR/log"
+  printf '%s\n' '<!-- cc-pipeline-halt v1; 픽스처 -->' '**스킬**: implement-unattended' '**스테이지**: S1#1' \
+    "**스텝**: $1" '**분류**: precondition-failed' "$2" '<!-- /cc-pipeline-halt v1 -->' > "$RUN_DIR/halt/S1#1.md"
+  printf '{"type":"system","subtype":"init"}\n' > "$RUN_DIR/log/S1#1.json"
+  t120_wk_row '`stage-result` | 교대=1 | 스테이지=S1 | 세그먼트=S1 | 종류=implement | 파견 id=S1 | 실행 버전=1 | 세션 id=00000000-0000-4000-8000-000000000001 | 종단 부류=의도된 park | 근거=측정'
+}
+t120_wk_entry() {  # t120_wk_entry <런> <순번> <ready> <dead> — 머지 차례의 항목 하나
+  printf '%s\n' 'cc-merge-turn v1' "run_id=$1" seg=S1 "run_dir=${RUN_DIR%/*}/$1" "seq=$2" "joined=$tk_now" \
+    "ready=$3" "dead=$4" expired= driver_pid= driver_fp= > "$tk_turn/q/$1.S1"
+}
+t120_wk_push() {  # t120_wk_push <상태> <시작 epoch> <차례 epoch|->
+  printf '%s\t%s\t%s\t%s\t-\t0\t0\t%s\tLS\tS1\tt/front\n' "$1" "$2" "$tk_a" "$3" "$RUN_DIR" > "$tk_queue/queue/LS__S1"
+}
+t120_wk_poke() { [ -z "$WAKE_FD7_FIFO" ] || printf '\n' > "$WAKE_FD7_FIFO"; }
+
+t120_wk_event() {  # 사건 원인마다 그 사건 하나
+  case "$tk" in
+    stage|sup|waiting|poller) t120_wk_kill "$tk_last" ;;
+    result) t120_wk_row '`stage-result` | 교대=1 | 스테이지=S1 | 세그먼트=S1 | 종류=implement | 실행 버전=1 | 종료 코드=0 | 종단 부류=정상 완료 | 기록자=게이트' ;;
+    settling) mv "$RUN_DIR/S1.pid" "$RUN_DIR/S1.pid.settling.1" ;;
+    verdict) t120_wk_verdict "$tk_a" 통과 "$tk_now" ;;
+    ci-loose|recheck-loose|review-loose|base-head) ( cd "$tk_wt" && git update-ref refs/heads/work "$tk_b" ) ;;
+    ci-packed|recheck-packed|review-packed)
+      awk -v b="$tk_b" '$2 == "refs/heads/work" { $1 = b } { print }' "$tk_wt/.git/packed-refs" > "$tk_wt/.git/packed-refs.new"
+      mv -f "$tk_wt/.git/packed-refs.new" "$tk_wt/.git/packed-refs" ;;
+    guard) printf '1\n' > "$RUN_DIR/routing-guard" ;;
+    layer) printf '1\n' > "$RUN_DIR/ci-layer" ;;
+    graph) : > "$RUN_DIR/fixed-graph" ;;
+    cleared) t120_wk_row "\`한도 해제\` | 교대=1 | 기록 시각=$(t120_wk_iso "$tk_now")" ;;
+    base) t120_wk_base 빨강 "$tk_now" ;;
+    base-time) t120_wk_base 초록 "$((tk_now + 60))" ;;
+    base-fresh) t120_wk_base 초록 "$(date -u +%s)" - ;;
+    tree|tree-hit) mv "$tk_wt" "$tk_wt.gone" ;;
+    done) : > "$RUN_DIR/done" ;;
+    turn-free) rm -f "$tk_turn/holder" "$tk_turn/q/R2.S1" ;;
+    turn-done) t120_wk_kill "$tk_last"; printf '끝\n' > "${RUN_DIR%/*}/R2/done" ;;
+    other-relay) printf '%s\nfp\nrefreshed=%s\n' "$tk_last" "$((tk_now + 60))" > "${RUN_DIR%/*}/R2/relay.live" ;;
+    push-given) t120_wk_push 차례 "$tk_now" "$tk_now" ;;
+    push-count) printf '%s\t0\t0\n' "$(date -u +%s)" > "$tk_queue/count" ;;
+    quiet) ;;
+  esac
+}
+
+t120_wk_setup() {  # 원인마다 기다리는 집합과 기한
+  local tk_s
+  case "$tk" in
+    stage|result|settling|hold|done|quiet|launch) ;;
+    *) t120_wk_row "\`segment\` | 교대=1 | id=S1 | 상태=실행중 | 워크트리=$tk_wt | 브랜치=work | 선행=없음" ;;
+  esac
+  case "$tk" in
+    stage|result|settling|hold|done|quiet)
+      t120_wk_live "$RUN_DIR/S1"; t120_wk_handoff - - - - - - ;;
+    sup|waiting)
+      t120_wk_live "$RUN_DIR/S1"; mv "$RUN_DIR/S1.pid" "$RUN_DIR/S1.sup"; mv "$RUN_DIR/S1.start" "$RUN_DIR/S1.sup.start"
+      [ "$tk" = sup ] || printf '보유자=%s\n지문=%s\n' "$tk_last" "$(cat "$RUN_DIR/S1.sup.start")" > "$RUN_DIR/S1.waiting"
+      t120_wk_handoff - - - - - - ;;
+    launch)
+      mkdir -p "$RUN_DIR/apply"; printf 'x\n' > "$RUN_DIR/apply/S1.launch"
+      t120_wk_mtime "$RUN_DIR/apply/S1.launch" "$((tk_now + t120_wl - 61))"
+      t120_wk_handoff - - - - - - ;;
+    verdict|ci-loose|ci-packed|ci-clock|poller)
+      case "$tk" in
+        ci-clock) t120_wk_verdict "$tk_a" 미등록 "$((tk_now + t120_wl - 301))" ;;
+        ci-*) t120_wk_verdict "$tk_b" 통과 "$tk_now" ;;
+      esac
+      t120_wk_live "$RUN_DIR/checks"; t120_wk_handoff S1 - - - - - ;;
+    review-loose|review-packed|guard|layer)
+      case "$tk" in
+        review-*) printf '1\n' > "$RUN_DIR/ci-layer"; tk_s=$tk_b ;;
+        *) tk_s=$tk_a ;;
+      esac
+      printf 'review\n' > "$RUN_DIR/S1.kind"
+      t120_wk_verdict "$tk_s" 실패 "$tk_now"
+      t120_wk_live "$RUN_DIR/S1"; t120_wk_handoff - - - - - - ;;
+    reset|cleared)
+      tk_s=$((tk_now + 86400)); [ "$tk" = cleared ] || tk_s=$((tk_now + t120_wl - 61))
+      mkdir -p "$RUN_DIR/log"
+      printf '%s\n' '{"type":"system","subtype":"init"}' \
+        "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\",\"resetsAt\":$tk_s,\"rateLimitType\":\"five_hour\"}}" \
+        '{"type":"result","subtype":"success","is_error":true,"api_error_status":429}' > "$RUN_DIR/log/S1#1.json"
+      t120_wk_row '`stage-result` | 교대=1 | 스테이지=S1 | 세그먼트=S1 | 종류=implement | 파견 id=S1 | 실행 버전=1 | 종단 부류=한도 종료 | 근거=측정'
+      t120_wk_handoff - S1 - - - - ;;
+    defer)
+      printf '**벽시계 마감**: %s\n' "$(t120_wk_iso "$((tk_due - 1))")" >> "$MANIFEST"
+      t120_wk_handoff - - - - - - 이월 ;;
+    account)
+      t120_wk_handoff - - - - - -
+      t120_wk_row "\`계정 이전\` | 교대=1 | 결과=대기 | 재개 시각=$(t120_wk_iso "$((tk_due - 1))") | 근거=측정" ;;
+    base|base-time|base-stale|base-fresh|base-head)
+      # 뒤의 둘은 낡은 판독에서 시작한다 — 열린 사건이나 HEAD 에 아직 없는 해소 커밋이 잠을 지킨다.
+      case "$tk" in
+        base-stale) t120_wk_base 초록 "$((tk_now + t120_wl - 601))" ;;
+        base-fresh) t120_wk_base 초록 "$((tk_now - 700))" - ;;
+        base-head) t120_wk_base 초록 "$((tk_now - 700))" "$tk_b" ;;
+        *) t120_wk_base 초록 "$tk_now" ;;
+      esac
+      t120_wk_row "\`master 판독\` | 교대=1 | 대상=t$(gate_master_reading "$(gate_master_state t/front main)" | awk -F'\t' '{ printf " | %s=%s", $1, $2 }')"
+      t120_wk_handoff - - S1 - - - ;;
+    recheck-loose|recheck-packed|graph|load|load-gap)
+      t120_wk_halt 'push 전 검사 부하 대기' "**관측 상세**: 이어 갈 일=첫 구현 · 부하=20/8 · 커밋=$tk_a · 절=없음 · 목표=없음"
+      case "$tk" in
+        load) t120_wk_mtime "$RUN_DIR/log/S1#1.json" "$((tk_now + t120_wl - 600))" ;;
+        load-gap) t120_wk_mtime "$RUN_DIR/log/S1#1.json" "$((tk_now - 700))" ;;
+      esac
+      t120_wk_handoff - - - - S1 - ;;
+    confirm|confirm-gap|tree|tree-hit)
+      case "$tk" in confirm) tk_s=work ;; tree-hit) tk_s=main ;; *) tk_s=landed ;; esac
+      t120_wk_halt 'Step 1 외부 선행 미충족' "**질문 문면**: 앞선 일이 아직 없다
+**해소 확인 명령**: \`git rev-parse --abbrev-ref HEAD\`
+**해소 기대 출력**: \`$tk_s\`
+**선택지**: (없음) — 앞선 일이 먼저 착지해야 한다"
+      mkdir -p "$RUN_DIR/confirm"; printf '1 %s\n' "$tk_now" > "$RUN_DIR/confirm/S1#1.n"
+      t120_wk_handoff - - - 'S1#1' - - ;;
+    turn-free|turn-done|turn-dead|other-relay)
+      mkdir -p "$tk_turn/q" "${RUN_DIR%/*}/R2"
+      printf '%s\n' "$LEDGER" > "${RUN_DIR%/*}/R2/ledger-path"
+      printf '2\n' > "$tk_turn/seq"; printf 't/front\n' > "$tk_turn/name"
+      if [ "$tk" = turn-dead ]; then
+        t120_wk_entry R2 1 '' "$((tk_now + t120_wl - 601))"
+      else
+        t120_wk_live "${RUN_DIR%/*}/R2/S1"; t120_wk_entry R2 1 '' ''
+        printf '%s\nfp\nrefreshed=%s\n' "$tk_last" "$tk_now" > "${RUN_DIR%/*}/R2/relay.live"
+      fi
+      t120_wk_entry LS 2 '' ''
+      printf 'cc-merge-turn v1\nR2.S1\t%s\n' "$tk_now" > "$tk_turn/holder"
+      t120_wk_handoff - - - - - S1 ;;
+    push-*)
+      mkdir -p "$tk_queue/queue" "$XDG_CONFIG_HOME/cc-cmds"
+      printf 'standard\t1\nrepos\tt/front\n' > "$XDG_CONFIG_HOME/cc-cmds/ci-budget"
+      tk_s=$tk_now
+      # 작업 수는 초 단위 시각으로 견주므로, 사건이 같은 초에 적혀도 처음 것과 다르게 한다.
+      case "$tk" in
+        push-read|push-blind) tk_s=$((tk_now + t120_wl - 120)) ;;
+        push-count) tk_s=$((tk_now - 60)) ;;
+      esac
+      printf '%s\t1\t0\n' "$tk_s" > "$tk_queue/count"
+      tk_s=$tk_now; [ "$tk" != push-cap ] || tk_s=$((tk_now + t120_wl - 3601))
+      t120_wk_push 기다림 "$tk_s" -
+      t120_wk_handoff - - - - - - ;;
+  esac
+}
+
+t120_wk() {  # t120_wk <원인> <종류> <fifo|sleep> — 「rc|검사 수|바퀴|사유」 한 줄
+  local tk=$1 tk_kind=$2 tk_mode=$3 tk_pids='' tk_last='' tk_wt tk_main tk_a tk_b tk_now tk_due='' tk_turn tk_queue
+  local tk_rc=0 tk_pauses=0 tk_checks=0 tk_late=0 tk_at=0 tk_max=1 tk_out tk_word tk_why tk_times='' tk_ref=''
+  XDG_STATE_HOME=${RUN_DIR%/cc-cmds/run/LS}; XDG_CONFIG_HOME="$XDG_STATE_HOME/config"
+  GATE_PACE_ROOT="$XDG_STATE_HOME/pace"; CC_CMDS_AUTOPILOT_AUTO_RESOLVE=1
+  CC_GATE_LOADAVG="$WORK/s120-wake-load"; CC_GATE_LOAD_WAIT_SAMPLE_TEST_SECONDS=1
+  export XDG_STATE_HOME XDG_CONFIG_HOME GATE_PACE_ROOT CC_CMDS_AUTOPILOT_AUTO_RESOLVE CC_GATE_LOADAVG CC_GATE_LOAD_WAIT_SAMPLE_TEST_SECONDS
+  unset CC_CI_BUDGET_STATE_DIR CC_CI_BUDGET_CONFIG CC_GATE_RELAY_HOLD_TEST_SECONDS
+  tk_wt="$XDG_STATE_HOME/wt"; tk_out="$XDG_STATE_HOME/out"
+  tk_turn="$XDG_STATE_HOME/cc-cmds/merge-turn/t__front"; tk_queue="$XDG_STATE_HOME/cc-cmds/ci-budget/t"
+  tk_main=$tk_wt
+  case "$tk" in
+    tree*) # 세그먼트의 워크트리가 메인 워크트리와 다른 디렉터리다.
+      tk_main="$XDG_STATE_HOME/main"; cp -R "$t120_wg" "$tk_main"
+      ( cd "$tk_main" && git checkout -q main && git worktree add -q "$tk_wt" work ) >/dev/null 2>&1 ;;
+    *) cp -R "$t120_wg" "$tk_wt" ;;
+  esac
+  tk_a=$(cat "$WORK/s120-wake.a"); tk_b=$(cat "$WORK/s120-wake.b")
+  case "$tk" in *-packed) ( cd "$tk_wt" && git pack-refs --all ) ;; esac
+  MANIFEST="$XDG_STATE_HOME/plan.md"
+  printf '## 대상\n\n- `target` | 별칭=t | 홈=예 | 원격 슬러그=t/front | 메인 워크트리=%s | 공통 git 디렉터리=%s | 베이스 브랜치=main | 절단점=머지\n\n## 요소\n\n**설계 문서**: docs/x.md\n\n## 인가\n\n' \
+    "$tk_main" "$tk_main/.git" > "$MANIFEST"
+  if [ "$tk_mode" = fifo ]; then
+    mkdir -p "$RUN_DIR/observer.jobs" "$RUN_DIR/observer.wake.d" "$XDG_STATE_HOME/cc-cmds/observer"
+    : > "$RUN_DIR/observer.jobs/watch.args"
+    printf '%s\n' "$t120_fake" > "$XDG_STATE_HOME/cc-cmds/observer/observer.pid"
+  fi
+  tk_now=$(date -u +%s)
+  tk_due=$((tk_now + t120_wl))
+  t120_wk_setup
+  # 낮은 부하는 한 간격씩 떨어진 샘플 셋이 이어져야 깨운다.
+  [ "$tk" != load ] || tk_max=3
+  case "$tk" in
+    confirm|tree-hit) export CC_GATE_CONFIRM_POLL_TEST_SECONDS=$((t120_wl - 1)) ;;
+    confirm-gap) export CC_GATE_CONFIRM_POLL_TEST_SECONDS=4 ;;
+    load-gap) CC_GATE_LOAD_WAIT_SAMPLE_TEST_SECONDS=4 ;;
+    hold) export CC_GATE_RELAY_HOLD_TEST_SECONDS=$t120_wl ;;
+    push-read) CC_REMOTE_GH="$WORK/s120-wake-gh"; export CC_REMOTE_GH ;;
+  esac
+
+  eval "tk_$(declare -f gate_relay_pause)"
+  eval "tk_$(declare -f gate_relay_deadlines)"
+  gate_relay_deadlines() { tk_checks=$((tk_checks + 1)); tk_gate_relay_deadlines "$@"; }
+  case "$tk" in
+    confirm-gap) gate_confirm_run() { gate_confirm_write "$1.n" "1 $(date -u +%s)"; tk_times="$tk_times $(date -u +%s)"; return 1; } ;;
+    load-gap) gate_load_wait_low() { tk_times="$tk_times $GATE_RELAY_LOAD_AT"; return 1; } ;;
+    push-read)
+      eval "tk_$(declare -f gate_relay_put)"
+      eval "tk_$(declare -f gate_relay_push_poll)"
+      gate_relay_put() { printf ' 쓰기' >> "$XDG_STATE_HOME/seq"; tk_gate_relay_put "$@"; }
+      gate_relay_push_poll() { printf ' 세기' >> "$XDG_STATE_HOME/seq"; tk_gate_relay_push_poll "$@"; } ;;
+  esac
+  gate_relay_pause() {
+    tk_pauses=$((tk_pauses + 1))
+    case "$tk_kind" in
+      t) if [ "$tk" = tree-hit ] && [ "$tk_pauses" -le 2 ]; then
+           [ "$tk_pauses" = 1 ] || t120_wk_event
+           t120_wk_poke
+         fi
+         [ "$1" -lt "$tk_due" ] || tk_late=$((tk_late + 1))
+         if [ "$tk_late" -gt "$((tk_max + 1))" ]; then : > "$RUN_DIR/done"; fi ;;
+      g) # 간격은 4초다. 그보다 1초 넘게 지난 뒤 시작하는 잠이 잇달아 둘이면 놓친 것이다.
+         # shellcheck disable=SC2086 # 시각의 나열을 나눈다
+         set -- "$1" $tk_times
+         if [ "$#" -ge 2 ] && [ "$1" -ge "$((${!#} + 5))" ]; then tk_late=$((tk_late + 1)); else tk_late=0; fi
+         [ "$tk_late" -le 1 ] || tk_at=1
+         if [ "$#" -ge 4 ] || [ "$tk_pauses" -gt 40 ]; then : > "$RUN_DIR/done"; fi ;;
+      *) case "$tk_pauses" in
+           1) : ;;
+           2) tk_at=$tk_checks; tk_ref=$(grep -v '^refreshed=' "$RUN_DIR/relay.live"); t120_wk_event ;;
+           3) [ "$tk_kind" != e ] || : > "$RUN_DIR/done" ;;
+           *) [ "$tk_ref" = "$(grep -v '^refreshed=' "$RUN_DIR/relay.live")" ] || tk_ref=바뀜
+              : > "$RUN_DIR/done" ;;
+         esac
+         t120_wk_poke ;;
+    esac
+    tk_gate_relay_pause "$1"
+  }
+  sleep() { if [ "$1" = "$GATE_WAIT_POLL_SECONDS" ]; then command sleep 1; else command sleep "$@"; fi; }
+  GATE_RELAY_FP=""; GATE_RELAY_STARTED=""; GATE_RELAY_SEAT_START=$tk_now
+  gate_relay_wait > "$tk_out" 2>&1 || tk_rc=$?
+  tk_why=$(sed -n -e 's/^.*교대 대기 끝 — //p' -e 's/^.*\[relay\] 대기[^—]* — \(.*\) · .*$/\1/p' -e 's/^.*\[relay\] \(해소 확인 일치\) .*$/\1/p' "$tk_out" | tail -1)
+  # shellcheck disable=SC2086 # 프로세스 번호의 나열을 나눈다
+  for tk_last in $tk_pids; do t120_wk_kill "$tk_last"; done
+  case "$tk_kind" in
+    e) tk_word="사건까지 $tk_at 잠 $tk_pauses" ;;
+    q|r) tk_word="사건까지 $tk_at"; [ "$tk_ref" != 바뀜 ] || tk_word="$tk_word 기록 바뀜" ;;
+    g) # shellcheck disable=SC2086
+       set -- $tk_times
+       tk_word=간격
+       while [ "$#" -ge 2 ]; do
+         if [ $(($2 - $1)) -lt 4 ]; then tk_word="$tk_word $(($2 - $1))"; fi
+         shift
+       done
+       [ "$tk_at" = 0 ] || tk_word="$tk_word 늦음" ;;
+    t) tk_word=제때
+       if [ "$tk_late" -gt "$tk_max" ]; then tk_word="늦음 $tk_late"; fi
+       # 워크트리를 지우는 사례는 둘째 잠에서 사건을 낸다.
+       tk_at=1; [ "$tk" != tree-hit ] || tk_at=3
+       if [ "$(date -u +%s)" -lt "$((tk_due - 1))" ]; then tk_word=이름
+       elif [ "$tk_pauses" -lt "$tk_at" ]; then tk_word='준비 늦음'; fi
+       tk_why=${tk_why/상한 ${t120_wl}초/상한 8초} ;;
+  esac
+  printf '%s|검사 %s|%s|%s' "$tk_rc" "$tk_checks" "$tk_word" "$tk_why"
+}
+t120_wk_case() {  # t120_wk_case <원인> <종류> <fifo|sleep> — 사례 하나를 제 디렉터리에서 돌려 got 에 적는다
+  local tk_d="$WORK/s120-wake/$1.$3"
+  for t120_wl in 8 64; do
+    rm -rf "$tk_d"; mkdir -p "$tk_d/cc-cmds/run/LS"
+    printf '# 원장 픽스처\n\n## 실행 LS\n\n' > "$tk_d/cc-cmds/run/LS/ledger.md"
+    lsr_in - "$tk_d/cc-cmds/run/LS/ledger.md" - t120_wk "$@" > "$tk_d/got" 2> "$tk_d/err"
+    grep -q '|준비 늦음|' "$tk_d/got" || break
+  done
+}
+printf '#!/bin/sh\nprintf "{ 1.00 1.00 1.00 }\\n8\\n"\n' > "$WORK/s120-wake-load"
+printf '#!/bin/sh\nprintf %s\n' "'{\"total_count\":0,\"workflow_runs\":[]}\\n'" > "$WORK/s120-wake-gh"
+chmod +x "$WORK/s120-wake-load" "$WORK/s120-wake-gh"
+
+# 「원인|종류|rc|사유|이름」. 종류: e 는 조용한 바퀴 뒤의 사건, t 는 시각만으로 오는 것,
+# q 는 깨움도 재검사도 아닌 변화, r 은 깨우지 않지만 다음 바퀴가 검사하는 변화, g 는 간격을 지키는 일.
+t120_wt='stage|e|0|깨움 조건이 섰다|120: 깨움 — 스테이지가 끝나면 다음 바퀴에 돌아온다
+sup|e|0|깨움 조건이 섰다|120: 깨움 — 감독자가 죽으면 다음 바퀴에 돌아온다
+waiting|e|0|깨움 조건이 섰다|120: 깨움 — 대기 표지의 보유자가 죽으면 다음 바퀴에 돌아온다
+settling|e|0|깨움 조건이 섰다|120: 깨움 — 파견 기록이 정산 중 이름으로 바뀌면 다음 바퀴에 돌아온다
+result|e|0|깨움 조건이 섰다|120: 깨움 — stage-result 행이 붙으면 다음 바퀴에 돌아온다
+verdict|e|0|깨움 조건이 섰다|120: 깨움 — CI 판정 줄이 붙으면 다음 바퀴에 돌아온다
+ci-loose|e|0|깨움 조건이 섰다|120: 깨움 — CI 대기 세그먼트의 낱개 ref 커밋에 다음 바퀴가 돌아온다
+ci-packed|e|0|깨움 조건이 섰다|120: 깨움 — CI 대기 세그먼트의 packed-refs 커밋에 다음 바퀴가 돌아온다
+recheck-loose|e|0|세그먼트 S1 의 재검사 원소가 판정 불가다|120: 깨움 — 재검사 세그먼트의 낱개 ref 커밋에 다음 바퀴가 돌아온다
+recheck-packed|e|0|세그먼트 S1 의 재검사 원소가 판정 불가다|120: 깨움 — 재검사 세그먼트의 packed-refs 커밋에 다음 바퀴가 돌아온다
+review-loose|e|0|깨움 조건이 섰다|120: 깨움 — 리뷰 중 세그먼트의 낱개 ref 커밋에 다음 바퀴가 돌아온다
+review-packed|e|0|깨움 조건이 섰다|120: 깨움 — 리뷰 중 세그먼트의 packed-refs 커밋에 다음 바퀴가 돌아온다
+guard|e|0|깨움 조건이 섰다|120: 깨움 — routing-guard 가 생기면 다음 바퀴에 돌아온다
+layer|e|0|깨움 조건이 섰다|120: 깨움 — ci-layer 가 생기면 다음 바퀴에 돌아온다
+graph|e|0|세그먼트 S1 의 재검사 원소가 닫혔다|120: 깨움 — fixed-graph 가 생기면 다음 바퀴에 돌아온다
+poller|e|1|CI 를 기다리는데 checks 폴러가 살아 있지 않다|120: 깨움 — CI 폴러가 죽으면 다음 바퀴에 거둔다
+cleared|e|0|깨움 조건이 섰다|120: 깨움 — 한도 해제 행이 붙으면 다음 바퀴에 돌아온다
+base|e|0|master 판독이 바뀌어 처분이 달라질 수 있다|120: 깨움 — 베이스 판독이 바뀌면 다음 바퀴에 돌아온다
+base-fresh|e|0|master 판독이 바뀌어 처분이 달라질 수 있다|120: 깨움 — 낡은 채 인계한 베이스 판독이 같은 내용으로 신선해지면 다음 바퀴에 돌아온다
+base-head|e|0|master 판독이 바뀌어 처분이 달라질 수 있다|120: 깨움 — 낡은 베이스 판독의 해소 커밋이 세그먼트 HEAD 에 들어오면 다음 바퀴에 돌아온다
+tree|r|1|런이 끝났다|120: 확인 세그먼트의 워크트리가 지워지면 다음 바퀴가 검사하고 계속 기다린다
+tree-hit|t|1|해소 확인 일치|120: 깨움 — 확인 세그먼트의 워크트리가 지워진 뒤에는 제 주기에 메인 워크트리에서 확인하고 일치에 거둔다
+done|e|1|런이 끝났다|120: 깨움 — done 이 생기면 다음 바퀴에 거둔다
+turn-free|e|0|세그먼트 S1 가 머지 차례를 잡을 수 있다|120: 깨움 — 다른 런이 머지 차례를 놓으면 다음 바퀴에 돌아온다
+turn-done|e|0|세그먼트 S1 가 머지 차례를 잡을 수 있다|120: 깨움 — 머지 차례 보유자의 런이 끝나면 다음 바퀴에 돌아온다
+push-given|e|0|보류한 push 의 차례가 왔다|120: 깨움 — 다른 런이 push 차례를 주면 다음 바퀴에 돌아온다
+push-count|e|0|보류한 push 의 차례가 왔다|120: 깨움 — 다른 런이 작업 수만 새로 적어도 다음 바퀴에 차례를 주고 돌아온다
+ci-clock|t|0|깨움 조건이 섰다|120: 깨움 — CI 미등록 유예가 지나면 한 바퀴 안에 돌아온다
+reset|t|0|깨움 조건이 섰다|120: 깨움 — 한도 리셋 시각이 지나면 한 바퀴 안에 돌아온다
+defer|t|0|깨움 조건이 섰다|120: 깨움 — 이월 마감이 지나면 한 바퀴 안에 돌아온다
+account|t|0|깨움 조건이 섰다|120: 깨움 — 계정 이전의 재개 시각이 지나면 한 바퀴 안에 돌아온다
+base-stale|t|0|master 판독이 바뀌어 처분이 달라질 수 있다|120: 깨움 — 베이스 판독이 낡으면 한 바퀴 안에 돌아온다
+confirm|t|1|해소 확인 일치|120: 깨움 — 해소 확인 주기가 되면 명령을 돌리고 일치에 거둔다
+load|t|0|낮은 부하가 3번 이어졌다 (S1)|120: 깨움 — 낮은 부하가 이어지면 셋째 샘플에 돌아온다
+launch|t|0|깨움 조건이 섰다|120: 깨움 — 쓰이지 않은 기동 토큰이 묵으면 한 바퀴 안에 돌아온다
+hold|t|1|좌석 호출의 대기 상한 8초가 지났다|120: 깨움 — 좌석 호출의 대기 상한이 지나면 한 바퀴 안에 거둔다
+turn-dead|t|0|세그먼트 S1 가 머지 차례를 잡을 수 있다|120: 깨움 — 죽은 보유자의 유예가 지나면 한 바퀴 안에 돌아온다
+push-read|t|0|보류한 push 의 차례가 왔다|120: 깨움 — 작업 수의 수명이 지나면 다시 세어 차례를 주고 돌아온다
+push-blind|t|0|보류한 push 의 차례가 왔다|120: 깨움 — 작업 수를 읽지 못해도 차례를 주고 돌아온다
+push-cap|t|0|보류한 push 의 차례가 왔다|120: 깨움 — push 보류 상한이 지나면 한 바퀴 안에 돌아온다
+quiet|q|1|런이 끝났다|120: 조용한 바퀴는 relay.live 의 refreshed 만 바꾼다
+base-time|q|1|런이 끝났다|120: 관측 시각만 새로 적힌 베이스 판독은 재검사를 부르지 않는다
+other-relay|q|1|런이 끝났다|120: 다른 런의 relay.live 새로 고침은 재검사를 부르지 않는다
+confirm-gap|g|1|런이 끝났다|120: 해소 확인은 조용한 바퀴를 지나도 제 주기를 지킨다
+load-gap|g|1|런이 끝났다|120: 부하 샘플은 조용한 바퀴를 지나도 제 간격을 지킨다'
+t120_wn=0 t120_wp=''
+while IFS='|' read -r t120_wc t120_wd t120_i; do
+  for t120_i in sleep fifo; do
+    t120_wk_case "$t120_wc" "$t120_wd" "$t120_i" < /dev/null &
+    t120_wp="$t120_wp $!"; t120_wn=$((t120_wn + 1))
+    # 한 번에 열둘 — 이 섹션이 띄운 것만 기다린다.
+    # shellcheck disable=SC2086
+    if [ $((t120_wn % 12)) -eq 0 ]; then wait $t120_wp; t120_wp=''; fi
+  done
+done <<< "$t120_wt"
+# shellcheck disable=SC2086
+[ -z "$t120_wp" ] || wait $t120_wp
+while IFS='|' read -r t120_wc t120_wd t120_a t120_b t120_c; do
+  case "$t120_wd" in
+    e) t120_w='검사 1|사건까지 1 잠 2' ;;
+    t) t120_w='검사 1|제때' ;;
+    q) t120_w='검사 1|사건까지 1' ;;
+    r) t120_w='검사 2|사건까지 1' ;;
+    g) t120_w='-|간격' ;;
+  esac
+  # 워크트리가 지워진 다음 바퀴의 검사가 하나 더 있다.
+  [ "$t120_wc" != tree-hit ] || t120_w='검사 2|제때'
+  t120_r="$(cat "$WORK/s120-wake/$t120_wc.sleep/got");$(cat "$WORK/s120-wake/$t120_wc.fifo/got")"
+  # 간격을 재는 사례의 검사 수는 깨우지 않는 확인의 수라 비교하지 않는다.
+  [ "$t120_wd" != g ] || t120_r=$(printf '%s' "$t120_r" | sed 's/|검사 [0-9]*|/|-|/g')
+  check "$t120_c" "$t120_r" "$t120_a|$t120_w|$t120_b;$t120_a|$t120_w|$t120_b"
+done <<< "$t120_wt"
+
+# 7·2. 기한의 경계 — 기록이 부르는 시각에 1초를 더한 때가 기한이고, 그 1초 전 바퀴는
+# 검사하지 않으며 그때와 1초 뒤의 바퀴는 검사한다. 기한은 시각을 주입해 잰다.
+t120_ed() {  # t120_ed <기한의 종류> — 「기한 - 지금 - 20|1초 전·그때·1초 뒤의 검사 여부」
+  local ed_n=$t120_at ed_d=$((t120_at + 20)) ed_o='' ed_x ed_q
+  XDG_STATE_HOME="$RUN_DIR/st"; XDG_CONFIG_HOME="$RUN_DIR/st/config"; GATE_RELAY_SIG=s GATE_RELAY_SEEN=s
+  ed_q="$RUN_DIR/turn"
+  case "$1" in
+    리셋) GATE_RELAY_W_RESET="S1:$((ed_d - 61))" ;;
+    계정) t120_wk_row "\`계정 이전\` | 결과=대기 | 재개 시각=$(t120_iso $((ed_d - 1)))" ;;
+    이월) MANIFEST="$RUN_DIR/plan.md"
+          printf '## 인가\n\n**벽시계 마감**: %s\n' "$(t120_iso $((ed_d - 1)))" > "$MANIFEST"
+          t120_wk_row '`handoff` | 교대=1 | 사유=이월' ;;
+    미등록) printf '%s\tS1\t1\t%040d\t미등록\t-\t-\n' "$(t120_iso $((ed_d - 301)))" 7 > "$RUN_DIR/checks.observed"; GATE_RELAY_W_CI=S1 ;;
+    베이스) GATE_RELAY_BASE_ISO="  \"observed_at\": \"$(t120_iso $((ed_d - 601)))\","$'\n' ;;
+    확인) mkdir -p "$RUN_DIR/confirm"; printf '1 %s\n' "$((ed_d - 11))" > "$RUN_DIR/confirm/S1#1.n"
+          GATE_RELAY_CONFIRM_SET='S1#1'; export CC_GATE_CONFIRM_POLL_TEST_SECONDS=10 ;;
+    재검사) GATE_RELAY_W_RECHECK_ENDS=" S1:1:x:$((ed_d - 7201))" ;;
+    기동토큰) GATE_RELAY_SIG="$((ed_d - 61)) 1 2 x y $RUN_DIR/apply/S1.launch"$'\n'; GATE_RELAY_SEEN=$GATE_RELAY_SIG ;;
+    인계) t120_wk_row "\`handoff\` | 교대=1 | 사유=대기 | 기록 시각=$(t120_iso $((ed_d - 301)))"; GATE_RELAY_W_MERGE=S1 ;;
+    죽음|앞자리|보유)
+      mkdir -p "$ed_q/q"; GATE_RELAY_W_MERGE=S1; GATE_RELAY_TURNS=("$ed_q")
+      ed_x=; [ "$1" != 앞자리 ] || ed_x=$((ed_d - 601))
+      printf '%s\n' 'cc-merge-turn v1' run_id=R2 seg=S1 run_dir=/x seq=1 joined=1 "ready=$ed_x" \
+        "dead=$( [ "$1" != 죽음 ] || printf '%s' "$((ed_d - 601))")" expired= driver_pid= driver_fp= > "$ed_q/q/R2.S1"
+      [ "$1" != 보유 ] || printf 'cc-merge-turn v1\nR2.S1\t%s\n' "$((ed_d - 7201))" > "$ed_q/holder" ;;
+    차례|보류)
+      mkdir -p "$RUN_DIR/queue"; GATE_RELAY_PUSH_QUEUES=("$RUN_DIR/queue")
+      if [ "$1" = 차례 ]; then printf '차례\t1\th\t%s\t-\t0\t0\t/x\n' "$((ed_d - 601))"
+      else printf '기다림\t%s\th\t-\t-\t0\t0\t/x\n' "$((ed_d - 3601))"; fi > "$RUN_DIR/queue/${RUN_DIR##*/}__S1" ;;
+    없음) ed_d=$((t120_at + 300)) ;;
+  esac
+  gate_relay_deadlines "$ed_n"
+  for ed_x in $((ed_d - 1)) "$ed_d" $((ed_d + 1)); do
+    if gate_relay_must_check "$ed_x"; then ed_o="${ed_o}검"; else ed_o="${ed_o}쉼"; fi
+  done
+  # 같은 기록을 기한에 시작한 검사가 읽었으면 그 기한은 다시 남지 않는다.
+  gate_relay_deadlines "$ed_d"
+  printf '%s|%s' "$ed_o" "$((GATE_RELAY_DUE - ed_d))"
+}
+t120_o=''
+for t120_i in 리셋 계정 이월 미등록 베이스 확인 재검사 기동토큰 인계 죽음 앞자리 보유 차례 보류 없음; do
+  t120_l=$(lsr_ledger "s120-ed-$t120_i")
+  t120_o="$t120_o$t120_i=$(lsr_in - "$t120_l" - t120_ed "$t120_i" 2>/dev/null) "
+done
+check "120: 기한마다 1초 전 바퀴는 검사하지 않고 그때와 1초 뒤의 바퀴는 검사하며 읽은 기한은 남지 않는다" "$t120_o" \
+  "$(for t120_i in 리셋 계정 이월 미등록 베이스 확인 재검사 기동토큰 인계 죽음 앞자리 보유 차례 보류 없음; do printf '%s=쉼검검|300 ' "$t120_i"; done)"
+
+# 7·3. 서명과 두 일의 시각.
+t120_sg() {  # 없는 파일·생긴 파일·사라진 파일·데몬이 늘 새로 쓰는 파일
+  local a b c d e
+  GATE_RELAY_FILES=("$RUN_DIR/없는 파일")
+  gate_relay_signature; a=$GATE_RELAY_SIG
+  printf '1\n' > "$RUN_DIR/checks.pid"; printf '1\n' > "$RUN_DIR/watch.pid"; : > "$RUN_DIR/relay.live"
+  gate_relay_signature; b=$GATE_RELAY_SIG
+  : > "$RUN_DIR/없는 파일"; gate_relay_signature; c=$GATE_RELAY_SIG
+  rm -f "$RUN_DIR/없는 파일"; gate_relay_signature; d=$GATE_RELAY_SIG
+  printf 'x\n' >> "$LEDGER"; gate_relay_signature; e=$GATE_RELAY_SIG
+  printf '%s%s%s%s%s' "$( [ -n "$a" ] && echo 있음)" "$( [ "$a" = "$b" ] && echo 같음)" "$( [ "$b" != "$c" ] && echo 다름)" \
+    "$( [ "$a" = "$d" ] && echo 같음)" "$( [ "$d" != "$e" ] && echo 다름)"
+}
+t120_l=$(lsr_ledger s120-sg)
+check "120: 없는 파일은 서명을 비우지 않고 생김과 사라짐과 원장 행은 서명을 바꾼다" \
+  "$(lsr_in - "$t120_l" - t120_sg 2>/dev/null)" "있음같음다름같음다름"
+t120_pn() {  # push 차례를 주는 시각과 그 앞뒤의 relay.live
+  local o
+  mkdir -p "$RUN_DIR/b/queue"; GATE_RELAY_PUSH_QUEUES=("$RUN_DIR/b/queue"); GATE_RELAY_W_ACCOUNT=''
+  printf '기다림\t%s\th\t-\t-\t0\t0\t/x\n' "$t120_at" > "$RUN_DIR/b/queue/${RUN_DIR##*/}__S1"
+  printf '%s\t1\t0\n' "$((t120_at - 50))" > "$RUN_DIR/b/count"
+  cc_ci_budget_poll() { :; }
+  GATE_RELAY_COUNT_SEEN=''; GATE_RELAY_POLLED=0
+  gate_relay_push_next; o=$GATE_RELAY_COUNT_AT
+  gate_relay_push_poll "$t120_at"; gate_relay_push_next; o="$o,$((GATE_RELAY_COUNT_AT - t120_at))"
+  printf '통과\t1\th\t%s\t-\t0\t0\t/x\n' "$((t120_at - 260))" > "$RUN_DIR/b/queue/R2__S1"
+  gate_relay_push_next; o="$o,$((GATE_RELAY_COUNT_AT - t120_at))"
+  printf '%s\t1\t0\n' "$t120_at" > "$RUN_DIR/b/count"
+  gate_relay_push_next; o="$o,$GATE_RELAY_COUNT_AT"
+  GATE_RELAY_W_ACCOUNT=1; gate_relay_push_next; o="$o,${GATE_RELAY_COUNT_AT:-없음}"
+  GATE_RELAY_W_ACCOUNT=''; rm -f "$RUN_DIR/b/count"; gate_relay_push_poll "$t120_at"; rm -f "$RUN_DIR/b/queue/R2__S1"
+  gate_relay_push_next; printf '%s,%s' "$o" "$((GATE_RELAY_COUNT_AT - t120_at))"
+}
+t120_l=$(lsr_ledger s120-pn)
+check "120: push 차례는 새 작업 수에 곧장 주고 그 밖에는 그 수명 끝이나 예약 끝에 주며 계정을 기다리는 동안은 주지 않는다" \
+  "$(lsr_in - "$t120_l" - t120_pn 2>/dev/null)" "0,70,40,0,없음,120"
+t120_mp() {  # 머지 차례를 기다리는 동안의 잠
+  local w
+  GATE_RELAY_SEAT_START=$t120_at; gate_relay_deadlines "$t120_at"
+  gate_relay_wake_timeout w "$t120_at"; printf '%s,' "$w"
+  GATE_RELAY_W_MERGE=S1; gate_relay_wake_timeout w "$t120_at"; printf '%s' "$w"
+}
+t120_l=$(lsr_ledger s120-mp)
+check "120: 머지 차례를 기다리는 동안의 잠은 많아야 한 폴링 주기다" "$(lsr_in - "$t120_l" - t120_mp 2>/dev/null)" "30,5"
+t120_c=''
+for t120_i in sleep fifo; do
+  case "$(cat "$WORK/s120-wake/push-read.$t120_i/seq" 2>/dev/null)" in
+    *'세기 세기'*|' 세기'*|*' 세기') t120_c="$t120_c 빠짐" ;;
+    *' 쓰기 세기 쓰기'*' 세기 쓰기'*) t120_c="$t120_c 앞뒤" ;;
+    *) t120_c="$t120_c 없음" ;;
+  esac
+done
+check "120: 작업 수를 세는 앞뒤로 relay.live 를 새로 쓴다" "$t120_c" " 앞뒤 앞뒤"
 
 # 8·6. 실제 관측기 — R2·R4 의 레시피와 위임 중 heartbeat 판독.
 if [ -n "${CI:-}" ] || ! command -v python3 >/dev/null 2>&1; then
@@ -92394,7 +92891,12 @@ else
   cp "$t120_lg" "$t120_ol"
   cp "$t120_rd/S1.pid" "$t120_rd/S1.start" "$t120_od/"
   sleep 1
+  # 보유 시간은 초 단위 시계로 비교한다. 두 대기를 모두 초의 경계에서 시작해, 초 안의
+  # 시작 위치가 두 반환의 차이에 들지 않게 한다.
+  t120_sec() { python3 -c 'import time; time.sleep(1 - time.time() % 1)'; }
+  t120_sec
   lsr_in - "$t120_lg" - t120_relay "$t120_S" 5 "$WORK/s120-r2c" 2>/dev/null
+  t120_sec
   lsr_in - "$t120_ol" - t120_relay "$t120_S" 5 "$WORK/s120-r2d" 2>/dev/null
   t120_hn=$(awk '{ print $2 - $1 }' "$WORK/s120-r2c" 2>/dev/null)
   t120_ho=$(awk '{ print $2 - $1 }' "$WORK/s120-r2d" 2>/dev/null)
@@ -92477,16 +92979,20 @@ else
 
   t120_env python3 "$t120_rd/plugin/cc-cmds/orchestrator/observer.py" stop >/dev/null 2>&1
   rm -rf "$t120_S"
-  unset -f t120_env t120_stage t120_relay t120_fifo_up t120_ms_of t120_rc_of t120_sample t120_kill
+  unset -f t120_env t120_stage t120_relay t120_fifo_up t120_ms_of t120_rc_of t120_sample t120_kill t120_sec
 fi
 for t120_i in $t120_strays; do kill "$t120_i" 2>/dev/null; wait "$t120_i" 2>/dev/null; done
-rm -rf "$t120_fs" "$t120_ns" "$WORK/s120-feed.out" "$WORK/s120-wrote" "$WORK"/s120-r2? "$WORK"/s120-r4?
+rm -rf "$t120_fs" "$t120_ns" "$WORK/s120-feed.out" "$WORK/s120-wrote" "$WORK"/s120-r2? "$WORK"/s120-r4? \
+  "$WORK/s120-wake" "$WORK/s120-wake-repo" "$WORK/s120-wake.a" "$WORK/s120-wake.b" "$WORK/s120-wake-load" "$WORK/s120-wake-gh"
 unset -f t120_ms t120_mtime_ns t120_poke t120_until t120_sleeper t120_probe t120_wake t120_vt t120_rt t120_iso \
-  t120_blk t120_fd7
+  t120_blk t120_fd7 t120_to \
+  t120_wk_live t120_wk_kill t120_wk_iso t120_wk_row t120_wk_handoff t120_wk_mtime t120_wk_verdict t120_wk_base t120_wk_halt t120_wk_entry \
+  t120_wk_push t120_wk_poke t120_wk_event t120_wk_setup t120_wk t120_wk_case t120_ed t120_sg t120_pn t120_mp
 unset t120_strays t120_sl t120_fake t120_fs t120_ns t120_l t120_rd t120_a t120_b t120_c t120_w t120_w1 t120_w2 \
   t120_w3 t120_w4 t120_w5 t120_w6 t120_w7 t120_at t120_r t120_fl t120_fd t120_fp t120_ff t120_m0 t120_i t120_row \
   t120_ol t120_gb t120_fb t120_o t120_S t120_rid t120_lg t120_adopt t120_s1 t120_rp t120_up t120_t t120_e1 t120_e2 \
-  t120_od t120_hn t120_ho t120_hd t120_hb t120_hba t120_eff t120_e4 t120_e5
+  t120_od t120_hn t120_ho t120_hd t120_hb t120_hba t120_eff t120_e4 t120_e5 t120_wl t120_wg t120_wt t120_wn t120_wp \
+  t120_wc t120_wd
 
 # ---------------------------------------------------------------------------
 # 121. 구성원 위트니스 게시 한 번, 스테이지 다이제스트, 라우터 다이제스트는 그대로

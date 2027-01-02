@@ -5,7 +5,7 @@ plugins/cc-cmds/orchestrator/watch.sh	(main)	U1,U2,U17	감시 한 바퀴, 조용
 plugins/cc-cmds/orchestrator/run.sh	stage_wait_loop	U16,U18	감독자 대기 루프의 첫 sleep 까지와 둘째 sleep 까지
 plugins/cc-cmds/orchestrator/rekick.sh	rk_await	U20	재킥오프 await 의 한 바퀴
 plugins/cc-cmds/orchestrator/gate.sh	gate_verb_wait	U21	게이트 wait 의 한 바퀴
-plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	U22,U33,U34,U35,U36,U37,U38,U39,U40,U41,U42,U43,U44,U45,U46,U47,U48,U49,U50,U51,U52,U53,U54,U55,U56,U57	교대 대기의 한 바퀴 — 기다리는 일의 종류마다 조용한 바퀴와 대기 집합을 다시 유도하는 바퀴, 부하를 재는 바퀴, 확인 명령을 돌리는 바퀴
+plugins/cc-cmds/orchestrator/gate.sh	gate_relay_wait	U22,U33,U34,U35,U36,U37,U38,U39,U40,U41,U42,U43,U44,U45,U46,U47,U48,U49,U50,U51,U52,U53,U54,U55,U56,U57,U63,U64,U65,U66,U67,U68,U69	교대 대기의 한 바퀴 — 기다리는 일의 종류마다 조용한 바퀴와 대기 집합을 다시 유도하는 바퀴, 부하를 재는 바퀴, 확인 명령을 돌리는 바퀴, 작업 수를 읽는 바퀴
 plugins/cc-cmds/orchestrator/fleet.sh	fleet_master_watch	U27	플릿의 관측 자식의 한 바퀴
 plugins/cc-cmds/hostq/hostq.sh	hq_wait	U23,U24,U25	호스트 큐 대기의 한 바퀴 — 자리가 없을 때, 부하에 막혔을 때, 1분이 지난 뒤
 plugins/cc-cmds/hooks/stage-cache-keepalive.sh	(main)	U26	캐시 유지 훅의 한 바퀴
